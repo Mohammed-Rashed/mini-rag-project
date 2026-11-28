@@ -1,3 +1,3 @@
 fastapi==0.124.4
-unicorn[standard]==0.29.0
+uvicorn[standard]==0.29.0
 python-multipart==0.0.9
