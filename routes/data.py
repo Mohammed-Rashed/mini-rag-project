@@ -2,8 +2,11 @@ from fastapi import APIRouter,FastAPI,Depends,UploadFile,File,status
 from fastapi.responses import JSONResponse
 import os
 from helpers.config import get_settings,Settings
-from controller import DataController
-from controller import ProjectController
+from controller import DataController,ProjectController
+from .schemes import ProccessRequest
+
+
+
 project_controller = ProjectController()
 data_router = APIRouter(
     prefix="/api/v1/data",
@@ -37,6 +40,18 @@ async def upload_file(
             status_code=status.HTTP_200_OK,
             content={
                 "signal": "file_upload_success",
-                "message": f"File '{file.filename}' uploaded successfully to project '{project_id}'."
+                "message": f"File '{file.filename}'with id: {file_path} uploaded successfully to project '{project_id}'."
             }
         )
+
+
+
+@data_router.post("/process/{project_id}")
+async def process_file(
+    project_id:str,
+    request:ProccessRequest,
+    app_settings:Settings=Depends(get_settings)
+    ):
+    file_id=request.file_id
+    chunk_size=request.chunk_size
+    return file_id
