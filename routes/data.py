@@ -2,9 +2,9 @@ from fastapi import APIRouter,FastAPI,Depends,UploadFile,File,status
 from fastapi.responses import JSONResponse
 import os
 from helpers.config import get_settings,Settings
-from controller import DataController,ProjectController
+from controller import DataController,ProjectController,ProcessController
 from .schemes import ProccessRequest
-
+from models import ResponseSignal
 
 
 project_controller = ProjectController()
@@ -54,4 +54,15 @@ async def process_file(
     ):
     file_id=request.file_id
     chunk_size=request.chunk_size
-    return file_id
+    chunk_overlap=request.chunk_overlap
+    process_controller=ProcessController(project_id=project_id)
+    file_content=process_controller.get_file_content(file_id=file_id)
+    file_chunks=process_controller.process_file_content(file_content=file_content,file_id=file_id,chunk_size=chunk_size,chunk_overlap=chunk_overlap)
+    if file_chunks is None or len(file_chunks)==0:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={
+                "signal": ResponseSignal.PROCESSING_FAILED.value,
+            }
+        )
+    return file_chunks
