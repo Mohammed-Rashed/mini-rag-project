@@ -223,3 +223,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+/.idea/.gitignore
+/.idea/mini-rag-project.iml
+/.idea/modules.xml
+/.idea/vcs.xml
