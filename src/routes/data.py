@@ -3,7 +3,11 @@ from fastapi.responses import JSONResponse
 import os
 from helpers.config import get_settings,Settings
 from controller import DataController,ProjectController,ProcessController
-from .schemes import ProccessRequest
+from .schemes.data import ProcessRequest
+from models.ProjectModel import ProjectModel
+from models.ChunkModel import ChunkModel
+from models.db_schemes import DataChunk
+from models.db_schemes import Project
 from models import ResponseSignal
 from models.ProjectModel import ProjectModel
 
@@ -58,13 +62,22 @@ async def upload_file(
 
 @data_router.post("/process/{project_id}")
 async def process_file(
+    request:Request,
     project_id:str,
-    request:ProccessRequest,
-    app_settings:Settings=Depends(get_settings)
+    process_request: ProcessRequest,
     ):
-    file_id=request.file_id
-    chunk_size=request.chunk_size
-    chunk_overlap=request.chunk_overlap
+    file_id=process_request.file_id
+    chunk_size=process_request.chunk_size
+    chunk_overlap=process_request.chunk_overlap
+
+    project_model = ProjectModel(
+        db_client=request.app.db_client
+    )
+
+    project = await project_model.get_project_by_id(
+        project_id=project_id
+    )
+
     process_controller=ProcessController(project_id=project_id)
     file_content=process_controller.get_file_content(file_id=file_id)
     file_chunks=process_controller.process_file_content(file_content=file_content,file_id=file_id,chunk_size=chunk_size,chunk_overlap=chunk_overlap)
@@ -75,4 +88,21 @@ async def process_file(
                 "signal": ResponseSignal.PROCESSING_FAILED.value,
             }
         )
-    return file_chunks
+    file_chunks_records=[
+        DataChunk(
+            chunk_text=chunk.page_content,
+            chunk_metadata=chunk.metadata,
+            chunk_order=i+1,
+            chunk_project_id=project.id
+        )
+        for i,chunk in enumerate(file_chunks)
+    ]
+    chunk_model = ChunkModel(db_client=request.app.db_client)
+    records= await chunk_model.insert_many_chunks(chunks=file_chunks_records)
+    return JSONResponse(
+        content={
+            "signal": ResponseSignal.PROCESSING_SUCCESS.value,
+            "inserted_chunks": records,
+        }
+    )
+

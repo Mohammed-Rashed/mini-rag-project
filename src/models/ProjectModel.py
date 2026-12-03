@@ -10,8 +10,7 @@ class ProjectModel(BaseDataModel):
         self.collection = self.db_client[DataBaseEnum.COLLECTION_PROJECT_NAME.value]
 
     async def create_project(self,project:Project):
-        project_dict = project.model_dump(by_alias=True, exclude_none=True)
-        result=await self.collection.insert_one(project_dict)
+        result=await self.collection.insert_one(project.dick(by_alias=True, exclude_none=True))
         return result
 
     async def get_project_by_id(self,project_id:str):
