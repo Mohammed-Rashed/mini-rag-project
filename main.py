@@ -13,11 +13,8 @@ async def startup_db_client():
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
-    await app.mongo_conn.close()
+    app.mongo_conn.close()
 
-async def shutdown_db_client():
-
-
-    app.include_router(base.base_router)
-    app.include_router(data.data_router)
+app.include_router(base.base_router)
+app.include_router(data.data_router)
 

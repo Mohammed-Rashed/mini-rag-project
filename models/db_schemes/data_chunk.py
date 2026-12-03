@@ -1,11 +1,10 @@
 from typing import Optional
 
-from pydantic import BaseModel, Field, validator
-from bson import ObjectId
+from pydantic import BaseModel, Field, field_validator
+from bson.objectid import ObjectId
 
 class DataChunk(BaseModel):
-    _id: str = Optional[ObjectId]
-
+    id: Optional[ObjectId] = Field(default=None, alias="_id")
     chunk_text: str = Field(...,min_length=1)
     chunk_metadata: dict
     chunk_order: int = Field(..., gt=0)

@@ -1,11 +1,11 @@
-from fastapi import APIRouter,FastAPI,Depends,UploadFile,File,status
+from fastapi import APIRouter,FastAPI,Depends,HTTPException,UploadFile,File,status,Request
 from fastapi.responses import JSONResponse
 import os
 from helpers.config import get_settings,Settings
 from controller import DataController,ProjectController,ProcessController
 from .schemes import ProccessRequest
 from models import ResponseSignal
-
+from models.ProjectModel import ProjectModel
 
 project_controller = ProjectController()
 data_router = APIRouter(
@@ -15,20 +15,29 @@ data_router = APIRouter(
 
 @data_router.post("/upload/{project_id}")
 async def upload_file(
+    request:Request,
     project_id:str,
     file:UploadFile,
     app_settings:Settings=Depends(get_settings)
     ):
-    is_valid = DataController().is_allowed_file(file=file)
+
+    if not project_id.isalnum():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Project ID must be alphanumeric",
+        )
+
+    is_valid, signal = DataController().is_allowed_file(file=file)
     if not is_valid:
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
             content={
-                "signal": "file_type_not_supported",
-                "message": f"File type '{file.content_type}' is not supported. Allowed types: {app_settings.File_ALLOWED_TYPES}"
+                "signal": signal,
             }
         )
     else:
+        project_model = ProjectModel(db_client=request.app.db_client)
+        project = await project_model.get_project_by_id(project_id=project_id)
         # Save the file to the specified project directory
         # file_path= ProjectController().save_project_file(file,project_id)
         file_path = await ProjectController().save_project_file(
@@ -40,7 +49,8 @@ async def upload_file(
             status_code=status.HTTP_200_OK,
             content={
                 "signal": "file_upload_success",
-                "message": f"File '{file.filename}'with id: {file_path} uploaded successfully to project '{project_id}'."
+                "message": f"File '{file.filename}'with id: {file_path} uploaded successfully to project '{project_id}'.",
+                "project_id": str(project.id),
             }
         )
 
