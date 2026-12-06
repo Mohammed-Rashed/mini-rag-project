@@ -8,8 +8,9 @@ from models.ProjectModel import ProjectModel
 from models.ChunkModel import ChunkModel
 from models.db_schemes import DataChunk
 from models.db_schemes import Project
-from models import ResponseSignal
-from models.ProjectModel import ProjectModel
+from models import ResponseSignal, AssetTypeEnum
+from models.AssetModel import AssetModel
+from models.db_schemes import Asset
 
 project_controller = ProjectController()
 data_router = APIRouter(
@@ -48,11 +49,24 @@ async def upload_file(
             project_id=project_id
         )
 
+        asset_model = await AssetModel.create_instance(db_client=request.app.db_client)
+        asset = await asset_model.create_asset(
+            asset=Asset(
+                asset_project_id=project.id,
+                asset_type=AssetTypeEnum.FILE.value,
+                asset_name=file_path.name,
+                asset_original_name=file.filename,
+                asset_size=os.path.getsize(file_path),
+            )
+        )
+
         return JSONResponse(
             status_code=status.HTTP_200_OK,
             content={
-                "signal": "file_upload_success",
-                "message": f"File '{file.filename}'with id: {file_path} uploaded successfully to project '{project_id}'.",
+                "signal": ResponseSignal.FILE_UPLOAD_SUCCESS.value,
+                "message": f"File '{file.filename}' with id: {file_path.name} uploaded successfully to project '{project_id}'.",
+                "file_id": file_path.name,
+                "asset_id": str(asset.id),
                 "project_id": str(project.id),
             }
         )
@@ -78,6 +92,18 @@ async def process_file(
         project_id=project_id
     )
 
+    asset_model = await AssetModel.create_instance(db_client=request.app.db_client)
+    asset_record = await asset_model.get_asset_record(
+        asset_project_id=project.id,
+        asset_name=file_id,
+    )
+    if asset_record is None:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={
+                "signal": ResponseSignal.FILE_ID_ERROR.value,
+            }
+        )
 
     process_controller=ProcessController(project_id=project_id)
     file_content=process_controller.get_file_content(file_id=file_id)

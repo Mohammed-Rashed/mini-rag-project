@@ -74,7 +74,8 @@ mini-rag-project/
     ├── models/
     │   ├── ProjectModel.py    # projects collection
     │   ├── ChunkModel.py      # chunks collection
-    │   ├── db_schemes/        # Pydantic schemas: Project, DataChunk
+    │   ├── AssetModel.py      # assets collection (uploaded files per project)
+    │   ├── db_schemes/        # Pydantic schemas: Project, DataChunk, Asset
     │   └── enums/             # Response signals, collection names, file types
     └── assets/files/          # Uploaded files (git-ignored)
 ```
@@ -192,7 +193,19 @@ curl -X POST "http://localhost:5000/api/v1/data/upload/project1" \
   -F "file=@./my-document.pdf"
 ```
 
-The response message includes the saved path, e.g. `assets/files/projects/project1/3f2a...e9.pdf`. The file name at the end (`3f2a...e9.pdf`) is the **file ID** you use in the next step.
+Response:
+
+```json
+{
+  "signal": "file_upload_success",
+  "message": "File 'my-document.pdf' with id: 3f2a...e9.pdf uploaded successfully to project 'project1'.",
+  "file_id": "3f2a...e9.pdf",
+  "asset_id": "6750c1...",
+  "project_id": "6750b8..."
+}
+```
+
+The file is saved to `assets/files/projects/project1/`, and a record is added to the `assets` collection. `file_id` is what you pass to the next step.
 
 **2. Process the file into chunks**
 
@@ -204,7 +217,7 @@ curl -X POST "http://localhost:5000/api/v1/data/process/project1" \
 
 | Field | Default | Description |
 |---|---|---|
-| `file_id` | — | File name returned by the upload step |
+| `file_id` | — | `file_id` returned by the upload step. It must belong to this project, or the API returns `400` with `"signal": "no_file_found_with_this_id"` |
 | `chunk_size` | `100` | Max characters per chunk |
 | `chunk_overlap` | `20` | Characters shared between consecutive chunks |
 | `do_reset` | `0` | `1` clears the project's existing chunks before inserting |
@@ -215,6 +228,16 @@ Response:
 { "signal": "processing_success", "inserted_chunks": 42 }
 ```
 
+## Database collections
+
+| Collection | Purpose | Key fields | Indexes |
+|---|---|---|---|
+| `projects` | One document per project | `project_id` | `project_id` (unique) |
+| `assets` | One document per uploaded file | `asset_project_id`, `asset_type` (`file`), `asset_name` (= `file_id`), `asset_original_name`, `asset_size` (bytes), `asset_pushed_at` | `asset_project_id`; `asset_project_id + asset_name` (unique) |
+| `chunks` | Text chunks produced by `/process` | `chunk_text`, `chunk_metadata`, `chunk_order`, `chunk_project_id` | `chunk_project_id` |
+
+Collections and their indexes are created automatically the first time they are used.
+
 ## Roadmap
 
 - [x] FastAPI app skeleton with settings from `.env`
@@ -222,6 +245,7 @@ Response:
 - [x] File upload with type and size validation
 - [x] Load PDF / TXT and split into chunks with LangChain
 - [x] MongoDB (Docker) with `projects` and `chunks` collections and indexes
+- [x] `assets` collection that tracks uploaded files per project
 - [ ] Endpoints to list projects and chunks
 - [ ] Generate embeddings for chunks (OpenAI / local models)
 - [ ] Store and search vectors in a vector database

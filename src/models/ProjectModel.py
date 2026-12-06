@@ -21,7 +21,7 @@ class ProjectModel(BaseDataModel):
             indexes = Project.get_indexes()
             for index in indexes:
                 await self.collection.create_index(
-                    keys=index["fields"],
+                    keys=index["keys"],
                     unique=index["unique"],
                     name=index["name"],
                 )
