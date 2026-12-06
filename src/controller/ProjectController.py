@@ -21,3 +21,7 @@ class ProjectController(BaseController):
 
 
         return file_path
+
+    def get_project_path(project_id:str):
+        project_dir = Path("assets/files/projects") / str(project_id)
+        return project_dir
