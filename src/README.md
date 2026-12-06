@@ -207,7 +207,9 @@ Response:
 
 The file is saved to `assets/files/projects/project1/`, and a record is added to the `assets` collection. `file_id` is what you pass to the next step.
 
-**2. Process the file into chunks**
+**2. Process files into chunks**
+
+Process one file:
 
 ```bash
 curl -X POST "http://localhost:5000/api/v1/data/process/project1" \
@@ -215,18 +217,31 @@ curl -X POST "http://localhost:5000/api/v1/data/process/project1" \
   -d '{"file_id": "3f2a...e9.pdf", "chunk_size": 500, "chunk_overlap": 50, "do_reset": 0}'
 ```
 
+Or leave out `file_id` to process **every file** uploaded to the project:
+
+```bash
+curl -X POST "http://localhost:5000/api/v1/data/process/project1"   -H "Content-Type: application/json"   -d '{"chunk_size": 500, "chunk_overlap": 50, "do_reset": 1}'
+```
+
 | Field | Default | Description |
 |---|---|---|
-| `file_id` | — | `file_id` returned by the upload step. It must belong to this project, or the API returns `400` with `"signal": "no_file_found_with_this_id"` |
+| `file_id` | `null` | Optional. `file_id` returned by the upload step; it must belong to this project, or the API returns `400` with `"signal": "no_file_found_with_this_id"`. If omitted, all files in the project are processed (`400` with `"signal": "not_found_files"` if the project has none) |
 | `chunk_size` | `100` | Max characters per chunk |
 | `chunk_overlap` | `20` | Characters shared between consecutive chunks |
-| `do_reset` | `0` | `1` clears the project's existing chunks before inserting |
+| `do_reset` | `0` | `1` deletes **all** of the project's existing chunks once, before processing |
 
 Response:
 
 ```json
-{ "signal": "processing_success", "inserted_chunks": 42 }
+{
+  "signal": "processing_success",
+  "inserted_chunks": 120,
+  "processed_files": 3,
+  "failed_files": []
+}
 ```
+
+`failed_files` lists files that were skipped because they are missing from disk, have an unsupported type, or produced no chunks. If every file fails, the API returns `400` with `"signal": "processing_failed"` and the `failed_files` list.
 
 ## Database collections
 

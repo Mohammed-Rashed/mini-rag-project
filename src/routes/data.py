@@ -93,46 +93,89 @@ async def process_file(
     )
 
     asset_model = await AssetModel.create_instance(db_client=request.app.db_client)
-    asset_record = await asset_model.get_asset_record(
-        asset_project_id=project.id,
-        asset_name=file_id,
-    )
-    if asset_record is None:
-        return JSONResponse(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            content={
-                "signal": ResponseSignal.FILE_ID_ERROR.value,
-            }
-        )
 
-    process_controller=ProcessController(project_id=project_id)
-    file_content=process_controller.get_file_content(file_id=file_id)
-    file_chunks=process_controller.process_file_content(file_content=file_content,file_id=file_id,chunk_size=chunk_size,chunk_overlap=chunk_overlap)
-    if file_chunks is None or len(file_chunks)==0:
+    # Decide which files to process: the one given, or every file in the project
+    if file_id:
+        asset_record = await asset_model.get_asset_record(
+            asset_project_id=project.id,
+            asset_name=file_id,
+        )
+        if asset_record is None:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={
+                    "signal": ResponseSignal.FILE_ID_ERROR.value,
+                }
+            )
+        file_ids = [asset_record.asset_name]
+    else:
+        project_assets = await asset_model.get_all_project_assets(
+            asset_project_id=project.id,
+            asset_type=AssetTypeEnum.FILE.value,
+        )
+        if len(project_assets) == 0:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={
+                    "signal": ResponseSignal.NO_FILES_ERROR.value,
+                }
+            )
+        file_ids = [asset.asset_name for asset in project_assets]
+
+    chunk_model = await ChunkModel.create_instance(db_client=request.app.db_client)
+
+    # Reset once, before processing, so files don't wipe each other's chunks
+    if do_reset == 1:
+        _ = await chunk_model.delete_chunk_by_project_id(project_id=project.id)
+
+    process_controller = ProcessController(project_id=project_id)
+    inserted_chunks = 0
+    processed_files = 0
+    failed_files = []
+
+    for current_file_id in file_ids:
+        file_content = process_controller.get_file_content(file_id=current_file_id)
+        if not file_content:
+            failed_files.append(current_file_id)
+            continue
+
+        file_chunks = process_controller.process_file_content(
+            file_content=file_content,
+            file_id=current_file_id,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+        )
+        if file_chunks is None or len(file_chunks) == 0:
+            failed_files.append(current_file_id)
+            continue
+
+        file_chunks_records = [
+            DataChunk(
+                chunk_text=chunk.page_content,
+                chunk_metadata=chunk.metadata,
+                chunk_order=i + 1,
+                chunk_project_id=project.id,
+            )
+            for i, chunk in enumerate(file_chunks)
+        ]
+        inserted_chunks += await chunk_model.insert_many_chunks(chunks=file_chunks_records)
+        processed_files += 1
+
+    if processed_files == 0:
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
             content={
                 "signal": ResponseSignal.PROCESSING_FAILED.value,
+                "failed_files": failed_files,
             }
         )
-    file_chunks_records=[
-        DataChunk(
-            chunk_text=chunk.page_content,
-            chunk_metadata=chunk.metadata,
-            chunk_order=i+1,
-            chunk_project_id=project.id
-        )
-        for i,chunk in enumerate(file_chunks)
-    ]
-    chunk_model = await ChunkModel.create_instance(db_client=request.app.db_client)
-    if do_reset == 1:
-      _=  await chunk_model.delete_chunk_by_project_id(project_id=project.id)
 
-    records= await chunk_model.insert_many_chunks(chunks=file_chunks_records)
     return JSONResponse(
         content={
             "signal": ResponseSignal.PROCESSING_SUCCESS.value,
-            "inserted_chunks": records,
+            "inserted_chunks": inserted_chunks,
+            "processed_files": processed_files,
+            "failed_files": failed_files,
         }
     )
 

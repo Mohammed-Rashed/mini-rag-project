@@ -28,6 +28,8 @@ class ProcessController(BaseController):
 
     def get_file_content(self,file_id:str):
         file_path=self.project_path / file_id
+        if not file_path.exists():
+            return None
         loader=self.get_file_loader(file_id=file_id,file_path=file_path)
         if loader is None:
             return None
