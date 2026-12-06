@@ -4,7 +4,7 @@ from .BaseDataModel import BaseDataModel
 from .db_schemes import DataChunk
 from .enums.DataBaseEnum import DataBaseEnum
 from pymongo import InsertOne
-
+from bson.objectid import ObjectId
 class ChunkModel(BaseDataModel):
     def __init__(self, db_client: object):
         super().__init__(db_client=db_client)
@@ -28,3 +28,7 @@ class ChunkModel(BaseDataModel):
             ]
             await self.collection.bulk_write(operations)
         return len(chunks)
+
+    async def delete_chunk_by_project_id(self,project_id:ObjectId):
+        result = await self.collection.delete_one({'chunk_project_id': project_id})
+        return result.deleted_count
