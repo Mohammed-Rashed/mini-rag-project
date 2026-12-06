@@ -15,5 +15,12 @@ class Project(BaseModel):
     class Config:
         arbitrary_types_allowed = True
 
-
-project = Project
+    @classmethod
+    def get_indexes(cls):
+        return [
+            {
+                "keys": [("project_id", 1)],
+                "name": "project_id_index",
+                "unique": True,
+            },
+        ]

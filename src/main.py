@@ -5,6 +5,7 @@ from helpers.config import get_settings
 from motor.motor_asyncio import AsyncIOMotorClient
 
 app = FastAPI(title="mini-rag-project", version="0.1.0")
+
 @app.on_event("startup")
 async def startup_db_client():
     settings=get_settings()

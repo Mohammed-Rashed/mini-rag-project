@@ -39,7 +39,7 @@ async def upload_file(
             }
         )
     else:
-        project_model = ProjectModel(db_client=request.app.db_client)
+        project_model = await ProjectModel.create_instance(db_client=request.app.db_client)
         project = await project_model.get_project_by_id(project_id=project_id)
         # Save the file to the specified project directory
         # file_path= ProjectController().save_project_file(file,project_id)
@@ -70,7 +70,7 @@ async def process_file(
     chunk_overlap=process_request.chunk_overlap
     do_reset=process_request.do_reset
 
-    project_model = ProjectModel(
+    project_model = await ProjectModel.create_instance(
         db_client=request.app.db_client
     )
 
@@ -98,7 +98,7 @@ async def process_file(
         )
         for i,chunk in enumerate(file_chunks)
     ]
-    chunk_model = ChunkModel(db_client=request.app.db_client)
+    chunk_model = await ChunkModel.create_instance(db_client=request.app.db_client)
     if do_reset == 1:
       _=  await chunk_model.delete_chunk_by_project_id(project_id=project.id)
 
