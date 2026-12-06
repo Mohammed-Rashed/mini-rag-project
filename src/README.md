@@ -1,12 +1,21 @@
 # mini-RAG
 
-A **Retrieval-Augmented Generation (RAG)** API that answers questions based on your own documents.
+A **Retrieval-Augmented Generation (RAG)** API that answers questions using your own documents.
 
-Upload documents, the service splits them into chunks, stores their embeddings in a vector database, and when you ask a question it retrieves the most relevant chunks and sends them to an LLM to generate a grounded answer.
+You upload documents to a project. The service splits them into chunks and stores them. Later it will embed the chunks in a vector database, and when you ask a question it will retrieve the most relevant chunks and send them to an LLM to generate a grounded answer.
 
-> 🚧 **Status: work in progress.** The project is being built step by step, moving from a simple API to a production-ready service. See the [Roadmap](#roadmap) for what's done and what's next.
+> 🚧 **Status: work in progress.** The project is built step by step, from a simple API toward a production-ready service. Upload and chunking work today; embeddings, retrieval and answer generation are next. See the [Roadmap](#roadmap).
 
 ---
+
+## Project goals
+
+- **Answer questions from your own data:** responses come from the documents you upload, not only from the LLM's training data, which cuts down on hallucinations.
+- **Keep projects separate:** every document and chunk belongs to a project, so different knowledge bases don't mix.
+- **Support common formats:** start with PDF and plain text, then add more.
+- **Stay provider-agnostic:** plug in different LLM and embedding providers (OpenAI, local models) and different vector stores through configuration.
+- **Be production-ready:** clean MVC layout, async I/O, settings from environment variables, Docker-based infrastructure, and a path to deployment.
+- **Serve as a learning project:** each piece of the RAG pipeline is built by hand to show how it works.
 
 ## How it works
 
@@ -22,11 +31,11 @@ Upload documents, the service splits them into chunks, stores their embeddings i
                                      Prompt + Context ──▶ LLM ──▶ Answer
 ```
 
-1. **Ingest:** upload a document (PDF / TXT).
-2. **Process:** split it into chunks and generate embeddings.
-3. **Store:** save the vectors and metadata in a vector database.
-4. **Retrieve:** find the chunks most similar to the user's question.
-5. **Generate:** send the question and retrieved context to an LLM to produce the answer.
+1. **Ingest:** upload a document (PDF / TXT) to a project. ✅
+2. **Process:** split it into overlapping chunks and store them in MongoDB. ✅
+3. **Embed & store:** generate embeddings and save them in a vector database. ⬜
+4. **Retrieve:** find the chunks most similar to the user's question. ⬜
+5. **Generate:** send the question and retrieved context to an LLM to produce the answer. ⬜
 
 ## Tech stack
 
@@ -34,22 +43,49 @@ Upload documents, the service splits them into chunks, stores their embeddings i
 |---|---|
 | Language | Python 3.8+ |
 | API | FastAPI, Uvicorn |
-| Configuration | python-dotenv (`.env`) |
-| Planned | Vector database, LLM providers (OpenAI / local models), Docker |
+| Configuration | pydantic-settings (`.env`) |
+| Document loading & chunking | LangChain (`PyMuPDFLoader`, `TextLoader`, `RecursiveCharacterTextSplitter`), PyMuPDF |
+| Database | MongoDB 8 (Docker), Motor (async driver) |
+| File storage | Local disk (`assets/files/projects/<project_id>/`), aiofiles |
+| Planned | Vector database, embedding models, LLM providers (OpenAI / local models) |
 
 ## Project structure
 
 ```
 mini-rag-project/
-├── main.py            # FastAPI app entry point
-├── routes/
-│   ├── __init__.py
-│   └── base.py        # Base routes (/api/v1/welcome)
-├── requirements.txt
-└── README.md
+├── docker/
+│   ├── docker-compose.yml     # MongoDB service
+│   └── .env.example           # MongoDB root credentials template
+└── src/
+    ├── main.py                # FastAPI app, MongoDB connection on startup/shutdown
+    ├── requirements.txt
+    ├── .env.example           # App settings template
+    ├── helpers/
+    │   └── config.py          # Settings loaded from .env
+    ├── routes/
+    │   ├── base.py            # GET  /api/v1/welcome
+    │   ├── data.py            # POST /api/v1/data/upload, /process
+    │   └── schemes/data.py    # Request bodies (ProcessRequest)
+    ├── controller/
+    │   ├── BaseController.py
+    │   ├── DataController.py      # File type/size validation
+    │   ├── ProjectController.py   # Saving files to project folders
+    │   └── ProcessController.py   # Loading files and splitting into chunks
+    ├── models/
+    │   ├── ProjectModel.py    # projects collection
+    │   ├── ChunkModel.py      # chunks collection
+    │   ├── db_schemes/        # Pydantic schemas: Project, DataChunk
+    │   └── enums/             # Response signals, collection names, file types
+    └── assets/files/          # Uploaded files (git-ignored)
 ```
 
 ## Getting started
+
+### Prerequisites
+
+- Python 3.10 or newer
+- Docker and Docker Compose (for MongoDB)
+- Git
 
 ### 1. Clone the repo
 
@@ -58,29 +94,76 @@ git clone https://github.com/Mohammed-Rashed/mini-rag-project.git
 cd mini-rag-project
 ```
 
-### 2. Create a virtual environment
+### 2. Start MongoDB with Docker
 
 ```bash
-python -m venv venv
-source venv/bin/activate      # On Windows: venv\Scripts\activate
+cd docker
+cp .env.example .env          # Windows PowerShell: Copy-Item .env.example .env
 ```
 
-### 3. Install dependencies
+Edit `docker/.env` and set a username and password:
+
+```env
+MONGO_INITDB_ROOT_USERNAME=admin
+MONGO_INITDB_ROOT_PASSWORD=change-me
+```
+
+Then start the container:
+
+```bash
+docker compose up -d
+```
+
+MongoDB is now reachable on **localhost:27007** (mapped to port 27017 inside the container). Check it with `docker ps`; the container is named `rag-mongodb`.
+
+### 3. Create a virtual environment
+
+```bash
+cd ../src
+python -m venv venv
+source venv/bin/activate      # Windows PowerShell: venv\Scripts\Activate.ps1
+```
+
+### 4. Install dependencies
 
 ```bash
 pip install -r requirements.txt
 ```
 
-### 4. Configure environment variables
+### 5. Configure the app
 
-Create a `.env` file in the project root:
-
-```env
-APP_NAME=mini-rag-project
-APP_VERSION=0.1.0
+```bash
+cp .env.example .env          # Windows PowerShell: Copy-Item .env.example .env
 ```
 
-### 5. Run the server
+Edit `src/.env`:
+
+```env
+APP_NAME="mini-rag-project"
+APP_VERSION="0.1.0"
+OPENAI_API_KEY="sk-..."                         # not used yet, but required by settings
+
+File_ALLOWED_TYPES=["text/plain", "application/pdf"]
+File_MAX_SIZE=10                                # max upload size in MB
+File_DEFAULT_CHUNK_SIZE=512000                  # bytes read per write when saving uploads
+
+MONGO_URL="mongodb://admin:change-me@localhost:27007"   # use the credentials from docker/.env
+MONGO_DB_NAME="mini-rag"
+```
+
+| Variable | Description |
+|---|---|
+| `APP_NAME`, `APP_VERSION` | Returned by the welcome endpoint |
+| `OPENAI_API_KEY` | Key for the LLM provider (reserved for upcoming steps) |
+| `File_ALLOWED_TYPES` | Allowed upload MIME types |
+| `File_MAX_SIZE` | Max upload size in MB |
+| `File_DEFAULT_CHUNK_SIZE` | Buffer size in bytes used when writing uploads to disk |
+| `MONGO_URL` | MongoDB connection string |
+| `MONGO_DB_NAME` | Database name |
+
+### 6. Run the server
+
+Run it from the `src/` folder, because the app reads `.env` and writes to `assets/files/` relative to the current directory:
 
 ```bash
 uvicorn main:app --reload --host 0.0.0.0 --port 5000
@@ -93,5 +176,56 @@ Open the interactive API docs at **http://localhost:5000/docs**.
 | Method | Endpoint | Description | Status |
 |---|---|---|---|
 | `GET` | `/api/v1/welcome` | Returns the app name, version and a welcome message | ✅ |
-| `POST` | `/api/v1/data/upload` | Upload a document | ⬜ Planned |
-| `POST` | `/api/v1/data/process` | Split a document into chunks | ⬜ Planned |
+| `POST` | `/api/v1/data/upload/{project_id}` | Upload a PDF or TXT file to a project | ✅ |
+| `POST` | `/api/v1/data/process/{project_id}` | Split an uploaded file into chunks and store them in MongoDB | ✅ |
+| — | Embedding / indexing endpoint | Push chunks into a vector database | ⬜ Planned |
+| — | Search / answer endpoint | Retrieve relevant chunks and generate an answer | ⬜ Planned |
+
+### Example usage
+
+`project_id` must be alphanumeric. A project is created automatically the first time you use its ID.
+
+**1. Upload a file**
+
+```bash
+curl -X POST "http://localhost:5000/api/v1/data/upload/project1" \
+  -F "file=@./my-document.pdf"
+```
+
+The response message includes the saved path, e.g. `assets/files/projects/project1/3f2a...e9.pdf`. The file name at the end (`3f2a...e9.pdf`) is the **file ID** you use in the next step.
+
+**2. Process the file into chunks**
+
+```bash
+curl -X POST "http://localhost:5000/api/v1/data/process/project1" \
+  -H "Content-Type: application/json" \
+  -d '{"file_id": "3f2a...e9.pdf", "chunk_size": 500, "chunk_overlap": 50, "do_reset": 0}'
+```
+
+| Field | Default | Description |
+|---|---|---|
+| `file_id` | — | File name returned by the upload step |
+| `chunk_size` | `100` | Max characters per chunk |
+| `chunk_overlap` | `20` | Characters shared between consecutive chunks |
+| `do_reset` | `0` | `1` clears the project's existing chunks before inserting |
+
+Response:
+
+```json
+{ "signal": "processing_success", "inserted_chunks": 42 }
+```
+
+## Roadmap
+
+- [x] FastAPI app skeleton with settings from `.env`
+- [x] MVC structure (routes, controllers, models)
+- [x] File upload with type and size validation
+- [x] Load PDF / TXT and split into chunks with LangChain
+- [x] MongoDB (Docker) with `projects` and `chunks` collections and indexes
+- [ ] Endpoints to list projects and chunks
+- [ ] Generate embeddings for chunks (OpenAI / local models)
+- [ ] Store and search vectors in a vector database
+- [ ] Question-answering endpoint (retrieve + LLM generation)
+- [ ] Support more document formats
+- [ ] Dockerize the API service alongside MongoDB
+- [ ] Tests, logging and deployment
