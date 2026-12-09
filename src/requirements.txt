@@ -8,4 +8,5 @@ PyMuPDF==1.24.3
 motor==3.6.1
 pymongo==4.9.2
 openai==1.82.0
-cohere==5.15.0
+cohere==5.13.2
+tokenizers==0.19.1  # cohere dependency; newer versions have no Python 3.8 wheel and need Rust to build
