@@ -4,7 +4,7 @@ A **Retrieval-Augmented Generation (RAG)** API that answers questions using your
 
 You upload documents to a project. The service splits them into chunks and stores them. Later it will embed the chunks in a vector database, and when you ask a question it will retrieve the most relevant chunks and send them to an LLM to generate a grounded answer.
 
-> 🚧 **Status: work in progress.** The project is built step by step, from a simple API toward a production-ready service. Upload and chunking work today; embeddings, retrieval and answer generation are next. See the [Roadmap](#roadmap).
+> 🚧 **Status: work in progress.** The project is built step by step, from a simple API toward a production-ready service. Upload and chunking work today, and an LLM provider layer (OpenAI and Cohere) is in place for generation and embeddings. Storing embeddings, retrieval and answer endpoints are next. See the [Roadmap](#roadmap).
 
 ---
 
@@ -13,7 +13,7 @@ You upload documents to a project. The service splits them into chunks and store
 - **Answer questions from your own data:** responses come from the documents you upload, not only from the LLM's training data, which cuts down on hallucinations.
 - **Keep projects separate:** every document and chunk belongs to a project, so different knowledge bases don't mix.
 - **Support common formats:** start with PDF and plain text, then add more.
-- **Stay provider-agnostic:** plug in different LLM and embedding providers (OpenAI, local models) and different vector stores through configuration.
+- **Stay provider-agnostic:** plug in different LLM and embedding providers (OpenAI, Cohere, OpenAI-compatible local models) and different vector stores through configuration.
 - **Be production-ready:** clean MVC layout, async I/O, settings from environment variables, Docker-based infrastructure, and a path to deployment.
 - **Serve as a learning project:** each piece of the RAG pipeline is built by hand to show how it works.
 
@@ -33,9 +33,9 @@ You upload documents to a project. The service splits them into chunks and store
 
 1. **Ingest:** upload a document (PDF / TXT) to a project. ✅
 2. **Process:** split it into overlapping chunks and store them in MongoDB. ✅
-3. **Embed & store:** generate embeddings and save them in a vector database. ⬜
+3. **Embed & store:** generate embeddings (provider ready ✅) and save them in a vector database (⬜).
 4. **Retrieve:** find the chunks most similar to the user's question. ⬜
-5. **Generate:** send the question and retrieved context to an LLM to produce the answer. ⬜
+5. **Generate:** send the question and retrieved context to an LLM to produce the answer (provider ready ✅, endpoint ⬜).
 
 ## Tech stack
 
@@ -47,7 +47,8 @@ You upload documents to a project. The service splits them into chunks and store
 | Document loading & chunking | LangChain (`PyMuPDFLoader`, `TextLoader`, `RecursiveCharacterTextSplitter`), PyMuPDF |
 | Database | MongoDB 8 (Docker), Motor (async driver) |
 | File storage | Local disk (`assets/files/projects/<project_id>/`), aiofiles |
-| Planned | Vector database, embedding models, LLM providers (OpenAI / local models) |
+| LLM & embeddings | `openai` SDK (OpenAI and OpenAI-compatible servers), `cohere` SDK (v2 client) |
+| Planned | Vector database |
 
 ## Project structure
 
@@ -57,7 +58,7 @@ mini-rag-project/
 │   ├── docker-compose.yml     # MongoDB service
 │   └── .env.example           # MongoDB root credentials template
 └── src/
-    ├── main.py                # FastAPI app, MongoDB connection on startup/shutdown
+    ├── main.py                # FastAPI app; MongoDB connection and LLM clients on startup
     ├── requirements.txt
     ├── .env.example           # App settings template
     ├── helpers/
@@ -77,6 +78,13 @@ mini-rag-project/
     │   ├── AssetModel.py      # assets collection (uploaded files per project)
     │   ├── db_schemes/        # Pydantic schemas: Project, DataChunk, Asset
     │   └── enums/             # Response signals, collection names, file types
+    ├── stores/llm/
+    │   ├── LLMInterface.py        # Abstract provider: generate_text, embed_text, construct_prompt
+    │   ├── LLMEnums.py            # Backends, chat roles, document types
+    │   ├── LLMProviderFactory.py  # Builds a provider from settings
+    │   └── providers/
+    │       ├── OpenAiProvider.py  # OpenAI / OpenAI-compatible servers
+    │       └── CoHereProvider.py  # Cohere v2
     └── assets/files/          # Uploaded files (git-ignored)
 ```
 
@@ -142,7 +150,7 @@ Edit `src/.env`:
 ```env
 APP_NAME="mini-rag-project"
 APP_VERSION="0.1.0"
-OPENAI_API_KEY="sk-..."                         # not used yet, but required by settings
+OPENAI_API_KEY="sk-..."                         # required by settings, even when only Cohere is used
 
 File_ALLOWED_TYPES=["text/plain", "application/pdf"]
 File_MAX_SIZE=10                                # max upload size in MB
@@ -150,17 +158,40 @@ File_DEFAULT_CHUNK_SIZE=512000                  # bytes read per write when savi
 
 MONGO_URL="mongodb://admin:change-me@localhost:27007"   # use the credentials from docker/.env
 MONGO_DB_NAME="mini-rag"
+
+# LLM (all optional; defaults shown)
+GENERATION_BACKEND="OPENAI"                     # OPENAI or COHERE
+EMBEDDING_BACKEND="OPENAI"                      # OPENAI or COHERE
+# OPENAI_API_URL="http://localhost:11434/v1"    # only for OpenAI-compatible servers (Ollama, LM Studio)
+COHERE_API_KEY="..."                            # required when a backend is COHERE
+GENERATION_MODEL_ID="gpt-4o-mini"               # Cohere: "command-r-plus-08-2024"
+EMBEDDING_MODEL_ID="text-embedding-3-small"     # Cohere: "embed-multilingual-v3.0"
+EMBEDDING_MODEL_SIZE=1536                       # leave unset for Cohere v3 embed models
+INPUT_DEFAULT_MAX_CHARACTERS=1000
+GENERATION_DEFAULT_MAX_TOKENS=1000
+GENERATION_DEFAULT_TEMPERATURE=0.1
 ```
 
 | Variable | Description |
 |---|---|
 | `APP_NAME`, `APP_VERSION` | Returned by the welcome endpoint |
-| `OPENAI_API_KEY` | Key for the LLM provider (reserved for upcoming steps) |
+| `OPENAI_API_KEY` | OpenAI API key (required by settings) |
 | `File_ALLOWED_TYPES` | Allowed upload MIME types |
 | `File_MAX_SIZE` | Max upload size in MB |
 | `File_DEFAULT_CHUNK_SIZE` | Buffer size in bytes used when writing uploads to disk |
 | `MONGO_URL` | MongoDB connection string |
 | `MONGO_DB_NAME` | Database name |
+| `GENERATION_BACKEND`, `EMBEDDING_BACKEND` | Provider for text generation and for embeddings: `OPENAI` or `COHERE` (can differ) |
+| `OPENAI_API_URL` | Optional base URL for an OpenAI-compatible server; leave unset for OpenAI |
+| `COHERE_API_KEY` | Cohere API key; startup fails if a backend is `COHERE` and this is missing |
+| `GENERATION_MODEL_ID`, `EMBEDDING_MODEL_ID` | Model names for the chosen backends |
+| `EMBEDDING_MODEL_SIZE` | Optional vector size. Sent only when set; OpenAI `text-embedding-3-*` and Cohere `embed-v4` accept it, Cohere v3 models don't |
+| `INPUT_DEFAULT_MAX_CHARACTERS` | Prompts are cut to this many characters before sending |
+| `GENERATION_DEFAULT_MAX_TOKENS`, `GENERATION_DEFAULT_TEMPERATURE` | Defaults for generated answers |
+
+On startup the app creates `app.generation_client` and `app.embedding_client` from these settings. If a client can't be built (unknown backend, missing Cohere key), the server stops with an error naming the backend.
+
+> **Python 3.8:** `requirements.txt` pins `tokenizers==0.19.1` (a Cohere dependency) because newer versions have no Python 3.8 build and need Rust to compile. On Python 3.10+ you can drop that pin.
 
 ### 6. Run the server
 
@@ -261,8 +292,9 @@ Collections and their indexes are created automatically the first time they are 
 - [x] Load PDF / TXT and split into chunks with LangChain
 - [x] MongoDB (Docker) with `projects` and `chunks` collections and indexes
 - [x] `assets` collection that tracks uploaded files per project
+- [x] LLM provider layer: OpenAI and Cohere for generation and embeddings, chosen by `.env`
 - [ ] Endpoints to list projects and chunks
-- [ ] Generate embeddings for chunks (OpenAI / local models)
+- [ ] Generate embeddings for stored chunks (indexing endpoint)
 - [ ] Store and search vectors in a vector database
 - [ ] Question-answering endpoint (retrieve + LLM generation)
 - [ ] Support more document formats
