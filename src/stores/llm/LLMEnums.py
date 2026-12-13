@@ -4,6 +4,7 @@ class LLMEnums(Enum):
 
     OPENAI = "OPENAI"
     COHERE = "COHERE"
+    GROK = "GROK"
 
 class OpenAIEnums(Enum):
 

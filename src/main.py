@@ -17,7 +17,9 @@ async def startup_db_client():
     llm_provider_factory = LLMProviderFactory(settings)
 
     # generation client
-    app.generation_client = llm_provider_factory.create(provider=settings.GENERATION_BACKEND)
+    app.generation_client = llm_provider_factory.create(
+        provider=settings.GENERATION_BACKEND, for_generation=True
+    )
     if app.generation_client is None:
         raise ValueError(f"Could not create generation client for backend '{settings.GENERATION_BACKEND}'")
     app.generation_client.set_generation_model(modal_id=settings.GENERATION_MODEL_ID)

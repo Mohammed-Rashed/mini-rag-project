@@ -2,9 +2,9 @@
 
 A **Retrieval-Augmented Generation (RAG)** API that answers questions using your own documents.
 
-You upload documents to a project. The service splits them into chunks and stores them. Later it will embed the chunks in a vector database, and when you ask a question it will retrieve the most relevant chunks and send them to an LLM to generate a grounded answer.
+You upload documents to a project. The service splits and embeds the chunks. When you ask a question, it retrieves the most relevant chunks and sends them to an LLM to generate an answer with sources.
 
-> 🚧 **Status: work in progress.** The project is built step by step, from a simple API toward a production-ready service. Upload, chunking, embedding into a vector database (Qdrant) and semantic search work today, with OpenAI or Cohere as the LLM/embedding provider. The answer endpoint is next. See the [Roadmap](#roadmap).
+> 🚧 **Status: work in progress.** The API supports upload, chunking, Qdrant indexing, semantic search, and question answering with sources. See the [Roadmap](#roadmap).
 
 ---
 
@@ -34,8 +34,8 @@ You upload documents to a project. The service splits them into chunks and store
 1. **Ingest:** upload a document (PDF / TXT) to a project. ✅
 2. **Process:** split it into overlapping chunks and store them in MongoDB. ✅
 3. **Embed & store:** generate embeddings and save them in a vector database (Qdrant by default, swappable). ✅
-4. **Retrieve:** find the chunks most similar to the user's question (semantic search endpoint ✅, used by answering ⬜).
-5. **Generate:** send the question and retrieved context to an LLM to produce the answer (provider ready ✅, endpoint ⬜).
+4. **Retrieve:** find the chunks most similar to the user's question. ✅
+5. **Generate:** send the question and retrieved excerpts to an LLM and return the answer with sources. ✅
 
 ## Tech stack
 
@@ -170,10 +170,11 @@ MONGO_URL="mongodb://admin:change-me@localhost:27007"   # use the credentials fr
 MONGO_DB_NAME="mini-rag"
 
 # LLM (all optional; defaults shown)
-GENERATION_BACKEND="OPENAI"                     # OPENAI or COHERE
+GENERATION_BACKEND="OPENAI"                     # OPENAI, COHERE or GROK
 EMBEDDING_BACKEND="OPENAI"                      # OPENAI or COHERE
 # OPENAI_API_URL="http://localhost:11434/v1"    # only for OpenAI-compatible servers (Ollama, LM Studio)
 COHERE_API_KEY="..."                            # required when a backend is COHERE
+# XAI_API_KEY="..."                             # required when generation uses GROK
 GENERATION_MODEL_ID="gpt-4o-mini"               # Cohere: "command-r-plus-08-2024"
 EMBEDDING_MODEL_ID="text-embedding-3-small"     # Cohere: "embed-multilingual-v3.0"
 EMBEDDING_MODEL_SIZE=1536                       # leave unset for Cohere v3 embed models
@@ -198,12 +199,15 @@ VECTOR_DB_DISTANCE_METHOD="cosine"              # cosine, dot or euclidean
 | `File_DEFAULT_CHUNK_SIZE` | Buffer size in bytes used when writing uploads to disk |
 | `MONGO_URL` | MongoDB connection string |
 | `MONGO_DB_NAME` | Database name |
-| `GENERATION_BACKEND`, `EMBEDDING_BACKEND` | Provider for text generation and for embeddings: `OPENAI` or `COHERE` (can differ) |
+| `GENERATION_BACKEND` | Text generation provider: `OPENAI`, `COHERE`, or `GROK` |
+| `EMBEDDING_BACKEND` | Embedding provider: `OPENAI` or `COHERE` |
 | `OPENAI_API_URL` | Optional base URL for an OpenAI-compatible server; leave unset for OpenAI |
+| `OPENAI_GENERATION_REASONING_EFFORT` | Optional thinking control for the `OPENAI` generation backend. Use `none` with supported Ollama models to run chat without thinking. |
 | `COHERE_API_KEY` | Cohere API key; startup fails if a backend is `COHERE` and this is missing |
+| `XAI_API_KEY` | xAI API key used by the `GROK` generation backend |
 | `GENERATION_MODEL_ID`, `EMBEDDING_MODEL_ID` | Model names for the chosen backends |
 | `EMBEDDING_MODEL_SIZE` | Optional vector size. Sent only when set; OpenAI `text-embedding-3-*` and Cohere `embed-v4` accept it, Cohere v3 models don't |
-| `INPUT_DEFAULT_MAX_CHARACTERS` | Prompts are cut to this many characters before sending |
+| `INPUT_DEFAULT_MAX_CHARACTERS` | Default limit for generation prompts. The answer endpoint bounds the question and each excerpt separately. |
 | `GENERATION_DEFAULT_MAX_TOKENS`, `GENERATION_DEFAULT_TEMPERATURE` | Defaults for generated answers |
 | `VECTOR_DB_BACKEND` | Vector store backend. `QDRANT` today; others plug in through `stores/vectordb/providers/` |
 | `VECTOR_DB_PATH` | Folder name under `src/assets/database/` for local (embedded) mode |
@@ -211,6 +215,18 @@ VECTOR_DB_DISTANCE_METHOD="cosine"              # cosine, dot or euclidean
 | `VECTOR_DB_DISTANCE_METHOD` | Similarity metric for new collections: `cosine`, `dot` or `euclidean` |
 
 On startup the app creates `app.generation_client`, `app.embedding_client` and `app.vectordb_client` from these settings. If a client can't be built (unknown backend, missing Cohere key), the server stops with an error naming the backend.
+
+To use Grok for answers and an Ollama model for embeddings, set these values in `src/.env` and remove any `EMBEDDING_MODEL_SIZE` override. Start Ollama and run `ollama pull qwen3-embedding:0.6b` before indexing.
+
+```dotenv
+GENERATION_BACKEND=GROK
+GENERATION_MODEL_ID=grok-4.7
+XAI_API_KEY=your-xai-key
+EMBEDDING_BACKEND=OPENAI
+OPENAI_API_URL=http://127.0.0.1:11434/v1
+OPENAI_API_KEY=ollama
+EMBEDDING_MODEL_ID=qwen3-embedding:0.6b
+```
 
 > **Python 3.8:** `requirements.txt` pins `tokenizers==0.19.1` (a Cohere dependency) because newer versions have no Python 3.8 build and need Rust to compile. On Python 3.10+ you can drop that pin.
 
@@ -234,7 +250,7 @@ Open the interactive API docs at **http://localhost:5000/docs**.
 | `POST` | `/api/v1/nlp/index/push/{project_id}` | Embed the project's chunks and store them in the vector DB | ✅ |
 | `GET` | `/api/v1/nlp/index/info/{project_id}` | Vector collection info (size, point count, distance) | ✅ |
 | `POST` | `/api/v1/nlp/index/search/{project_id}` | Semantic search over the project's chunks | ✅ |
-| — | Answer endpoint | Retrieve relevant chunks and generate an answer | ⬜ Planned |
+| `POST` | `/api/v1/nlp/answer/{project_id}` | Generate an answer with sources from the project's index | ✅ |
 
 ### Example usage
 
@@ -323,6 +339,18 @@ curl -X POST "http://localhost:5000/api/v1/nlp/index/search/project1" \
 
 Returns `results`: a list of `{id, text, score, metadata}`, best match first.
 
+**6. Ask a question**
+
+```bash
+curl -X POST "http://localhost:5000/api/v1/nlp/answer/project1" \
+  -H "Content-Type: application/json" \
+  -d '{"question": "What is the refund period?"}'
+```
+
+Use a project that has already been indexed. The endpoint sends the question and up to five excerpts to the configured generation provider. A supported answer has signal `answer_generated` and a list of `sources`, with the chunk ID, excerpt, and original file name and one-based page when available. Insufficient context returns `answer_not_found` with an empty source list. A failed search or generation returns HTTP `502` with `vectordb_search_error` or `answer_generation_error`.
+
+The `Server-Timing` response header reports retrieval and generation durations in milliseconds. The generation measurement includes the request to the model provider. Responses that finish before generation report retrieval alone.
+
 ### Switching vector databases
 
 Nothing outside `stores/vectordb/providers/` knows which vector DB is used. To add one (e.g. Chroma, pgvector): write `providers/<Name>Provider.py` implementing `VectorDBInterface`, add its value to `VectorDBEnums`, add a branch in `VectorDBProviderFactory.create`, add its SDK to `requirements.txt`, set `VECTOR_DB_BACKEND` in `.env`, then re-run `/nlp/index/push` with `do_reset: 1` (MongoDB stays the source of truth for chunk text).
@@ -349,7 +377,7 @@ Collections and their indexes are created automatically the first time they are 
 - [ ] Endpoints to list projects and chunks
 - [x] Generate embeddings for stored chunks (indexing endpoint)
 - [x] Store and search vectors in a vector database (Qdrant, behind a swappable interface)
-- [ ] Question-answering endpoint (retrieve + LLM generation)
+- [x] Question-answering endpoint with sources
 - [ ] Support more document formats
 - [ ] Dockerize the API service alongside MongoDB
 - [ ] Tests, logging and deployment

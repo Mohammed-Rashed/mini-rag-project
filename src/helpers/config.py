@@ -1,4 +1,5 @@
 from typing import Optional
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
@@ -17,7 +18,9 @@ class Settings(BaseSettings):
     EMBEDDING_BACKEND: str = "OPENAI"
 
     OPENAI_API_URL: Optional[str] = None
+    OPENAI_GENERATION_REASONING_EFFORT: Optional[str] = None
     COHERE_API_KEY: Optional[str] = None
+    XAI_API_KEY: Optional[SecretStr] = None
 
     GENERATION_MODEL_ID: str = "gpt-4o-mini"
     EMBEDDING_MODEL_ID: str = "text-embedding-3-small"

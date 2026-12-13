@@ -19,3 +19,6 @@ class ResponseSignal(Enum):
     VECTORDB_COLLECTION_NOT_FOUND = "vectordb_collection_not_found"
     VECTORDB_SEARCH_ERROR = "vectordb_search_error"
     VECTORDB_SEARCH_SUCCESS = "vectordb_search_success"
+    ANSWER_GENERATED = "answer_generated"
+    ANSWER_NOT_FOUND = "answer_not_found"
+    ANSWER_GENERATION_ERROR = "answer_generation_error"

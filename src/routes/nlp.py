@@ -1,11 +1,16 @@
-from fastapi import APIRouter, HTTPException, Request, status
+from pathlib import PureWindowsPath
+from time import perf_counter
+
+from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from controller.NLPController import NLPController
 from models import ResponseSignal
+from models.AssetModel import AssetModel
 from models.ProjectModel import ProjectModel
 from models.ChunkModel import ChunkModel
-from .schemes.nlp import PushRequest, SearchRequest
+from .schemes.nlp import AnswerRequest, AnswerResponse, AnswerSource, PushRequest, SearchRequest
 
 nlp_router = APIRouter(
     prefix="/api/v1/nlp",
@@ -125,4 +130,75 @@ async def search_project_index(request: Request, project_id: str, search_request
             "signal": ResponseSignal.VECTORDB_SEARCH_SUCCESS.value,
             "results": [result.model_dump() for result in results],
         }
+    )
+
+
+@nlp_router.post("/answer/{project_id}", response_model=AnswerResponse)
+async def answer_project_question(
+    request: Request, response: Response, project_id: str, answer_request: AnswerRequest
+):
+    project = await _get_project(request, project_id)
+    nlp_controller = _get_nlp_controller(request)
+    question = answer_request.question
+    retrieval_start = perf_counter()
+    documents = await run_in_threadpool(
+        nlp_controller.search_vector_db_collection, project=project, text=question
+    )
+    timing = f"retrieval;dur={(perf_counter() - retrieval_start) * 1000:.1f}"
+    if documents is None:
+        return JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            headers={"Server-Timing": timing},
+            content={"signal": ResponseSignal.VECTORDB_SEARCH_ERROR.value},
+        )
+
+    answer = None
+    sources = []
+    if documents:
+        generation_start = perf_counter()
+        generated = await run_in_threadpool(
+            nlp_controller.generate_grounded_answer, question=question, documents=documents
+        )
+        timing += f", generation;dur={(perf_counter() - generation_start) * 1000:.1f}"
+        if generated is None:
+            return JSONResponse(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                headers={"Server-Timing": timing},
+                content={"signal": ResponseSignal.ANSWER_GENERATION_ERROR.value},
+            )
+        answer, sources = generated
+
+    response.headers["Server-Timing"] = timing
+    if answer is None:
+        return AnswerResponse(
+            signal=ResponseSignal.ANSWER_NOT_FOUND.value,
+            answer="المعلومة مش موجودة في المستندات",
+            sources=[],
+        )
+
+    citations = []
+    file_names = {}
+    asset_model = None
+    for document in sources:
+        metadata = document.metadata
+        file_path = metadata.get("source")
+        file_id = PureWindowsPath(file_path).name if isinstance(file_path, str) else ""
+        if file_id and file_id not in file_names:
+            if asset_model is None:
+                asset_model = await AssetModel.create_instance(db_client=request.app.db_client)
+            asset = await asset_model.get_asset_record(asset_project_id=project.id, asset_name=file_id)
+            file_names[file_id] = asset.asset_original_name if asset else None
+
+        page = metadata.get("page")
+        citations.append(AnswerSource(
+            chunk_id=str(metadata.get("chunk_id") or document.id),
+            text=document.text,
+            file_name=file_names.get(file_id),
+            page=page + 1 if type(page) is int and page >= 0 else None,
+        ))
+
+    return AnswerResponse(
+        signal=ResponseSignal.ANSWER_GENERATED.value,
+        answer=answer,
+        sources=citations,
     )

@@ -8,7 +8,8 @@ class OpenAIProvider(LLMInterface):
                  api_key: str,api_url:str = None,
                  default_input_max_characters:int = 1000,
                  default_generation_max_output_tokens:int = 1000,
-                 default_generation_temperature:float = 0.1
+                 default_generation_temperature:float = 0.1,
+                 reasoning_effort: str = None,
                  ):
         self.api_key = api_key
         self.api_url = api_url
@@ -16,6 +17,7 @@ class OpenAIProvider(LLMInterface):
         self.default_input_max_characters = default_input_max_characters
         self.default_generation_max_output_tokens = default_generation_max_output_tokens
         self.default_generation_temperature = default_generation_temperature
+        self.reasoning_effort = reasoning_effort
 
 
         self.generation_model_id= None
@@ -45,7 +47,9 @@ class OpenAIProvider(LLMInterface):
                       prompt: str,
                       chat_history: list = None,
                       max_output_token: int = None,
-                      temperature: float = None):
+                      temperature: float = None,
+                      *,
+                      truncate_input: bool = True):
         if not self.client:
             self.logger.error("OpenAI client was not set")
             return None
@@ -63,18 +67,21 @@ class OpenAIProvider(LLMInterface):
 
         # Copy so the caller's history list is not modified.
         messages = list(chat_history) if chat_history else []
-        messages.append(
-            self.construct_prompt(prompt=prompt, role=OpenAIEnums.USER.value)
+        user_role = OpenAIEnums.USER.value
+        user_message = (
+            self.construct_prompt(prompt=prompt, role=user_role)
+            if truncate_input else {"role": user_role, "content": prompt}
         )
+        messages.append(user_message)
 
-        self.logger.debug(f"prompt: {prompt}")
-
+        extra_body = {"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else None
         try:
             response = self.client.chat.completions.create(
                 model=self.generation_model_id,
                 messages=messages,
                 max_tokens=max_output_token,
                 temperature=temperature,
+                extra_body=extra_body,
             )
         except OpenAIError as e:
             self.logger.error(f"Error while generating text with OpenAI: {e}")
