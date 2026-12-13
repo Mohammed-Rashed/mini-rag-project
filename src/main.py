@@ -1,9 +1,10 @@
 from fastapi import FastAPI
-from routes import base,data
+from routes import base,data,nlp
 
 from helpers.config import get_settings
 from motor.motor_asyncio import AsyncIOMotorClient
 from stores.llm import LLMProviderFactory
+from stores.vectordb import VectorDBProviderFactory
 
 app = FastAPI(title="mini-rag-project", version="0.1.0")
 
@@ -28,10 +29,18 @@ async def startup_db_client():
     app.embedding_client.set_embedding_model(modal_id=settings.EMBEDDING_MODEL_ID,
                                              embedding_size=settings.EMBEDDING_MODEL_SIZE)
 
+    # vector DB client (backend chosen by VECTOR_DB_BACKEND)
+    app.vectordb_client = VectorDBProviderFactory(settings).create(provider=settings.VECTOR_DB_BACKEND)
+    if app.vectordb_client is None:
+        raise ValueError(f"Could not create vector DB client for backend '{settings.VECTOR_DB_BACKEND}'")
+    app.vectordb_client.connect()
+
 @app.on_event("shutdown")
 async def shutdown_db_client():
     app.mongo_conn.close()
+    app.vectordb_client.disconnect()
 
 app.include_router(base.base_router)
 app.include_router(data.data_router)
+app.include_router(nlp.nlp_router)
 

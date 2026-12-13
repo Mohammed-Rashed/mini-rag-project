@@ -10,3 +10,4 @@ pymongo==4.9.2
 openai==1.82.0
 cohere==5.13.2
 tokenizers==0.19.1  # cohere dependency; newer versions have no Python 3.8 wheel and need Rust to build
+qdrant-client==1.12.1  # last release line that still supports Python 3.8

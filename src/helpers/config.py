@@ -27,6 +27,13 @@ class Settings(BaseSettings):
     GENERATION_DEFAULT_MAX_TOKENS: int = 1000
     GENERATION_DEFAULT_TEMPERATURE: float = 0.1
 
+    # Vector DB settings (backend-neutral; each provider reads only what it needs)
+    VECTOR_DB_BACKEND: str = "QDRANT"
+    VECTOR_DB_PATH: str = "qdrant_db"           # folder under assets/database/ for local (embedded) mode
+    VECTOR_DB_URL: Optional[str] = None         # set to use a server instead of the local folder
+    VECTOR_DB_API_KEY: Optional[str] = None
+    VECTOR_DB_DISTANCE_METHOD: str = "cosine"   # cosine, dot or euclidean
+
 
 
     model_config = SettingsConfigDict(
