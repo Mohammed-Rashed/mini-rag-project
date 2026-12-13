@@ -1,4 +1,5 @@
 from typing import Optional
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
@@ -17,7 +18,9 @@ class Settings(BaseSettings):
     EMBEDDING_BACKEND: str = "OPENAI"
 
     OPENAI_API_URL: Optional[str] = None
+    OPENAI_GENERATION_REASONING_EFFORT: Optional[str] = None
     COHERE_API_KEY: Optional[str] = None
+    XAI_API_KEY: Optional[SecretStr] = None
 
     GENERATION_MODEL_ID: str = "gpt-4o-mini"
     EMBEDDING_MODEL_ID: str = "text-embedding-3-small"
@@ -26,6 +29,13 @@ class Settings(BaseSettings):
     INPUT_DEFAULT_MAX_CHARACTERS: int = 1000
     GENERATION_DEFAULT_MAX_TOKENS: int = 1000
     GENERATION_DEFAULT_TEMPERATURE: float = 0.1
+
+    # Vector DB settings (backend-neutral; each provider reads only what it needs)
+    VECTOR_DB_BACKEND: str = "QDRANT"
+    VECTOR_DB_PATH: str = "qdrant_db"           # folder under assets/database/ for local (embedded) mode
+    VECTOR_DB_URL: Optional[str] = None         # set to use a server instead of the local folder
+    VECTOR_DB_API_KEY: Optional[str] = None
+    VECTOR_DB_DISTANCE_METHOD: str = "cosine"   # cosine, dot or euclidean
 
 
 

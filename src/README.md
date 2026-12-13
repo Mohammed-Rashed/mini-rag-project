@@ -2,9 +2,9 @@
 
 A **Retrieval-Augmented Generation (RAG)** API that answers questions using your own documents.
 
-You upload documents to a project. The service splits them into chunks and stores them. Later it will embed the chunks in a vector database, and when you ask a question it will retrieve the most relevant chunks and send them to an LLM to generate a grounded answer.
+You upload documents to a project. The service splits and embeds the chunks. When you ask a question, it retrieves the most relevant chunks and sends them to an LLM to generate an answer with sources.
 
-> 🚧 **Status: work in progress.** The project is built step by step, from a simple API toward a production-ready service. Upload and chunking work today, and an LLM provider layer (OpenAI and Cohere) is in place for generation and embeddings. Storing embeddings, retrieval and answer endpoints are next. See the [Roadmap](#roadmap).
+> 🚧 **Status: work in progress.** The API supports upload, chunking, Qdrant indexing, semantic search, and question answering with sources. See the [Roadmap](#roadmap).
 
 ---
 
@@ -33,9 +33,9 @@ You upload documents to a project. The service splits them into chunks and store
 
 1. **Ingest:** upload a document (PDF / TXT) to a project. ✅
 2. **Process:** split it into overlapping chunks and store them in MongoDB. ✅
-3. **Embed & store:** generate embeddings (provider ready ✅) and save them in a vector database (⬜).
-4. **Retrieve:** find the chunks most similar to the user's question. ⬜
-5. **Generate:** send the question and retrieved context to an LLM to produce the answer (provider ready ✅, endpoint ⬜).
+3. **Embed & store:** generate embeddings and save them in a vector database (Qdrant by default, swappable). ✅
+4. **Retrieve:** find the chunks most similar to the user's question. ✅
+5. **Generate:** send the question and retrieved excerpts to an LLM and return the answer with sources. ✅
 
 ## Tech stack
 
@@ -48,7 +48,7 @@ You upload documents to a project. The service splits them into chunks and store
 | Database | MongoDB 8 (Docker), Motor (async driver) |
 | File storage | Local disk (`assets/files/projects/<project_id>/`), aiofiles |
 | LLM & embeddings | `openai` SDK (OpenAI and OpenAI-compatible servers), `cohere` SDK (v2 client) |
-| Planned | Vector database |
+| Vector database | Qdrant (`qdrant-client`, local on-disk mode or server) behind a backend-agnostic interface |
 
 ## Project structure
 
@@ -66,12 +66,14 @@ mini-rag-project/
     ├── routes/
     │   ├── base.py            # GET  /api/v1/welcome
     │   ├── data.py            # POST /api/v1/data/upload, /process
-    │   └── schemes/data.py    # Request bodies (ProcessRequest)
+    │   ├── nlp.py             # /api/v1/nlp/index/push, /info, /search
+    │   └── schemes/           # Request bodies (ProcessRequest, PushRequest, SearchRequest)
     ├── controller/
     │   ├── BaseController.py
     │   ├── DataController.py      # File type/size validation
     │   ├── ProjectController.py   # Saving files to project folders
-    │   └── ProcessController.py   # Loading files and splitting into chunks
+    │   ├── ProcessController.py   # Loading files and splitting into chunks
+    │   └── NLPController.py       # Embedding chunks, indexing and searching the vector DB
     ├── models/
     │   ├── ProjectModel.py    # projects collection
     │   ├── ChunkModel.py      # chunks collection
@@ -85,7 +87,15 @@ mini-rag-project/
     │   └── providers/
     │       ├── OpenAiProvider.py  # OpenAI / OpenAI-compatible servers
     │       └── CoHereProvider.py  # Cohere v2
-    └── assets/files/          # Uploaded files (git-ignored)
+    ├── stores/vectordb/
+    │   ├── VectorDBInterface.py        # Abstract vector store (no vendor types)
+    │   ├── schemes.py                  # VectorRecord, RetrievedDocument, CollectionInfo
+    │   ├── VectorDBEnums.py            # Backends, distance methods
+    │   ├── VectorDBProviderFactory.py  # Builds a provider from settings
+    │   └── providers/
+    │       └── QdrantDBProvider.py     # Qdrant (the only file importing qdrant_client)
+    ├── assets/files/          # Uploaded files (git-ignored)
+    └── assets/database/       # Local vector DB data (git-ignored)
 ```
 
 ## Getting started
@@ -160,16 +170,24 @@ MONGO_URL="mongodb://admin:change-me@localhost:27007"   # use the credentials fr
 MONGO_DB_NAME="mini-rag"
 
 # LLM (all optional; defaults shown)
-GENERATION_BACKEND="OPENAI"                     # OPENAI or COHERE
+GENERATION_BACKEND="OPENAI"                     # OPENAI, COHERE or GROK
 EMBEDDING_BACKEND="OPENAI"                      # OPENAI or COHERE
 # OPENAI_API_URL="http://localhost:11434/v1"    # only for OpenAI-compatible servers (Ollama, LM Studio)
 COHERE_API_KEY="..."                            # required when a backend is COHERE
+# XAI_API_KEY="..."                             # required when generation uses GROK
 GENERATION_MODEL_ID="gpt-4o-mini"               # Cohere: "command-r-plus-08-2024"
 EMBEDDING_MODEL_ID="text-embedding-3-small"     # Cohere: "embed-multilingual-v3.0"
 EMBEDDING_MODEL_SIZE=1536                       # leave unset for Cohere v3 embed models
 INPUT_DEFAULT_MAX_CHARACTERS=1000
 GENERATION_DEFAULT_MAX_TOKENS=1000
 GENERATION_DEFAULT_TEMPERATURE=0.1
+
+# Vector DB (all optional; defaults shown)
+VECTOR_DB_BACKEND="QDRANT"
+VECTOR_DB_PATH="qdrant_db"                      # local folder under assets/database/
+# VECTOR_DB_URL="http://localhost:6333"         # use a Qdrant server instead of the local folder
+# VECTOR_DB_API_KEY=""
+VECTOR_DB_DISTANCE_METHOD="cosine"              # cosine, dot or euclidean
 ```
 
 | Variable | Description |
@@ -181,15 +199,34 @@ GENERATION_DEFAULT_TEMPERATURE=0.1
 | `File_DEFAULT_CHUNK_SIZE` | Buffer size in bytes used when writing uploads to disk |
 | `MONGO_URL` | MongoDB connection string |
 | `MONGO_DB_NAME` | Database name |
-| `GENERATION_BACKEND`, `EMBEDDING_BACKEND` | Provider for text generation and for embeddings: `OPENAI` or `COHERE` (can differ) |
+| `GENERATION_BACKEND` | Text generation provider: `OPENAI`, `COHERE`, or `GROK` |
+| `EMBEDDING_BACKEND` | Embedding provider: `OPENAI` or `COHERE` |
 | `OPENAI_API_URL` | Optional base URL for an OpenAI-compatible server; leave unset for OpenAI |
+| `OPENAI_GENERATION_REASONING_EFFORT` | Optional thinking control for the `OPENAI` generation backend. Use `none` with supported Ollama models to run chat without thinking. |
 | `COHERE_API_KEY` | Cohere API key; startup fails if a backend is `COHERE` and this is missing |
+| `XAI_API_KEY` | xAI API key used by the `GROK` generation backend |
 | `GENERATION_MODEL_ID`, `EMBEDDING_MODEL_ID` | Model names for the chosen backends |
 | `EMBEDDING_MODEL_SIZE` | Optional vector size. Sent only when set; OpenAI `text-embedding-3-*` and Cohere `embed-v4` accept it, Cohere v3 models don't |
-| `INPUT_DEFAULT_MAX_CHARACTERS` | Prompts are cut to this many characters before sending |
+| `INPUT_DEFAULT_MAX_CHARACTERS` | Default limit for generation prompts. The answer endpoint bounds the question and each excerpt separately. |
 | `GENERATION_DEFAULT_MAX_TOKENS`, `GENERATION_DEFAULT_TEMPERATURE` | Defaults for generated answers |
+| `VECTOR_DB_BACKEND` | Vector store backend. `QDRANT` today; others plug in through `stores/vectordb/providers/` |
+| `VECTOR_DB_PATH` | Folder name under `src/assets/database/` for local (embedded) mode |
+| `VECTOR_DB_URL`, `VECTOR_DB_API_KEY` | Optional server address and key; when the URL is set, the local folder isn't used |
+| `VECTOR_DB_DISTANCE_METHOD` | Similarity metric for new collections: `cosine`, `dot` or `euclidean` |
 
-On startup the app creates `app.generation_client` and `app.embedding_client` from these settings. If a client can't be built (unknown backend, missing Cohere key), the server stops with an error naming the backend.
+On startup the app creates `app.generation_client`, `app.embedding_client` and `app.vectordb_client` from these settings. If a client can't be built (unknown backend, missing Cohere key), the server stops with an error naming the backend.
+
+To use Grok for answers and an Ollama model for embeddings, set these values in `src/.env` and remove any `EMBEDDING_MODEL_SIZE` override. Start Ollama and run `ollama pull qwen3-embedding:0.6b` before indexing.
+
+```dotenv
+GENERATION_BACKEND=GROK
+GENERATION_MODEL_ID=grok-4.7
+XAI_API_KEY=your-xai-key
+EMBEDDING_BACKEND=OPENAI
+OPENAI_API_URL=http://127.0.0.1:11434/v1
+OPENAI_API_KEY=ollama
+EMBEDDING_MODEL_ID=qwen3-embedding:0.6b
+```
 
 > **Python 3.8:** `requirements.txt` pins `tokenizers==0.19.1` (a Cohere dependency) because newer versions have no Python 3.8 build and need Rust to compile. On Python 3.10+ you can drop that pin.
 
@@ -210,8 +247,10 @@ Open the interactive API docs at **http://localhost:5000/docs**.
 | `GET` | `/api/v1/welcome` | Returns the app name, version and a welcome message | ✅ |
 | `POST` | `/api/v1/data/upload/{project_id}` | Upload a PDF or TXT file to a project | ✅ |
 | `POST` | `/api/v1/data/process/{project_id}` | Split an uploaded file into chunks and store them in MongoDB | ✅ |
-| — | Embedding / indexing endpoint | Push chunks into a vector database | ⬜ Planned |
-| — | Search / answer endpoint | Retrieve relevant chunks and generate an answer | ⬜ Planned |
+| `POST` | `/api/v1/nlp/index/push/{project_id}` | Embed the project's chunks and store them in the vector DB | ✅ |
+| `GET` | `/api/v1/nlp/index/info/{project_id}` | Vector collection info (size, point count, distance) | ✅ |
+| `POST` | `/api/v1/nlp/index/search/{project_id}` | Semantic search over the project's chunks | ✅ |
+| `POST` | `/api/v1/nlp/answer/{project_id}` | Generate an answer with sources from the project's index | ✅ |
 
 ### Example usage
 
@@ -274,6 +313,48 @@ Response:
 
 `failed_files` lists files that were skipped because they are missing from disk, have an unsupported type, or produced no chunks. If every file fails, the API returns `400` with `"signal": "processing_failed"` and the `failed_files` list.
 
+**3. Index chunks into the vector DB**
+
+```bash
+curl -X POST "http://localhost:5000/api/v1/nlp/index/push/project1" \
+  -H "Content-Type: application/json" \
+  -d '{"do_reset": 1}'
+```
+
+`do_reset: 1` drops the project's collection first. Each chunk is stored under its MongoDB chunk id, so pushing again updates instead of duplicating. The vector size is `EMBEDDING_MODEL_SIZE`, or the length of the returned embeddings when that is unset. Response: `{"signal": "insert_into_vectordb_success", "inserted_items_count": 120, "total_chunks": 120}`.
+
+**4. Check the collection**
+
+```bash
+curl "http://localhost:5000/api/v1/nlp/index/info/project1"
+```
+
+**5. Search**
+
+```bash
+curl -X POST "http://localhost:5000/api/v1/nlp/index/search/project1" \
+  -H "Content-Type: application/json" \
+  -d '{"text": "what is the refund policy?", "limit": 3}'
+```
+
+Returns `results`: a list of `{id, text, score, metadata}`, best match first.
+
+**6. Ask a question**
+
+```bash
+curl -X POST "http://localhost:5000/api/v1/nlp/answer/project1" \
+  -H "Content-Type: application/json" \
+  -d '{"question": "What is the refund period?"}'
+```
+
+Use a project that has already been indexed. The endpoint sends the question and up to five excerpts to the configured generation provider. A supported answer has signal `answer_generated` and a list of `sources`, with the chunk ID, excerpt, and original file name and one-based page when available. Insufficient context returns `answer_not_found` with an empty source list. A failed search or generation returns HTTP `502` with `vectordb_search_error` or `answer_generation_error`.
+
+The `Server-Timing` response header reports retrieval and generation durations in milliseconds. The generation measurement includes the request to the model provider. Responses that finish before generation report retrieval alone.
+
+### Switching vector databases
+
+Nothing outside `stores/vectordb/providers/` knows which vector DB is used. To add one (e.g. Chroma, pgvector): write `providers/<Name>Provider.py` implementing `VectorDBInterface`, add its value to `VectorDBEnums`, add a branch in `VectorDBProviderFactory.create`, add its SDK to `requirements.txt`, set `VECTOR_DB_BACKEND` in `.env`, then re-run `/nlp/index/push` with `do_reset: 1` (MongoDB stays the source of truth for chunk text).
+
 ## Database collections
 
 | Collection | Purpose | Key fields | Indexes |
@@ -294,9 +375,9 @@ Collections and their indexes are created automatically the first time they are 
 - [x] `assets` collection that tracks uploaded files per project
 - [x] LLM provider layer: OpenAI and Cohere for generation and embeddings, chosen by `.env`
 - [ ] Endpoints to list projects and chunks
-- [ ] Generate embeddings for stored chunks (indexing endpoint)
-- [ ] Store and search vectors in a vector database
-- [ ] Question-answering endpoint (retrieve + LLM generation)
+- [x] Generate embeddings for stored chunks (indexing endpoint)
+- [x] Store and search vectors in a vector database (Qdrant, behind a swappable interface)
+- [x] Question-answering endpoint with sources
 - [ ] Support more document formats
 - [ ] Dockerize the API service alongside MongoDB
 - [ ] Tests, logging and deployment

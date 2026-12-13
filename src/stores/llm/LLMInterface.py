@@ -13,7 +13,8 @@ class LLMInterface(ABC):
 
     @abstractmethod
     def generate_text(self, prompt: str, chat_history: list = None,
-                      max_output_token: int = None, temperature: float = None):
+                      max_output_token: int = None, temperature: float = None,
+                      *, truncate_input: bool = True):
         pass
 
     @abstractmethod

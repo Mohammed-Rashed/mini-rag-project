@@ -39,7 +39,9 @@ class CoHereProvider(LLMInterface):
                       prompt: str,
                       chat_history: list = None,
                       max_output_token: int = None,
-                      temperature: float = None):
+                      temperature: float = None,
+                      *,
+                      truncate_input: bool = True):
         if not self.client:
             self.logger.error("CoHere client was not set")
             return None
@@ -57,11 +59,12 @@ class CoHereProvider(LLMInterface):
 
         # Copy so the caller's history list is not modified.
         messages = list(chat_history) if chat_history else []
-        messages.append(
-            self.construct_prompt(prompt=prompt, role=CoHereEnums.USER.value)
+        user_role = CoHereEnums.USER.value
+        user_message = (
+            self.construct_prompt(prompt=prompt, role=user_role)
+            if truncate_input else {"role": user_role, "content": prompt}
         )
-
-        self.logger.debug(f"prompt: {prompt}")
+        messages.append(user_message)
 
         try:
             response = self.client.chat(
