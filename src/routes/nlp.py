@@ -1,3 +1,7 @@
+import logging
+import os
+from contextlib import contextmanager
+from itertools import count
 from pathlib import PureWindowsPath
 from time import perf_counter
 
@@ -11,6 +15,9 @@ from models.AssetModel import AssetModel
 from models.ProjectModel import ProjectModel
 from models.ChunkModel import ChunkModel
 from .schemes.nlp import AnswerRequest, AnswerResponse, AnswerSource, PushRequest, SearchRequest
+
+logger = logging.getLogger("uvicorn.error")
+answer_requests = count(1)
 
 nlp_router = APIRouter(
     prefix="/api/v1/nlp",
@@ -137,13 +144,39 @@ async def search_project_index(request: Request, project_id: str, search_request
 async def answer_project_question(
     request: Request, response: Response, project_id: str, answer_request: AnswerRequest
 ):
-    project = await _get_project(request, project_id)
-    nlp_controller = _get_nlp_controller(request)
-    question = answer_request.question
+    started = perf_counter()
+    tag = f"answer pid={os.getpid()} request={next(answer_requests)}"
+
+    @contextmanager
+    def measure(stage):
+        logger.info("%s stage=%s start", tag, stage)
+        start = perf_counter()
+        try:
+            yield
+        finally:
+            logger.info("%s stage=%s duration_ms=%.1f", tag, stage, (perf_counter() - start) * 1000)
+
+    outcome = "exception"
+    try:
+        result = await _answer(request, response, project_id, answer_request.question, measure, tag)
+        outcome = result.status_code if isinstance(result, JSONResponse) else result.signal
+        return result
+    finally:
+        logger.info("%s outcome=%s total_ms=%.1f", tag, outcome, (perf_counter() - started) * 1000)
+
+
+async def _answer(request, response, project_id, question, measure, tag):
+    with measure("project_lookup"):
+        project = await _get_project(request, project_id)
+    with measure("controller_setup"):
+        nlp_controller = _get_nlp_controller(request)
     retrieval_start = perf_counter()
-    documents = await run_in_threadpool(
-        nlp_controller.search_vector_db_collection, project=project, text=question
-    )
+    with measure("retrieval"):
+        documents = await run_in_threadpool(
+            nlp_controller.search_vector_db_collection,
+            project=project, text=question, limit=nlp_controller.app_settings.RAG_TOP_K,
+            measure=measure,
+        )
     timing = f"retrieval;dur={(perf_counter() - retrieval_start) * 1000:.1f}"
     if documents is None:
         return JSONResponse(
@@ -155,11 +188,21 @@ async def answer_project_question(
     answer = None
     sources = []
     if documents:
+        usage = {}
         generation_start = perf_counter()
-        generated = await run_in_threadpool(
-            nlp_controller.generate_grounded_answer, question=question, documents=documents
-        )
+        with measure("generation"):
+            generated = await run_in_threadpool(
+                nlp_controller.generate_grounded_answer, question=question, documents=documents,
+                measure=measure, usage=usage,
+            )
         timing += f", generation;dur={(perf_counter() - generation_start) * 1000:.1f}"
+        if "prompt_tokens" in usage and "completion_tokens" in usage:
+            usage.setdefault("total_tokens", usage["prompt_tokens"] + usage["completion_tokens"])
+        logger.info(
+            "%s stage=llm chunks=%d prompt_tokens=%s completion_tokens=%s total_tokens=%s",
+            tag, len(documents), usage.get("prompt_tokens", "n/a"),
+            usage.get("completion_tokens", "n/a"), usage.get("total_tokens", "n/a"),
+        )
         if generated is None:
             return JSONResponse(
                 status_code=status.HTTP_502_BAD_GATEWAY,
@@ -176,6 +219,16 @@ async def answer_project_question(
             sources=[],
         )
 
+    with measure("citations"):
+        citations = await _build_citations(request, project, sources)
+    return AnswerResponse(
+        signal=ResponseSignal.ANSWER_GENERATED.value,
+        answer=answer,
+        sources=citations,
+    )
+
+
+async def _build_citations(request, project, sources):
     citations = []
     file_names = {}
     asset_model = None
@@ -197,8 +250,4 @@ async def answer_project_question(
             page=page + 1 if type(page) is int and page >= 0 else None,
         ))
 
-    return AnswerResponse(
-        signal=ResponseSignal.ANSWER_GENERATED.value,
-        answer=answer,
-        sources=citations,
-    )
+    return citations

@@ -41,7 +41,8 @@ class CoHereProvider(LLMInterface):
                       max_output_token: int = None,
                       temperature: float = None,
                       *,
-                      truncate_input: bool = True):
+                      truncate_input: bool = True,
+                      usage: dict = None):
         if not self.client:
             self.logger.error("CoHere client was not set")
             return None
@@ -76,6 +77,13 @@ class CoHereProvider(LLMInterface):
         except ApiError as e:
             self.logger.error(f"Error while generating text with CoHere: {e}")
             return None
+
+        if usage is not None:
+            counts = getattr(getattr(response, "usage", None), "tokens", None)
+            for key, field in (("prompt_tokens", "input_tokens"), ("completion_tokens", "output_tokens")):
+                value = getattr(counts, field, None)
+                if isinstance(value, (int, float)):
+                    usage[key] = int(value)
 
         if not response or not response.message or not response.message.content:
             self.logger.error("Empty generation response from CoHere")

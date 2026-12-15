@@ -1,5 +1,6 @@
 import json
 import re
+from contextlib import nullcontext
 from typing import List, Optional, Tuple
 
 from pydantic import BaseModel, StrictInt, ValidationError
@@ -78,26 +79,29 @@ class NLPController(BaseController):
         return self.vectordb_client.insert_many(collection_name=collection_name, records=records)
 
     def search_vector_db_collection(self, project: Project, text: str,
-                                    limit: int = 5) -> Optional[List[RetrievedDocument]]:
+                                    limit: int = 5, *, measure=nullcontext) -> Optional[List[RetrievedDocument]]:
         collection_name = self.create_collection_name(project_id=project.project_id)
-        if not self.vectordb_client.is_collection_existed(collection_name=collection_name):
-            return None
+        with measure("collection_check"):
+            if not self.vectordb_client.is_collection_existed(collection_name=collection_name):
+                return None
 
-        vector = self.embedding_client.embed_text(
-            text=text,
-            document_type=DocumentTypeEnum.QUERY.value,
-        )
+        with measure("embedding"):
+            vector = self.embedding_client.embed_text(
+                text=text,
+                document_type=DocumentTypeEnum.QUERY.value,
+            )
         if not vector:
             return None
 
-        return self.vectordb_client.search_by_vector(
-            collection_name=collection_name,
-            vector=vector,
-            limit=limit,
-        )
+        with measure("vector_search"):
+            return self.vectordb_client.search_by_vector(
+                collection_name=collection_name,
+                vector=vector,
+                limit=limit,
+            )
 
     def generate_grounded_answer(
-        self, question: str, documents: List[RetrievedDocument]
+        self, question: str, documents: List[RetrievedDocument], *, measure=nullcontext, usage=None
     ) -> Optional[Tuple[Optional[str], List[RetrievedDocument]]]:
         # Cap each excerpt while preserving the question and the JSON boundaries.
         excerpts = [
@@ -118,11 +122,13 @@ class NLPController(BaseController):
             "For a supported answer, source_numbers must list the excerpt numbers that support it. "
             'If the excerpts are insufficient, return {"answer": null, "source_numbers": []}.'
         )
-        generated = self.generation_client.generate_text(
-            prompt=json.dumps(context, ensure_ascii=False),
-            chat_history=[{"role": "system", "content": instructions}],
-            truncate_input=False,
-        )
+        with measure("llm"):
+            generated = self.generation_client.generate_text(
+                prompt=json.dumps(context, ensure_ascii=False),
+                chat_history=[{"role": "system", "content": instructions}],
+                truncate_input=False,
+                usage=usage,
+            )
         if not generated:
             return None
 
