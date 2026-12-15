@@ -179,6 +179,7 @@ GENERATION_MODEL_ID="gpt-4o-mini"               # Cohere: "command-r-plus-08-202
 EMBEDDING_MODEL_ID="text-embedding-3-small"     # Cohere: "embed-multilingual-v3.0"
 EMBEDDING_MODEL_SIZE=1536                       # leave unset for Cohere v3 embed models
 INPUT_DEFAULT_MAX_CHARACTERS=1000
+RAG_TOP_K=3
 GENERATION_DEFAULT_MAX_TOKENS=1000
 GENERATION_DEFAULT_TEMPERATURE=0.1
 
@@ -208,6 +209,7 @@ VECTOR_DB_DISTANCE_METHOD="cosine"              # cosine, dot or euclidean
 | `GENERATION_MODEL_ID`, `EMBEDDING_MODEL_ID` | Model names for the chosen backends |
 | `EMBEDDING_MODEL_SIZE` | Optional vector size. Sent only when set; OpenAI `text-embedding-3-*` and Cohere `embed-v4` accept it, Cohere v3 models don't |
 | `INPUT_DEFAULT_MAX_CHARACTERS` | Default limit for generation prompts. The answer endpoint bounds the question and each excerpt separately. |
+| `RAG_TOP_K` | Maximum excerpts retrieved for each answer (1–100, default 3). The search endpoint uses its own `limit`. |
 | `GENERATION_DEFAULT_MAX_TOKENS`, `GENERATION_DEFAULT_TEMPERATURE` | Defaults for generated answers |
 | `VECTOR_DB_BACKEND` | Vector store backend. `QDRANT` today; others plug in through `stores/vectordb/providers/` |
 | `VECTOR_DB_PATH` | Folder name under `src/assets/database/` for local (embedded) mode |
@@ -347,7 +349,7 @@ curl -X POST "http://localhost:5000/api/v1/nlp/answer/project1" \
   -d '{"question": "What is the refund period?"}'
 ```
 
-Use a project that has already been indexed. The endpoint sends the question and up to five excerpts to the configured generation provider. A supported answer has signal `answer_generated` and a list of `sources`, with the chunk ID, excerpt, and original file name and one-based page when available. Insufficient context returns `answer_not_found` with an empty source list. A failed search or generation returns HTTP `502` with `vectordb_search_error` or `answer_generation_error`.
+Use a project that has already been indexed. The endpoint sends the question and up to `RAG_TOP_K` excerpts to the configured generation provider. A supported answer has signal `answer_generated` and a list of `sources`, with the chunk ID, excerpt, and original file name and one-based page when available. Insufficient context returns `answer_not_found` with an empty source list. A failed search or generation returns HTTP `502` with `vectordb_search_error` or `answer_generation_error`.
 
 The `Server-Timing` response header reports retrieval and generation durations in milliseconds. The generation measurement includes the request to the model provider. Responses that finish before generation report retrieval alone.
 

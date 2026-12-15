@@ -1,5 +1,5 @@
 from typing import Optional
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     EMBEDDING_MODEL_SIZE: Optional[int] = None
 
     INPUT_DEFAULT_MAX_CHARACTERS: int = 1000
+    RAG_TOP_K: int = Field(default=3, ge=1, le=100)
     GENERATION_DEFAULT_MAX_TOKENS: int = 1000
     GENERATION_DEFAULT_TEMPERATURE: float = 0.1
 

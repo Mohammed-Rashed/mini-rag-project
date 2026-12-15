@@ -49,7 +49,8 @@ class OpenAIProvider(LLMInterface):
                       max_output_token: int = None,
                       temperature: float = None,
                       *,
-                      truncate_input: bool = True):
+                      truncate_input: bool = True,
+                      usage: dict = None):
         if not self.client:
             self.logger.error("OpenAI client was not set")
             return None
@@ -86,6 +87,13 @@ class OpenAIProvider(LLMInterface):
         except OpenAIError as e:
             self.logger.error(f"Error while generating text with OpenAI: {e}")
             return None
+
+        if usage is not None:
+            counts = getattr(response, "usage", None)
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                value = getattr(counts, key, None)
+                if isinstance(value, int):
+                    usage[key] = value
 
         if not response or not response.choices or not response.choices[0].message:
             self.logger.error("Empty generation response from OpenAI")
