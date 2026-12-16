@@ -14,8 +14,14 @@ class LLMInterface(ABC):
     @abstractmethod
     def generate_text(self, prompt: str, chat_history: list = None,
                       max_output_token: int = None, temperature: float = None,
-                      *, truncate_input: bool = True, usage: dict = None):
-        """Optionally populate a caller-owned dictionary with generation token counts."""
+                      *, truncate_input: bool = True, usage: dict = None,
+                      json_schema: dict = None):
+        """Optionally populate a caller-owned dictionary with generation token counts.
+
+        json_schema, as {"name": str, "schema": <JSON Schema object>}, asks the
+        backend to constrain its output to that schema. Providers whose backend
+        rejects it retry once without it; usage["structured_output"] records
+        whether the returned text was generated under the schema."""
         pass
 
     @abstractmethod

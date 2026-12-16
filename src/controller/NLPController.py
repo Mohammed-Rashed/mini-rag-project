@@ -18,6 +18,22 @@ class GeneratedAnswer(BaseModel):
     source_numbers: List[StrictInt]
 
 
+# Same shape as GeneratedAnswer, written out because strict structured output
+# needs every key required and additionalProperties false.
+ANSWER_JSON_SCHEMA = {
+    "name": "grounded_answer",
+    "schema": {
+        "type": "object",
+        "properties": {
+            "answer": {"type": ["string", "null"]},
+            "source_numbers": {"type": "array", "items": {"type": "integer"}},
+        },
+        "required": ["answer", "source_numbers"],
+        "additionalProperties": False,
+    },
+}
+
+
 class NLPController(BaseController):
     """Embeds chunks and talks to the vector DB. Depends only on the generic
     VectorDBInterface / LLMInterface, never on a specific backend."""
@@ -106,13 +122,24 @@ class NLPController(BaseController):
                 limit=limit,
             )
 
+    def filter_by_score(self, documents: List[RetrievedDocument],
+                        threshold: Optional[float]) -> List[RetrievedDocument]:
+        """Keep excerpts at least as relevant as the threshold. Qdrant reports
+        similarity for cosine/dot (higher is better) but distance for euclidean."""
+        if threshold is None:
+            return list(documents)
+        if self.app_settings.VECTOR_DB_DISTANCE_METHOD.lower() == "euclidean":
+            return [document for document in documents if document.score <= threshold]
+        return [document for document in documents if document.score >= threshold]
+
     def generate_grounded_answer(
         self, question: str, documents: List[RetrievedDocument], *, measure=nullcontext,
         usage=None, templates: Optional[TemplateParser] = None
     ) -> Optional[Tuple[Optional[str], List[RetrievedDocument]]]:
         # Cap each excerpt while preserving the question and excerpt boundaries.
+        max_chars = self.app_settings.RAG_EXCERPT_MAX_CHARS
         excerpts = [
-            document.model_copy(update={"text": document.text[:4000]})
+            document.model_copy(update={"text": document.text[:max_chars]})
             for document in documents
         ]
         templates = templates or self.templates_for_question(question)
@@ -133,6 +160,9 @@ class NLPController(BaseController):
                 chat_history=[{"role": "system", "content": instructions}],
                 truncate_input=False,
                 usage=usage,
+                json_schema=(
+                    ANSWER_JSON_SCHEMA if self.app_settings.GENERATION_STRUCTURED_OUTPUT else None
+                ),
             )
         if not generated:
             return None

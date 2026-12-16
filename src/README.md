@@ -180,8 +180,11 @@ EMBEDDING_MODEL_ID="text-embedding-3-small"     # Cohere: "embed-multilingual-v3
 EMBEDDING_MODEL_SIZE=1536                       # leave unset for Cohere v3 embed models
 INPUT_DEFAULT_MAX_CHARACTERS=1000
 RAG_TOP_K=3
+# RAG_SCORE_THRESHOLD=0.3
+RAG_EXCERPT_MAX_CHARS=4000
 GENERATION_DEFAULT_MAX_TOKENS=1000
 GENERATION_DEFAULT_TEMPERATURE=0.1
+GENERATION_STRUCTURED_OUTPUT=true
 
 # Vector DB (all optional; defaults shown)
 VECTOR_DB_BACKEND="QDRANT"
@@ -210,7 +213,10 @@ VECTOR_DB_DISTANCE_METHOD="cosine"              # cosine, dot or euclidean
 | `EMBEDDING_MODEL_SIZE` | Optional vector size. Sent only when set; OpenAI `text-embedding-3-*` and Cohere `embed-v4` accept it, Cohere v3 models don't |
 | `INPUT_DEFAULT_MAX_CHARACTERS` | Default limit for generation prompts. The answer endpoint bounds the question and each excerpt separately. |
 | `RAG_TOP_K` | Maximum excerpts retrieved for each answer (1–100, default 3). The search endpoint uses its own `limit`. |
+| `RAG_SCORE_THRESHOLD` | Optional. Excerpts weaker than this are dropped before generation; if none remain the answer is `answer_not_found` without calling the LLM. With `cosine`/`dot` a score must be ≥ the value, with `euclidean` (a distance) ≤ the value. Unset keeps all excerpts |
+| `RAG_EXCERPT_MAX_CHARS` | Characters of each excerpt sent to the LLM and returned as a source (min 200, default 4000). Keep it at or above your chunk size |
 | `GENERATION_DEFAULT_MAX_TOKENS`, `GENERATION_DEFAULT_TEMPERATURE` | Defaults for generated answers |
+| `GENERATION_STRUCTURED_OUTPUT` | `true` (default) asks the generation backend to enforce the answer's JSON schema (OpenAI-compatible `json_schema` with `strict`, Cohere `json_object` with a schema). A backend that rejects it is retried once without it and then gets plain requests until restart. The `/answer` response header `X-Structured-Output` is `schema` or `off`. Set `false` for servers that accept the schema but mishandle it |
 | `VECTOR_DB_BACKEND` | Vector store backend. `QDRANT` today; others plug in through `stores/vectordb/providers/` |
 | `VECTOR_DB_PATH` | Folder name under `src/assets/database/` for local (embedded) mode |
 | `VECTOR_DB_URL`, `VECTOR_DB_API_KEY` | Optional server address and key; when the URL is set, the local folder isn't used |
@@ -348,6 +354,8 @@ curl -X POST "http://localhost:5000/api/v1/nlp/answer/project1" \
   -H "Content-Type: application/json" \
   -d '{"question": "What is the refund period?"}'
 ```
+
+Optional body fields `top_k` (1–100) and `score_threshold` override `RAG_TOP_K` and `RAG_SCORE_THRESHOLD` for one request; they exist for evaluation sweeps. The `X-Retrieval` response header reports the settings used and how many excerpts were retrieved and kept, e.g. `top_k=5;threshold=0.3;retrieved=5;used=2`.
 
 Use a project that has already been indexed. The endpoint sends the question and up to `RAG_TOP_K` excerpts to the configured generation provider. A supported answer has signal `answer_generated` and a list of `sources`, with the chunk ID, excerpt, and original file name and one-based page when available. Insufficient context returns `answer_not_found` with an empty source list. A failed search or generation returns HTTP `502` with `vectordb_search_error` or `answer_generation_error`.
 

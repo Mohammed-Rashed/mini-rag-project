@@ -1,6 +1,6 @@
 from ..LLMInterface import LLMInterface
 from ..LLMEnums import OpenAIEnums
-from openai import OpenAI, OpenAIError
+from openai import BadRequestError, OpenAI, OpenAIError
 import logging
 
 class OpenAIProvider(LLMInterface):
@@ -18,6 +18,8 @@ class OpenAIProvider(LLMInterface):
         self.default_generation_max_output_tokens = default_generation_max_output_tokens
         self.default_generation_temperature = default_generation_temperature
         self.reasoning_effort = reasoning_effort
+        # Turned off after a backend rejects response_format, so later calls skip the failed attempt.
+        self.structured_output_supported = True
 
 
         self.generation_model_id= None
@@ -50,7 +52,8 @@ class OpenAIProvider(LLMInterface):
                       temperature: float = None,
                       *,
                       truncate_input: bool = True,
-                      usage: dict = None):
+                      usage: dict = None,
+                      json_schema: dict = None):
         if not self.client:
             self.logger.error("OpenAI client was not set")
             return None
@@ -76,19 +79,48 @@ class OpenAIProvider(LLMInterface):
         messages.append(user_message)
 
         extra_body = {"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else None
+        request = {
+            "model": self.generation_model_id,
+            "messages": messages,
+            "max_tokens": max_output_token,
+            "temperature": temperature,
+            "extra_body": extra_body,
+        }
+        if json_schema and self.structured_output_supported:
+            request["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": json_schema["name"],
+                    "schema": json_schema["schema"],
+                    "strict": True,
+                },
+            }
+
         try:
-            response = self.client.chat.completions.create(
-                model=self.generation_model_id,
-                messages=messages,
-                max_tokens=max_output_token,
-                temperature=temperature,
-                extra_body=extra_body,
+            response = self.client.chat.completions.create(**request)
+        except BadRequestError as e:
+            if "response_format" not in request:
+                self.logger.error(f"Error while generating text with OpenAI: {e}")
+                return None
+            # Some OpenAI-compatible servers and older models reject json_schema.
+            # Retry once without it; only a successful retry proves it was the cause.
+            del request["response_format"]
+            try:
+                response = self.client.chat.completions.create(**request)
+            except OpenAIError as retry_error:
+                self.logger.error(f"Error while generating text with OpenAI: {retry_error}")
+                return None
+            self.structured_output_supported = False
+            self.logger.warning(
+                f"Model {self.generation_model_id} rejected structured output ({e}); "
+                "sending plain requests from now on"
             )
         except OpenAIError as e:
             self.logger.error(f"Error while generating text with OpenAI: {e}")
             return None
 
         if usage is not None:
+            usage["structured_output"] = "response_format" in request
             counts = getattr(response, "usage", None)
             for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
                 value = getattr(counts, key, None)
@@ -99,7 +131,13 @@ class OpenAIProvider(LLMInterface):
             self.logger.error("Empty generation response from OpenAI")
             return None
 
-        content = response.choices[0].message.content
+        message = response.choices[0].message
+        refusal = getattr(message, "refusal", None)
+        if refusal:
+            self.logger.error(f"OpenAI refused the request: {refusal}")
+            return None
+
+        content = message.content
         if not content:
             self.logger.error("OpenAI returned a message with no content")
             return None

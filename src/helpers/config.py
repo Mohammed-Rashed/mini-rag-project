@@ -28,10 +28,16 @@ class Settings(BaseSettings):
 
     INPUT_DEFAULT_MAX_CHARACTERS: int = 1000
     RAG_TOP_K: int = Field(default=3, ge=1, le=100)
+    # Drop retrieved excerpts weaker than this before generation (None keeps all).
+    # cosine/dot: keep score >= threshold; euclidean: keep distance <= threshold.
+    RAG_SCORE_THRESHOLD: Optional[float] = None
+    RAG_EXCERPT_MAX_CHARS: int = Field(default=4000, ge=200)
     PRIMARY_LANG: Literal["en", "ar"] = "en"
     DEFAULT_LANG: Literal["en", "ar"] = "en"
     GENERATION_DEFAULT_MAX_TOKENS: int = 1000
     GENERATION_DEFAULT_TEMPERATURE: float = 0.1
+    # Ask the generation backend to enforce the answer's JSON schema (falls back if unsupported)
+    GENERATION_STRUCTURED_OUTPUT: bool = True
 
     # Vector DB settings (backend-neutral; each provider reads only what it needs)
     VECTOR_DB_BACKEND: str = "QDRANT"

@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import mean
@@ -58,17 +59,31 @@ def judge(url, model, case, result):
     return {key: scores[key] for key in ("correctness", "faithfulness")}
 
 
+def parse_retrieval(header):
+    """'top_k=5;threshold=none;retrieved=5;used=3' -> dict with ints where possible."""
+    fields = dict(part.split("=", 1) for part in header.split(";") if "=" in part)
+    return {key: int(value) if value.isdigit() else value for key, value in fields.items()}
+
+
 def evaluate(client, case, args):
     row = dict(case, version=args.version, signal="error")
+    body = {"question": case["question"]}
+    for key in ("top_k", "score_threshold"):
+        if getattr(args, key, None) is not None:
+            body[key] = getattr(args, key)
     try:
-        response = client.post("/api/v1/nlp/answer/" + case["project_id"],
-                               json={"question": case["question"]})
+        response = client.post("/api/v1/nlp/answer/" + case["project_id"], json=body)
         row.update(parse_failed=response.headers.get("X-Answer-Error") == "parse",
                    status=response.status_code, latency_ms=response.elapsed.total_seconds() * 1000,
                    version=response.headers.get("X-Prompt-Version", args.version),
                    timing=response.headers.get("Server-Timing"))
         if "X-Total-Tokens" in response.headers:
             row["tokens"] = int(response.headers["X-Total-Tokens"])
+        if "X-Retrieval" in response.headers:
+            row["retrieval"] = parse_retrieval(response.headers["X-Retrieval"])
+            row["excerpts_used"] = row["retrieval"].get("used")
+        if "X-Structured-Output" in response.headers:
+            row["structured_output"] = response.headers["X-Structured-Output"] == "schema"
         data = response.json()
         row["signal"] = data.get("signal", "error")
         response.raise_for_status()
@@ -94,10 +109,13 @@ def average(values):
 
 
 def summarize(rows):
+    versions = sorted({r["version"] for r in rows})
+    revisions = {re.sub(r"^rag-(en|ar)-(?=v\d+$)", "rag-", v) for v in versions}
     positives = [r for r in rows if r["answerable"]]
     negatives = [r for r in rows if not r["answerable"]]
     return {
-        "versions": sorted({r["version"] for r in rows}),
+        "versions": versions,
+        "mixed_revisions": len(revisions) > 1,
         "questions": len(rows),
         "errors": sum("error" in r for r in rows),
         "answer_rate": average(r["signal"] == "answer_generated" for r in positives),
@@ -108,6 +126,13 @@ def summarize(rows):
         "judge_errors": sum("judge_error" in r for r in rows),
         "judged": sum("correctness" in r for r in rows),
         "token_samples": sum("tokens" in r for r in rows),
+        # Settings, not per-question counts, so one run normally shows a single entry.
+        "retrieval_settings": sorted({
+            f"top_k={r['retrieval'].get('top_k')};threshold={r['retrieval'].get('threshold')}"
+            for r in rows if "retrieval" in r
+        }),
+        "structured_output_rate": average(r["structured_output"] for r in rows if "structured_output" in r),
+        "avg_excerpts_used": average(r["excerpts_used"] for r in rows if isinstance(r.get("excerpts_used"), int)),
         **{"avg_" + k: average(r[k] for r in rows if k in r)
            for k in ("latency_ms", "tokens", "correctness", "faithfulness")},
     }
@@ -122,6 +147,9 @@ def main():
     parser.add_argument("--version", default="unknown", help="Label for servers without version headers")
     parser.add_argument("--judge-url", help="OpenAI-compatible chat completions URL")
     parser.add_argument("--judge-model")
+    parser.add_argument("--top-k", type=int, help="Override the server's RAG_TOP_K for this run")
+    parser.add_argument("--score-threshold", type=float,
+                        help="Override the server's RAG_SCORE_THRESHOLD for this run")
     args = parser.parse_args()
     if bool(args.judge_url) != bool(args.judge_model):
         parser.error("Supply both --judge-url and --judge-model")
@@ -148,7 +176,7 @@ def main():
     report = json.dumps(summary, indent=2)
     (directory / "summary.json").write_text(report, encoding="utf-8")
     print(directory, report, sep="\n")
-    if summary["errors"] or summary["judge_errors"] or len(summary["versions"]) != 1:
+    if summary["errors"] or summary["judge_errors"] or summary["mixed_revisions"]:
         raise SystemExit(1)
 
 

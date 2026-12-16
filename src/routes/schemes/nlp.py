@@ -16,6 +16,9 @@ class AnswerRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     question: str = Field(min_length=1, max_length=1000)
+    # Optional per-request overrides of RAG_TOP_K / RAG_SCORE_THRESHOLD, for evaluation sweeps.
+    top_k: Optional[int] = Field(default=None, ge=1, le=100)
+    score_threshold: Optional[float] = None
 
 
 class AnswerSource(BaseModel):

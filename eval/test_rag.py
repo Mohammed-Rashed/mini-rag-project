@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from routes import nlp
-from stores.llm.templates import TemplateParser
+from stores.llm.templates import TemplateParser, detect_language
 from stores.vectordb.schemes import RetrievedDocument
 from run_eval import ROOT, evaluate, judge, seed, summarize
 
@@ -47,11 +47,23 @@ class BenchmarkTests(unittest.TestCase):
     def test_templates(self):
         parser = TemplateParser("missing", "ar")
         self.assertIn("السؤال: $5", parser.get("rag", "footer_prompt", {"question": "$5"}))
-        self.assertEqual(parser.get("rag", "PROMPT_VERSION"), "rag-ar-v1")
+        self.assertEqual(parser.get("rag", "PROMPT_VERSION"), "rag-ar-v2")
+        for locale in ("ar", "en"):
+            prompt = TemplateParser(locale).get("rag", "system_prompt")
+            examples = [json.loads(line) for line in prompt.splitlines() if line.startswith("{")]
+            self.assertEqual([e["source_numbers"] for e in examples], [[2], [1, 3], []])
+            self.assertIsNone(examples[-1]["answer"])
         with self.assertRaises(KeyError):
             parser.get("rag", "missing")
         with self.assertRaises(KeyError):
             parser.get("rag", "footer_prompt")
+
+    def test_language_selection(self):
+        self.assertEqual(detect_language("ما هو سعر المنتج A123؟"), "ar")
+        self.assertEqual(detect_language("What does سعر mean?"), "en")
+        self.assertEqual(detect_language("١٢٣؟", "ar"), "ar")
+        self.assertEqual(detect_language("ab لب", "ar"), "ar")
+        self.assertEqual(detect_language("你好", "en", "ar"), "ar")
 
     def test_endpoint(self):
         app = FastAPI()
@@ -77,7 +89,7 @@ class BenchmarkTests(unittest.TestCase):
              patch.object(nlp.AssetModel, "create_instance", AsyncMock(return_value=asset)), \
              patch.object(nlp.NLPController, "search_vector_db_collection", return_value=docs) as search:
             ok = evaluate(client, case, args)
-            self.assertEqual(ok["version"], "rag-en-v1")
+            self.assertEqual(ok["version"], "rag-en-v2")
             self.assertTrue(ok["hit"])
             self.assertEqual(ok["tokens"], 13)
             self.assertEqual(len(ok["sources"]), 1)
@@ -92,6 +104,21 @@ class BenchmarkTests(unittest.TestCase):
             model.side_effect = None
             model.return_value = '{"answer":null,"source_numbers":[]}'
             refused = evaluate(client, dict(case, answerable=False, expected_files=[]), args)
+            self.assertEqual(refused["answer"], TemplateParser("en").get("rag", "not_found"))
+            arabic = dict(case, question="كم السعر؟", answerable=False, expected_files=[])
+            ar = evaluate(client, arabic, args)
+            self.assertEqual(ar["version"], "rag-ar-v2")
+            self.assertEqual(ar["answer"], TemplateParser("ar").get("rag", "not_found"))
+            self.assertIn("السؤال: كم السعر؟", model.call_args.kwargs["prompt"])
+            self.assertIn("العبّارة", model.call_args.kwargs["chat_history"][0]["content"])
+            self.assertFalse(summarize([ok, ar])["mixed_revisions"])
+            self.assertTrue(summarize([ok, dict(ar, version="rag-ar-v1")])["mixed_revisions"])
+            search.return_value = []
+            model.reset_mock()
+            self.assertEqual(evaluate(client, arabic, args)["answer"], ar["answer"])
+            self.assertEqual(evaluate(client, case, args)["answer"], refused["answer"])
+            model.assert_not_called()
+            search.return_value = docs
             model.return_value = '{"answer":"x","source_numbers":[3]}'
             invalid = evaluate(client, case, args)
             search.return_value = None

@@ -16,6 +16,8 @@ class CoHereProvider(LLMInterface):
         self.default_input_max_characters = default_input_max_characters
         self.default_generation_max_output_tokens = default_generation_max_output_tokens
         self.default_generation_temperature = default_generation_temperature
+        # Turned off after the API rejects response_format, so later calls skip the failed attempt.
+        self.structured_output_supported = True
 
         self.generation_model_id = None
         self.embedding_model_id = None
@@ -42,7 +44,8 @@ class CoHereProvider(LLMInterface):
                       temperature: float = None,
                       *,
                       truncate_input: bool = True,
-                      usage: dict = None):
+                      usage: dict = None,
+                      json_schema: dict = None):
         if not self.client:
             self.logger.error("CoHere client was not set")
             return None
@@ -67,18 +70,37 @@ class CoHereProvider(LLMInterface):
         )
         messages.append(user_message)
 
+        request = {
+            "model": self.generation_model_id,
+            "messages": messages,
+            "max_tokens": max_output_token,
+            "temperature": temperature,
+        }
+        if json_schema and self.structured_output_supported:
+            # Cohere v2 has no schema name; the schema itself constrains the JSON object.
+            request["response_format"] = {"type": "json_object", "json_schema": json_schema["schema"]}
+
         try:
-            response = self.client.chat(
-                model=self.generation_model_id,
-                messages=messages,
-                max_tokens=max_output_token,
-                temperature=temperature,
-            )
+            response = self.client.chat(**request)
         except ApiError as e:
-            self.logger.error(f"Error while generating text with CoHere: {e}")
-            return None
+            if "response_format" not in request or getattr(e, "status_code", None) not in (400, 422):
+                self.logger.error(f"Error while generating text with CoHere: {e}")
+                return None
+            # Retry once without the schema; only a successful retry proves it was the cause.
+            del request["response_format"]
+            try:
+                response = self.client.chat(**request)
+            except ApiError as retry_error:
+                self.logger.error(f"Error while generating text with CoHere: {retry_error}")
+                return None
+            self.structured_output_supported = False
+            self.logger.warning(
+                f"Model {self.generation_model_id} rejected structured output ({e}); "
+                "sending plain requests from now on"
+            )
 
         if usage is not None:
+            usage["structured_output"] = "response_format" in request
             counts = getattr(getattr(response, "usage", None), "tokens", None)
             for key, field in (("prompt_tokens", "input_tokens"), ("completion_tokens", "output_tokens")):
                 value = getattr(counts, field, None)

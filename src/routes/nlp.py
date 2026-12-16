@@ -158,23 +158,28 @@ async def answer_project_question(
 
     outcome = "exception"
     try:
-        result = await _answer(request, response, project_id, answer_request.question, measure, tag)
+        result = await _answer(request, response, project_id, answer_request, measure, tag)
         outcome = result.status_code if isinstance(result, JSONResponse) else result.signal
         return result
     finally:
         logger.info("%s outcome=%s total_ms=%.1f", tag, outcome, (perf_counter() - started) * 1000)
 
 
-async def _answer(request, response, project_id, question, measure, tag):
+async def _answer(request, response, project_id, answer_request, measure, tag):
+    question = answer_request.question
     with measure("project_lookup"):
         project = await _get_project(request, project_id)
     with measure("controller_setup"):
         nlp_controller = _get_nlp_controller(request)
+    settings = nlp_controller.app_settings
+    top_k = answer_request.top_k or settings.RAG_TOP_K
+    threshold = (answer_request.score_threshold if answer_request.score_threshold is not None
+                 else settings.RAG_SCORE_THRESHOLD)
     retrieval_start = perf_counter()
     with measure("retrieval"):
         documents = await run_in_threadpool(
             nlp_controller.search_vector_db_collection,
-            project=project, text=question, limit=nlp_controller.app_settings.RAG_TOP_K,
+            project=project, text=question, limit=top_k,
             measure=measure,
         )
     timing = f"retrieval;dur={(perf_counter() - retrieval_start) * 1000:.1f}"
@@ -186,6 +191,15 @@ async def _answer(request, response, project_id, question, measure, tag):
             headers={**headers, "Server-Timing": timing},
             content={"signal": ResponseSignal.VECTORDB_SEARCH_ERROR.value},
         )
+
+    # Excerpts below the threshold never reach the LLM; if none remain the answer is "not found".
+    retrieved = len(documents)
+    documents = nlp_controller.filter_by_score(documents, threshold)
+    headers["X-Retrieval"] = (
+        f"top_k={top_k};threshold={'none' if threshold is None else threshold};"
+        f"retrieved={retrieved};used={len(documents)}"
+    )
+    logger.info("%s stage=filter %s", tag, headers["X-Retrieval"])
 
     answer = None
     sources = []
@@ -203,12 +217,16 @@ async def _answer(request, response, project_id, question, measure, tag):
         if "prompt_tokens" in usage and "completion_tokens" in usage:
             usage.setdefault("total_tokens", usage["prompt_tokens"] + usage["completion_tokens"])
         logger.info(
-            "%s stage=llm chunks=%d prompt_version=%s prompt_tokens=%s completion_tokens=%s total_tokens=%s",
-            tag, len(documents), headers["X-Prompt-Version"], usage.get("prompt_tokens", "n/a"),
-            usage.get("completion_tokens", "n/a"), usage.get("total_tokens", "n/a"),
+            "%s stage=llm chunks=%d prompt_version=%s structured_output=%s "
+            "prompt_tokens=%s completion_tokens=%s total_tokens=%s",
+            tag, len(documents), headers["X-Prompt-Version"], usage.get("structured_output", "n/a"),
+            usage.get("prompt_tokens", "n/a"), usage.get("completion_tokens", "n/a"),
+            usage.get("total_tokens", "n/a"),
         )
         if usage.get("total_tokens") is not None:
             headers["X-Total-Tokens"] = str(usage["total_tokens"])
+        if "structured_output" in usage:
+            headers["X-Structured-Output"] = "schema" if usage["structured_output"] else "off"
         if usage.get("parse_failed"):
             headers["X-Answer-Error"] = "parse"
         if generated is None:
