@@ -178,16 +178,19 @@ async def _answer(request, response, project_id, question, measure, tag):
             measure=measure,
         )
     timing = f"retrieval;dur={(perf_counter() - retrieval_start) * 1000:.1f}"
+    headers = {"X-Prompt-Version": nlp_controller.templates.get("rag", "PROMPT_VERSION")}
     if documents is None:
         return JSONResponse(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            headers={"Server-Timing": timing},
+            headers={**headers, "Server-Timing": timing},
             content={"signal": ResponseSignal.VECTORDB_SEARCH_ERROR.value},
         )
 
     answer = None
     sources = []
     if documents:
+        with measure("source_metadata"):
+            documents = await _resolve_sources(request, project, documents)
         usage = {}
         generation_start = perf_counter()
         with measure("generation"):
@@ -199,18 +202,23 @@ async def _answer(request, response, project_id, question, measure, tag):
         if "prompt_tokens" in usage and "completion_tokens" in usage:
             usage.setdefault("total_tokens", usage["prompt_tokens"] + usage["completion_tokens"])
         logger.info(
-            "%s stage=llm chunks=%d prompt_tokens=%s completion_tokens=%s total_tokens=%s",
-            tag, len(documents), usage.get("prompt_tokens", "n/a"),
+            "%s stage=llm chunks=%d prompt_version=%s prompt_tokens=%s completion_tokens=%s total_tokens=%s",
+            tag, len(documents), headers["X-Prompt-Version"], usage.get("prompt_tokens", "n/a"),
             usage.get("completion_tokens", "n/a"), usage.get("total_tokens", "n/a"),
         )
+        if usage.get("total_tokens") is not None:
+            headers["X-Total-Tokens"] = str(usage["total_tokens"])
+        if usage.get("parse_failed"):
+            headers["X-Answer-Error"] = "parse"
         if generated is None:
             return JSONResponse(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                headers={"Server-Timing": timing},
+                headers={**headers, "Server-Timing": timing},
                 content={"signal": ResponseSignal.ANSWER_GENERATION_ERROR.value},
             )
         answer, sources = generated
 
+    response.headers.update(headers)
     response.headers["Server-Timing"] = timing
     if answer is None:
         return AnswerResponse(
@@ -220,7 +228,7 @@ async def _answer(request, response, project_id, question, measure, tag):
         )
 
     with measure("citations"):
-        citations = await _build_citations(request, project, sources)
+        citations = _build_citations(sources)
     return AnswerResponse(
         signal=ResponseSignal.ANSWER_GENERATED.value,
         answer=answer,
@@ -228,8 +236,8 @@ async def _answer(request, response, project_id, question, measure, tag):
     )
 
 
-async def _build_citations(request, project, sources):
-    citations = []
+async def _resolve_sources(request, project, sources):
+    resolved = []
     file_names = {}
     asset_model = None
     for document in sources:
@@ -243,11 +251,21 @@ async def _build_citations(request, project, sources):
             file_names[file_id] = asset.asset_original_name if asset else None
 
         page = metadata.get("page")
-        citations.append(AnswerSource(
-            chunk_id=str(metadata.get("chunk_id") or document.id),
-            text=document.text,
-            file_name=file_names.get(file_id),
-            page=page + 1 if type(page) is int and page >= 0 else None,
-        ))
+        resolved.append(document.model_copy(update={"metadata": {
+            **metadata,
+            "file_name": file_names.get(file_id),
+            "display_page": page + 1 if type(page) is int and page >= 0 else None,
+        }}))
+    return resolved
 
-    return citations
+
+def _build_citations(sources):
+    return [
+        AnswerSource(
+            chunk_id=str(document.metadata.get("chunk_id") or document.id),
+            text=document.text,
+            file_name=document.metadata["file_name"],
+            page=document.metadata["display_page"],
+        )
+        for document in sources
+    ]

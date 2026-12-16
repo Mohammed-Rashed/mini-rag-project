@@ -1,0 +1,30 @@
+{"project_id":"HarborEval1","question":"When does the library open on Monday?","expected_answer":"09:00","expected_files":["hours.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"متى تغلق المكتبة يوم الخميس؟","expected_answer":"18:00","expected_files":["hours.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"What are the Saturday library hours?","expected_answer":"10:00–14:00","expected_files":["hours.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"أين تقع قاعة القراءة؟","expected_answer":"الطابق الثاني","expected_files":["hours.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"Is the library open on Friday?","expected_answer":"No","expected_files":["hours.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"كم كتاباً يمكن للبالغ استعارته؟","expected_answer":"ستة كتب","expected_files":["loans.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"How long can children borrow books?","expected_answer":"14 days","expected_files":["loans.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"كم مرة يمكن تجديد استعارة الكتاب؟","expected_answer":"مرة واحدة","expected_files":["loans.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"Can I renew a book reserved by someone else?","expected_answer":"No","expected_files":["loans.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"ما الفرق بين مدة استعارة البالغين والأطفال؟","expected_answer":"21 يوماً للبالغين و14 للأطفال، بفارق 7 أيام","expected_files":["loans.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"Where is the pottery workshop held?","expected_answer":"Studio B","expected_files":["workshops.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"متى تبدأ ورشة الفخار؟","expected_answer":"السبت الساعة 11:00","expected_files":["workshops.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"How many seats are in each workshop?","expected_answer":"12","expected_files":["workshops.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"كيف أسجل في ورشة الفخار؟","expected_answer":"عند مكتب الاستقبال","expected_files":["workshops.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"How much does the pottery workshop cost?","expected_answer":"Free","expected_files":["workshops.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"كم سعر الشاي في المقهى؟","expected_answer":"4 ريالات","expected_files":["cafe.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"Does the cafe take cash?","expected_answer":"No, cards only","expected_files":["cafe.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"أين يقع المقهى؟","expected_answer":"الطابق الأرضي","expected_files":["cafe.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"When does the cafe close on Tuesday?","expected_answer":"16:00","expected_files":["cafe.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"ما أيام إغلاق المقهى؟","expected_answer":"الجمعة والسبت","expected_files":["cafe.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"How long after the library opens on Saturday does pottery start?","expected_answer":"One hour, from 10:00 to 11:00","expected_files":["hours.txt","workshops.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"أيّهما يغلق أولاً يوم الأحد، المكتبة أم المقهى، وبكم ساعة؟","expected_answer":"المقهى الساعة 16:00 قبل المكتبة بساعتين","expected_files":["hours.txt","cafe.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"Can I buy tea at the cafe on pottery workshop day?","expected_answer":"No, pottery is on Saturday when the cafe is closed","expected_files":["workshops.txt","cafe.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"في أي طابق تقع قاعة القراءة وفي أي طابق يقع المقهى؟","expected_answer":"قاعة القراءة في الثاني والمقهى في الأرضي","expected_files":["hours.txt","cafe.txt"],"answerable":true}
+{"project_id":"HarborEval1","question":"What is the library phone number?","expected_answer":null,"expected_files":[],"answerable":false}
+{"project_id":"HarborEval1","question":"كم تبلغ غرامة التأخير عن كل يوم؟","expected_answer":null,"expected_files":[],"answerable":false}
+{"project_id":"HarborEval1","question":"Who teaches pottery?","expected_answer":null,"expected_files":[],"answerable":false}
+{"project_id":"HarborEval1","question":"كم سعر القهوة؟","expected_answer":null,"expected_files":[],"answerable":false}
+{"project_id":"HarborEval1","question":"How many computers are in the reading room?","expected_answer":null,"expected_files":[],"answerable":false}
+{"project_id":"HarborEval1","question":"ما الحد الأدنى لعمر المشارك في ورشة الفخار؟","expected_answer":null,"expected_files":[],"answerable":false}
