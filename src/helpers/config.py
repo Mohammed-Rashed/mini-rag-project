@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Literal, Optional
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -28,6 +28,8 @@ class Settings(BaseSettings):
 
     INPUT_DEFAULT_MAX_CHARACTERS: int = 1000
     RAG_TOP_K: int = Field(default=3, ge=1, le=100)
+    PRIMARY_LANG: Literal["en", "ar"] = "en"
+    DEFAULT_LANG: Literal["en", "ar"] = "en"
     GENERATION_DEFAULT_MAX_TOKENS: int = 1000
     GENERATION_DEFAULT_TEMPERATURE: float = 0.1
 

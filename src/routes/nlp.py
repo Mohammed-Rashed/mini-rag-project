@@ -178,7 +178,8 @@ async def _answer(request, response, project_id, question, measure, tag):
             measure=measure,
         )
     timing = f"retrieval;dur={(perf_counter() - retrieval_start) * 1000:.1f}"
-    headers = {"X-Prompt-Version": nlp_controller.templates.get("rag", "PROMPT_VERSION")}
+    templates = nlp_controller.templates_for_question(question)
+    headers = {"X-Prompt-Version": templates.get("rag", "PROMPT_VERSION")}
     if documents is None:
         return JSONResponse(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -196,7 +197,7 @@ async def _answer(request, response, project_id, question, measure, tag):
         with measure("generation"):
             generated = await run_in_threadpool(
                 nlp_controller.generate_grounded_answer, question=question, documents=documents,
-                measure=measure, usage=usage,
+                measure=measure, usage=usage, templates=templates,
             )
         timing += f", generation;dur={(perf_counter() - generation_start) * 1000:.1f}"
         if "prompt_tokens" in usage and "completion_tokens" in usage:
@@ -223,7 +224,7 @@ async def _answer(request, response, project_id, question, measure, tag):
     if answer is None:
         return AnswerResponse(
             signal=ResponseSignal.ANSWER_NOT_FOUND.value,
-            answer="المعلومة مش موجودة في المستندات",
+            answer=templates.get("rag", "not_found"),
             sources=[],
         )
 

@@ -7,7 +7,7 @@ from pydantic import BaseModel, StrictInt, ValidationError
 
 from .BaseController import BaseController
 from models.db_schemes import Project, DataChunk
-from stores.llm.templates import TemplateParser
+from stores.llm.templates import TemplateParser, detect_language
 from stores.llm.LLMEnums import DocumentTypeEnum
 # Import submodules directly (not the package) to avoid a circular import.
 from stores.vectordb.schemes import VectorRecord, RetrievedDocument, CollectionInfo
@@ -27,7 +27,11 @@ class NLPController(BaseController):
         self.vectordb_client = vectordb_client
         self.generation_client = generation_client
         self.embedding_client = embedding_client
-        self.templates = TemplateParser()
+
+    def templates_for_question(self, question: str) -> TemplateParser:
+        settings = self.app_settings
+        language = detect_language(question, settings.PRIMARY_LANG, settings.DEFAULT_LANG)
+        return TemplateParser(language, settings.DEFAULT_LANG)
 
     def create_collection_name(self, project_id: str) -> str:
         return f"collection_{project_id}".strip()
@@ -103,16 +107,18 @@ class NLPController(BaseController):
             )
 
     def generate_grounded_answer(
-        self, question: str, documents: List[RetrievedDocument], *, measure=nullcontext, usage=None
+        self, question: str, documents: List[RetrievedDocument], *, measure=nullcontext,
+        usage=None, templates: Optional[TemplateParser] = None
     ) -> Optional[Tuple[Optional[str], List[RetrievedDocument]]]:
         # Cap each excerpt while preserving the question and excerpt boundaries.
         excerpts = [
             document.model_copy(update={"text": document.text[:4000]})
             for document in documents
         ]
-        instructions = self.templates.get("rag", "system_prompt")
+        templates = templates or self.templates_for_question(question)
+        instructions = templates.get("rag", "system_prompt")
         parts = [
-            self.templates.get("rag", "document_prompt", {
+            templates.get("rag", "document_prompt", {
                 "doc_num": number,
                 "file_name": escape(document.metadata.get("file_name") or ""),
                 "page": document.metadata.get("display_page") or "",
@@ -120,7 +126,7 @@ class NLPController(BaseController):
             })
             for number, document in enumerate(excerpts, start=1)
         ]
-        parts.append(self.templates.get("rag", "footer_prompt", {"question": question}))
+        parts.append(templates.get("rag", "footer_prompt", {"question": question}))
         with measure("llm"):
             generated = self.generation_client.generate_text(
                 prompt="\n\n".join(parts),
