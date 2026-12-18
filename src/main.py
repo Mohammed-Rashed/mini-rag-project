@@ -1,19 +1,16 @@
-from fastapi import FastAPI
-from routes import base,data,nlp
+from contextlib import AsyncExitStack, asynccontextmanager
 
-from helpers.config import get_settings
+from fastapi import FastAPI
 from motor.motor_asyncio import AsyncIOMotorClient
+
+from db.session import postgres_lifespan
+from helpers.config import Settings, get_settings
+from routes import base, data, health, nlp
 from stores.llm import LLMProviderFactory
 from stores.vectordb import VectorDBProviderFactory
 
-app = FastAPI(title="mini-rag-project", version="0.1.0")
 
-@app.on_event("startup")
-async def startup_db_client():
-    settings=get_settings()
-    app.mongo_conn=AsyncIOMotorClient(settings.MONGO_URL)
-    app.db_client=app.mongo_conn[settings.MONGO_DB_NAME]
-
+def configure_llm_clients(app: FastAPI, settings: Settings):
     llm_provider_factory = LLMProviderFactory(settings)
 
     # generation client
@@ -31,17 +28,26 @@ async def startup_db_client():
     app.embedding_client.set_embedding_model(modal_id=settings.EMBEDDING_MODEL_ID,
                                              embedding_size=settings.EMBEDDING_MODEL_SIZE)
 
-    # vector DB client (backend chosen by VECTOR_DB_BACKEND)
-    app.vectordb_client = VectorDBProviderFactory(settings).create(provider=settings.VECTOR_DB_BACKEND)
-    if app.vectordb_client is None:
-        raise ValueError(f"Could not create vector DB client for backend '{settings.VECTOR_DB_BACKEND}'")
-    app.vectordb_client.connect()
 
-@app.on_event("shutdown")
-async def shutdown_db_client():
-    app.mongo_conn.close()
-    app.vectordb_client.disconnect()
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    async with postgres_lifespan(app, settings.DATABASE_URL), AsyncExitStack() as cleanup:
+        app.mongo_conn = AsyncIOMotorClient(settings.MONGO_URL)
+        cleanup.callback(app.mongo_conn.close)
+        app.db_client = app.mongo_conn[settings.MONGO_DB_NAME]
+        configure_llm_clients(app, settings)
 
+        app.vectordb_client = VectorDBProviderFactory(settings).create(provider=settings.VECTOR_DB_BACKEND)
+        if app.vectordb_client is None:
+            raise ValueError(f"Could not create vector DB client for backend '{settings.VECTOR_DB_BACKEND}'")
+        cleanup.callback(app.vectordb_client.disconnect)
+        app.vectordb_client.connect()
+        yield
+
+
+app = FastAPI(title="mini-rag-project", version="0.1.0", lifespan=lifespan)
+app.include_router(health.health_router)
 app.include_router(base.base_router)
 app.include_router(data.data_router)
 app.include_router(nlp.nlp_router)

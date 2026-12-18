@@ -46,6 +46,7 @@ You upload documents to a project. The service splits and embeds the chunks. Whe
 | Configuration | pydantic-settings (`.env`) |
 | Document loading & chunking | LangChain (`PyMuPDFLoader`, `TextLoader`, `RecursiveCharacterTextSplitter`), PyMuPDF |
 | Database | MongoDB 8 (Docker), Motor (async driver) |
+| Optional development database | PostgreSQL 17, pgvector 1.0.0, SQLAlchemy asyncio and asyncpg |
 | File storage | Local disk (`assets/files/projects/<project_id>/`), aiofiles |
 | LLM & embeddings | `openai` SDK (OpenAI and OpenAI-compatible servers), `cohere` SDK (v2 client) |
 | Vector database | Qdrant (`qdrant-client`, local on-disk mode or server) behind a backend-agnostic interface |
@@ -55,16 +56,19 @@ You upload documents to a project. The service splits and embeds the chunks. Whe
 ```
 mini-rag-project/
 ├── docker/
-│   ├── docker-compose.yml     # MongoDB service
-│   └── .env.example           # MongoDB root credentials template
+│   ├── docker-compose.yml     # MongoDB and optional postgres profile
+│   ├── postgres/init.sql      # First-boot extension and restricted application role
+│   └── .env.example           # Local database settings template
 └── src/
     ├── main.py                # FastAPI app; MongoDB connection and LLM clients on startup
     ├── requirements.txt
     ├── .env.example           # App settings template
+    ├── db/session.py          # PostgreSQL pool and async session dependency
     ├── helpers/
     │   └── config.py          # Settings loaded from .env
     ├── routes/
     │   ├── base.py            # GET  /api/v1/welcome
+    │   ├── health.py          # GET  /health/live and /health/ready
     │   ├── data.py            # POST /api/v1/data/upload, /process
     │   ├── nlp.py             # /api/v1/nlp/index/push, /info, /search
     │   └── schemes/           # Request bodies (ProcessRequest, PushRequest, SearchRequest)
@@ -247,6 +251,58 @@ uvicorn main:app --reload --host 0.0.0.0 --port 5000
 ```
 
 Open the interactive API docs at **http://localhost:5000/docs**.
+
+## Optional PostgreSQL and pgvector
+
+The default Compose command still starts MongoDB alone. To test the PostgreSQL
+connection, use the existing local settings files from the setup above. Keep both
+files private. Run the commands below from the repository root.
+
+1. In `docker/.env`, set `POSTGRES_PASSWORD` for the bootstrap administrator and
+   `POSTGRES_APP_PASSWORD` for the restricted `mini_rag` login. Use different,
+   nonempty random passwords. Compose mounts them as secrets. The database listens
+   on host loopback at `127.0.0.1:55432` by default. Set `POSTGRES_PORT` to change it.
+2. In `src/.env`, set `DATABASE_URL` using the **application** password. Percent-encode
+   reserved characters in the password and match the configured host port. The local
+   service needs no query options. The only supported URL option is asyncpg's
+   `ssl` parameter. Unsupported options such as `sslmode` fail startup.
+
+   ```dotenv
+   DATABASE_URL=postgresql+asyncpg://mini_rag:<encoded-app-password>@127.0.0.1:55432/mini_rag
+   ```
+
+3. Start PostgreSQL, then start or restart the API using the command above.
+
+   ```sh
+   docker compose -f docker/docker-compose.yml up -d --wait postgres
+   ```
+
+On a fresh `postgres_data` volume, the bootstrap administrator installs the
+pinned extension and creates the application login without schema creation
+privileges. Compose checks a TCP login and the extension version. Restarting the
+service preserves the volume. Editing the password variables alone does not
+rotate existing database credentials. Use `docker compose -f docker/docker-compose.yml stop postgres`
+to stop only this service.
+
+| Probe | Expected result |
+| --- | --- |
+| `GET /health/live` | 200 while the API is running. No database or model call. |
+| `GET /health/ready` | 200 when the application session sees pgvector 1.0.0. Returns 503 when the URL is unset, the two-second check times out, the connection fails or the extension is missing or incompatible. |
+
+These probes are outside `/api/v1`. Omitting `DATABASE_URL` keeps the legacy
+API running without a PostgreSQL pool. With a URL configured, each process
+owns a lazy pool of five connections with up to five more during bursts.
+`db.session.get_session` supplies a session per request. Jobs can use
+`async with app.state.postgres_sessions() as session`. Callers commit explicitly.
+Shutdown disposes the pool. No data is copied or reindexed.
+
+To run the PostgreSQL tests in Bash, use the application environment and a
+loopback URL without query options. The integration tests use read-only queries.
+
+```bash
+cd src
+MR03_INTEGRATION=1 python -m unittest discover -s ../eval -p 'test_postgres*.py' -v
+```
 
 ## API
 

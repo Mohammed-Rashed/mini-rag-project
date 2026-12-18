@@ -8,6 +8,8 @@ The API saves uploads on disk, splits them into overlapping text chunks with Lan
 
 Start in the repository root with Python 3.11, Docker Compose, and an OpenAI API key for the default configuration. Docker runs MongoDB. The API runs in your Python environment and uses embedded Qdrant by default.
 
+For PostgreSQL development and readiness checks, follow the [optional pgvector setup](src/README.md#optional-postgresql-and-pgvector). The upload, indexing and answer routes continue to use MongoDB and Qdrant.
+
 ### 1. Create the configuration files and virtual environment
 
 Skip either copy command if you already have the corresponding `.env` file.

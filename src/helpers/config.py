@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     File_DEFAULT_CHUNK_SIZE: int
     MONGO_URL: str
     MONGO_DB_NAME: str
+    DATABASE_URL: Optional[SecretStr] = Field(default=None, repr=False)
 
     # LLM settings (defaults let an existing .env keep working)
     GENERATION_BACKEND: str = "OPENAI"

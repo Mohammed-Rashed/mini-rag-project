@@ -159,6 +159,26 @@ class BaselineTests(unittest.TestCase):
         self.client.app.embedding_client.embed_text.assert_not_called()
         self.generator.generate_text.assert_not_called()
 
+    def test_unknown_project_reset_preserves_existing_project(self):
+        text = "The library opens on Friday."
+        self.post("data/upload", files={"file": ("hours.txt", text, "text/plain")})
+        self.post("data/process", json={})
+        self.post("nlp/index/push", json={})
+        chunk = self.db.chunks.find_one()
+        self.assertIsNotNone(chunk)
+
+        for route in ("data/process", "nlp/index/push"):
+            with self.subTest(route=route):
+                response = self.client.post(f"{route}/Missing", json={"do_reset": 1})
+                self.assertEqual(response.status_code, 404, response.text)
+                self.assertEqual(response.json(), {"signal": "project_not_found"})
+
+        self.assertEqual(self.db.projects.distinct("project_id"), ["Demo1"])
+        self.assertEqual(list(self.db.chunks.find()), [chunk])
+        result, = self.post("nlp/index/search", json={"text": "library hours"})["results"]
+        self.assertEqual(result["id"], str(chunk["_id"]))
+        self.assertEqual(result["text"], text)
+
     def test_seed_fresh_project(self):
         # The evaluation client includes the API prefix in each request.
         self.client.base_url = "http://testserver"

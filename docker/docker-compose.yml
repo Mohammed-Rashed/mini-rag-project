@@ -13,8 +13,56 @@ services:
       - backend
     restart: always
 
+  postgres:
+    profiles: ["postgres"]
+    image: pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+    environment:
+      POSTGRES_DB: mini_rag
+      POSTGRES_USER: mini_rag_admin
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+      - postgres_app_password
+    # Reject bad credentials before initdb writes the persistent volume.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        if [ ! -s /run/secrets/postgres_password ] || [ ! -s /run/secrets/postgres_app_password ] ||
+           [ "$$(cat /run/secrets/postgres_password)" = "$$(cat /run/secrets/postgres_app_password)" ]; then
+          echo "POSTGRES_PASSWORD and POSTGRES_APP_PASSWORD must be set and different" >&2
+          exit 1
+        fi
+        exec docker-entrypoint.sh postgres
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/01-vector.sql:ro
+    networks:
+      - backend
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD="$$(cat /run/secrets/postgres_app_password)"
+          psql -XAtq -h 127.0.0.1 -U mini_rag -d mini_rag
+          -c "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
+          | grep -Fxq '1.0.0'
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
 volumes:
   mongodb_data:
+  postgres_data:
+
+secrets:
+  postgres_password:
+    environment: POSTGRES_PASSWORD
+  postgres_app_password:
+    environment: POSTGRES_APP_PASSWORD
 
 networks:
-    backend:
+  backend:
