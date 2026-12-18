@@ -63,6 +63,9 @@ mini-rag-project/
     ├── main.py                # FastAPI app; MongoDB connection and LLM clients on startup
     ├── requirements.txt
     ├── .env.example           # App settings template
+    ├── alembic.ini            # Migration configuration, no credentials
+    ├── migrations/            # Async Alembic environment and versioned schema
+    ├── db/base.py             # SQLAlchemy metadata, UUIDs and timestamps
     ├── db/session.py          # PostgreSQL pool and async session dependency
     ├── helpers/
     │   └── config.py          # Settings loaded from .env
@@ -79,6 +82,7 @@ mini-rag-project/
     │   ├── ProcessController.py   # Loading files and splitting into chunks
     │   └── NLPController.py       # Embedding chunks, indexing and searching the vector DB
     ├── models/
+    │   ├── relational.py      # PostgreSQL entities for the migration
     │   ├── ProjectModel.py    # projects collection
     │   ├── ChunkModel.py      # chunks collection
     │   ├── AssetModel.py      # assets collection (uploaded files per project)
@@ -303,6 +307,54 @@ loopback URL without query options. The integration tests use read-only queries.
 cd src
 MR03_INTEGRATION=1 python -m unittest discover -s ../eval -p 'test_postgres*.py' -v
 ```
+
+## PostgreSQL schema migrations
+
+Alembic runs separately from FastAPI. The current API still reads and writes
+MongoDB and Qdrant. These revisions create seven tables and one empty organization.
+They do not import documents, re-embed text or grant the API role table access.
+
+| Revision | Changes |
+| --- | --- |
+| `0001` | Install or verify pgvector 1.0.0. Create organizations, global embedding configurations and knowledge bases. Seed `legacy` with UUID `00000000-0000-4000-8000-000000000001`. |
+| `0002` | Create documents, versions and ordered chunks. Composite keys keep each link inside its organization and knowledge base. A document can activate only its own version. |
+| `0003` | Link each embedding to a scoped chunk and an embedding configuration. The first generation uses `vector(1024)` to match the [verified baseline](../docs/MR-01-baseline.md). |
+
+The 1,536-dimensional example in the provider settings is incompatible with
+this generation. Changing dimensions requires a new migration. The database
+constraints protect relationships. Authentication and row-level policies
+remain separate work.
+
+### Test without changing your database
+
+Run from `src/` with dependencies installed and Docker available. This test
+starts a disposable container from the pinned image, uses a random loopback
+port and removes the container when finished. It needs no migration credentials.
+
+```bash
+MR04_INTEGRATION=1 python -m unittest discover -s ../eval -p 'test_migrations.py' -v
+```
+
+### Apply to a selected development database
+
+Preview the SQL from `src/` with `python -m alembic upgrade head --sql`.
+For an online upgrade, supply `MIGRATION_DATABASE_URL` only to the migration
+process through a private environment variable. Use a role allowed to create
+the extension and tables. The local Compose URL format is
+`postgresql+asyncpg://mini_rag_admin:<encoded-admin-password>@127.0.0.1:55432/mini_rag`.
+Keep the API's `DATABASE_URL` on the restricted `mini_rag` account.
+
+After confirming the target and backing up any existing data, run from `src/`.
+
+```bash
+python -m alembic upgrade head
+python -m alembic current
+python -m alembic check
+```
+
+The downgrade path is for empty schemas. It retains pgvector and refuses
+to drop populated tables or an edited legacy organization. Restore a verified
+backup if data must be recovered.
 
 ## API
 

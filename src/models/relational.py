@@ -1,0 +1,152 @@
+"""Relational metadata for Alembic. Legacy Pydantic documents remain in db_schemes."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Optional, Sequence
+from uuid import UUID
+
+import sqlalchemy as sa
+from pgvector.sqlalchemy import Vector
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from db.base import Base, Entity
+
+
+class Organization(Entity):
+    __tablename__ = "organizations"
+
+    name: Mapped[str]
+    slug: Mapped[str] = mapped_column(unique=True)
+    status: Mapped[str] = mapped_column(server_default="ACTIVE")
+
+
+class EmbeddingConfig(Entity):
+    """Shared model configuration. This schema generation stores 1024-dimensional vectors."""
+
+    __tablename__ = "embedding_configs"
+    __table_args__ = (
+        sa.CheckConstraint("dimension = 1024", name="ck_embedding_configs_dimension"),
+        sa.CheckConstraint(
+            "distance IN ('cosine', 'dot', 'euclidean')", name="ck_embedding_configs_distance"
+        ),
+    )
+
+    provider: Mapped[str]
+    model: Mapped[str]
+    dimension: Mapped[int]
+    distance: Mapped[str]
+    preprocessing_version: Mapped[str]
+    config_hash: Mapped[str] = mapped_column(unique=True)
+
+
+class KnowledgeBase(Entity):
+    __tablename__ = "knowledge_bases"
+    __table_args__ = (
+        sa.UniqueConstraint("org_id", "id"),
+        sa.UniqueConstraint("org_id", "public_id"),
+        sa.CheckConstraint("content_epoch >= 0", name="ck_knowledge_bases_epoch"),
+        sa.Index("ix_knowledge_bases_active_config", "active_embedding_config_id"),
+    )
+
+    org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"))
+    public_id: Mapped[str]
+    name: Mapped[str]
+    content_epoch: Mapped[int] = mapped_column(sa.BigInteger, server_default="0")
+    active_embedding_config_id: Mapped[Optional[UUID]] = mapped_column(sa.ForeignKey("embedding_configs.id"))
+
+
+class Document(Entity):
+    __tablename__ = "documents"
+    __table_args__ = (
+        sa.UniqueConstraint("org_id", "kb_id", "id"),
+        sa.ForeignKeyConstraint(["org_id", "kb_id"], ["knowledge_bases.org_id", "knowledge_bases.id"]),
+        # Insert the document with a null pointer, then activate one of its own versions.
+        sa.ForeignKeyConstraint(
+            ["org_id", "kb_id", "id", "active_version_id"],
+            [
+                "document_versions.org_id",
+                "document_versions.kb_id",
+                "document_versions.document_id",
+                "document_versions.id",
+            ],
+            name="fk_documents_active_version",
+            use_alter=True,
+        ),
+    )
+
+    org_id: Mapped[UUID]
+    kb_id: Mapped[UUID]
+    name: Mapped[str]
+    mime: Mapped[str]
+    checksum: Mapped[str]
+    status: Mapped[str] = mapped_column(server_default="UPLOADED")
+    active_version_id: Mapped[Optional[UUID]]
+
+
+class DocumentVersion(Entity):
+    __tablename__ = "document_versions"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["org_id", "kb_id", "document_id"],
+            ["documents.org_id", "documents.kb_id", "documents.id"],
+        ),
+        sa.UniqueConstraint("document_id", "version_no"),
+        sa.UniqueConstraint("org_id", "kb_id", "document_id", "id"),
+        sa.CheckConstraint("version_no > 0", name="ck_document_versions_number"),
+    )
+
+    org_id: Mapped[UUID]
+    kb_id: Mapped[UUID]
+    document_id: Mapped[UUID]
+    version_no: Mapped[int]
+    storage_key: Mapped[str]
+    checksum: Mapped[str]
+    state: Mapped[str] = mapped_column(server_default="UPLOADED")
+
+
+class Chunk(Entity):
+    __tablename__ = "chunks"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["org_id", "kb_id", "document_id", "version_id"],
+            [
+                "document_versions.org_id",
+                "document_versions.kb_id",
+                "document_versions.document_id",
+                "document_versions.id",
+            ],
+        ),
+        sa.UniqueConstraint("version_id", "chunk_order"),
+        sa.UniqueConstraint("org_id", "kb_id", "id"),
+        sa.CheckConstraint("chunk_order > 0", name="ck_chunks_order"),
+        sa.CheckConstraint("jsonb_typeof(metadata) = 'object'", name="ck_chunks_metadata"),
+        sa.Index("ix_chunks_scope_version", "org_id", "kb_id", "document_id", "version_id"),
+    )
+
+    org_id: Mapped[UUID]
+    kb_id: Mapped[UUID]
+    document_id: Mapped[UUID]
+    version_id: Mapped[UUID]
+    chunk_order: Mapped[int]
+    text: Mapped[str] = mapped_column(sa.Text)
+    chunk_metadata: Mapped[dict] = mapped_column("metadata", JSONB, server_default=sa.text("'{}'::jsonb"))
+
+
+class ChunkEmbedding(Base):
+    __tablename__ = "chunk_embeddings"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["org_id", "kb_id", "chunk_id"], ["chunks.org_id", "chunks.kb_id", "chunks.id"]
+        ),
+        sa.Index("ix_embeddings_scope", "org_id", "kb_id", "embedding_config_id"),
+        sa.Index("ix_embeddings_config", "embedding_config_id"),
+    )
+
+    org_id: Mapped[UUID]
+    kb_id: Mapped[UUID]
+    chunk_id: Mapped[UUID] = mapped_column(primary_key=True)
+    embedding_config_id: Mapped[UUID] = mapped_column(sa.ForeignKey("embedding_configs.id"), primary_key=True)
+    embedding: Mapped[Sequence[float]] = mapped_column(Vector(1024))
+    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())

@@ -11,6 +11,10 @@ SQLAlchemy[asyncio]==2.1.10; python_version >= "3.11"
 SQLAlchemy[asyncio]==2.0.59; python_version < "3.11"
 asyncpg==0.32.0; python_version >= "3.9"
 asyncpg==0.30.0; python_version < "3.9"
+alembic==1.20.1; python_version >= "3.10"
+alembic==1.14.1; python_version < "3.10"
+pgvector==0.5.1; python_version >= "3.10"
+pgvector==0.3.6; python_version < "3.10"
 openai==1.82.0
 cohere==5.13.2
 tokenizers==0.19.1  # cohere dependency; newer versions have no Python 3.8 wheel and need Rust to build
