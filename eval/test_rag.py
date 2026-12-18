@@ -20,6 +20,16 @@ class BenchmarkTests(unittest.TestCase):
             seed(client, "Existing")
         client.post.assert_not_called()
 
+    def test_seed_rejects_unrecognized_404(self):
+        client = Mock()
+        info = client.get.return_value
+        info.is_success = False
+        info.status_code = 404
+        info.json.return_value = {"detail": "Not Found"}
+        with self.assertRaisesRegex(RuntimeError, "Could not verify index status"):
+            seed(client, "Missing")
+        client.post.assert_not_called()
+
     @patch("run_eval.httpx.post")
     def test_judge(self, post):
         case = dict(question="When?", expected_answer="Friday", answerable=True)

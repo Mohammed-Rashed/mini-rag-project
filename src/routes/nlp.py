@@ -5,15 +5,15 @@ from itertools import count
 from pathlib import PureWindowsPath
 from time import perf_counter
 
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi import APIRouter, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from controller.NLPController import NLPController
 from models import ResponseSignal
 from models.AssetModel import AssetModel
-from models.ProjectModel import ProjectModel
 from models.ChunkModel import ChunkModel
+from .projects import get_project as _get_project, project_not_found
 from .schemes.nlp import AnswerRequest, AnswerResponse, AnswerSource, PushRequest, SearchRequest
 
 logger = logging.getLogger("uvicorn.error")
@@ -33,24 +33,11 @@ def _get_nlp_controller(request: Request) -> NLPController:
     )
 
 
-async def _get_project(request: Request, project_id: str):
-    if not project_id.isalnum():
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Project ID must be alphanumeric",
-        )
-    project_model = await ProjectModel.create_instance(db_client=request.app.db_client)
-    return await project_model.get_project_by_id(project_id=project_id)
-
-
 @nlp_router.post("/index/push/{project_id}")
 async def index_project(request: Request, project_id: str, push_request: PushRequest):
     project = await _get_project(request, project_id)
     if project is None:
-        return JSONResponse(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            content={"signal": ResponseSignal.PROJECT_NOT_FOUND_ERROR.value},
-        )
+        return project_not_found()
 
     nlp_controller = _get_nlp_controller(request)
     chunk_model = await ChunkModel.create_instance(db_client=request.app.db_client)
@@ -99,6 +86,8 @@ async def index_project(request: Request, project_id: str, push_request: PushReq
 @nlp_router.get("/index/info/{project_id}")
 async def get_project_index_info(request: Request, project_id: str):
     project = await _get_project(request, project_id)
+    if project is None:
+        return project_not_found()
     nlp_controller = _get_nlp_controller(request)
 
     collection_info = nlp_controller.get_vector_db_collection_info(project=project)
@@ -119,6 +108,8 @@ async def get_project_index_info(request: Request, project_id: str):
 @nlp_router.post("/index/search/{project_id}")
 async def search_project_index(request: Request, project_id: str, search_request: SearchRequest):
     project = await _get_project(request, project_id)
+    if project is None:
+        return project_not_found()
     nlp_controller = _get_nlp_controller(request)
 
     results = nlp_controller.search_vector_db_collection(
@@ -169,6 +160,8 @@ async def _answer(request, response, project_id, answer_request, measure, tag):
     question = answer_request.question
     with measure("project_lookup"):
         project = await _get_project(request, project_id)
+    if project is None:
+        return project_not_found()
     with measure("controller_setup"):
         nlp_controller = _get_nlp_controller(request)
     settings = nlp_controller.app_settings

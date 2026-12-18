@@ -1,13 +1,12 @@
-from fastapi import APIRouter,FastAPI,Depends,HTTPException,UploadFile,File,status,Request
+from fastapi import APIRouter, Request, UploadFile, status
 from fastapi.responses import JSONResponse
 import os
-from helpers.config import get_settings,Settings
 from controller import DataController,ProjectController,ProcessController
+from .projects import get_project, project_not_found, validate_project_id
 from .schemes.data import ProcessRequest
 from models.ProjectModel import ProjectModel
 from models.ChunkModel import ChunkModel
 from models.db_schemes import DataChunk
-from models.db_schemes import Project
 from models import ResponseSignal, AssetTypeEnum
 from models.AssetModel import AssetModel
 from models.db_schemes import Asset
@@ -25,11 +24,7 @@ async def upload_file(
     file:UploadFile
     ):
 
-    if not project_id.isalnum():
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Project ID must be alphanumeric",
-        )
+    validate_project_id(project_id)
 
     is_valid, signal = DataController().is_allowed_file(file=file)
     if not is_valid:
@@ -41,7 +36,7 @@ async def upload_file(
         )
     else:
         project_model = await ProjectModel.create_instance(db_client=request.app.db_client)
-        project = await project_model.get_project_by_id(project_id=project_id)
+        project = await project_model.get_or_create_project(project_id=project_id)
         # Save the file to the specified project directory
         # file_path= ProjectController().save_project_file(file,project_id)
         file_path = await ProjectController().save_project_file(
@@ -84,13 +79,9 @@ async def process_file(
     chunk_overlap=process_request.chunk_overlap
     do_reset=process_request.do_reset
 
-    project_model = await ProjectModel.create_instance(
-        db_client=request.app.db_client
-    )
-
-    project = await project_model.get_project_by_id(
-        project_id=project_id
-    )
+    project = await get_project(request, project_id)
+    if project is None:
+        return project_not_found()
 
     asset_model = await AssetModel.create_instance(db_client=request.app.db_client)
 

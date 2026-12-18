@@ -114,7 +114,9 @@ class CohereStructuredOutputTests(unittest.TestCase):
 class ControllerSchemaTests(unittest.TestCase):
     def answer(self, enabled):
         controller = NLPController.__new__(NLPController)
-        controller.app_settings = SimpleNamespace(GENERATION_STRUCTURED_OUTPUT=enabled)
+        controller.app_settings = SimpleNamespace(
+            GENERATION_STRUCTURED_OUTPUT=enabled, RAG_EXCERPT_MAX_CHARS=4000
+        )
         controller.generation_client = Mock()
         controller.generation_client.generate_text.return_value = ANSWER
         document = RetrievedDocument(id="1", text="Open Friday", score=1.0)

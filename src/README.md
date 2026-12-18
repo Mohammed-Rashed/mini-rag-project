@@ -262,7 +262,14 @@ Open the interactive API docs at **http://localhost:5000/docs**.
 
 ### Example usage
 
-`project_id` must be alphanumeric. A project is created automatically the first time you use its ID.
+Use the same alphanumeric `project_id` in each URL. The first upload that passes
+file validation creates the project. Later uploads reuse it. The upload response
+contains MongoDB's internal `project_id`, so keep using the original URL ID.
+
+Processing and all NLP routes now require an existing project. For an unknown ID
+they return HTTP 404 with `{"signal":"project_not_found"}` and leave storage
+unchanged. For an existing project without an index, index info still returns
+HTTP 404 with `{"signal":"vectordb_collection_not_found"}`. Invalid IDs return 422.
 
 **1. Upload a file**
 

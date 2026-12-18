@@ -12,25 +12,31 @@ import httpx
 ROOT = Path(__file__).resolve().parent
 
 
-def seed(client, project):
+def seed(client, project, fixtures=None, chunk_size=1200, chunk_overlap=0):
+    """Upload every .txt in fixtures (default eval/fixtures), process and index it."""
+    paths = sorted(Path(fixtures or ROOT / "fixtures").glob("*.txt"))
     info = client.get(f"/api/v1/nlp/index/info/{project}")
     if info.is_success:
         raise RuntimeError("Project already indexed. Omit --seed or choose a fresh --project.")
     if info.status_code != 404:
         info.raise_for_status()
-    if info.json().get("signal") != "vectordb_collection_not_found":
+    if info.json().get("signal") not in ("project_not_found", "vectordb_collection_not_found"):
         raise RuntimeError("Could not verify index status")
-    for path in sorted((ROOT / "fixtures").glob("*.txt")):
+    if not paths:
+        raise RuntimeError(f"No .txt files to seed in {fixtures}")
+    for path in paths:
         client.post(f"/api/v1/data/upload/{project}",
                     files={"file": (path.name, path.read_bytes(), "text/plain")}).raise_for_status()
     processed = client.post(f"/api/v1/data/process/{project}", json={
-        "chunk_size": 1200, "chunk_overlap": 0
+        "chunk_size": chunk_size, "chunk_overlap": chunk_overlap
     }).raise_for_status().json()
-    if processed["failed_files"] or processed["processed_files"] != 4 or processed["inserted_chunks"] != 4:
-        raise RuntimeError(f"Expected four fixtures in a fresh project: {processed}")
+    if (processed["failed_files"] or processed["processed_files"] != len(paths)
+            or processed["inserted_chunks"] < len(paths)):
+        raise RuntimeError(f"Expected {len(paths)} files in a fresh project: {processed}")
     indexed = client.post(f"/api/v1/nlp/index/push/{project}", json={}).raise_for_status().json()
-    if indexed["inserted_items_count"] != 4:
+    if indexed["inserted_items_count"] != processed["inserted_chunks"]:
         raise RuntimeError(f"Incomplete index: {indexed}")
+    print(f"Seeded {len(paths)} files as {processed['inserted_chunks']} chunks into {project}")
 
 
 def judge(url, model, case, result):
@@ -133,6 +139,14 @@ def summarize(rows):
         }),
         "structured_output_rate": average(r["structured_output"] for r in rows if "structured_output" in r),
         "avg_excerpts_used": average(r["excerpts_used"] for r in rows if isinstance(r.get("excerpts_used"), int)),
+        # Optional "type" field in the questions file: share of each type answered as expected.
+        "by_type": {
+            kind: average(
+                r["signal"] == ("answer_generated" if r["answerable"] else "answer_not_found")
+                for r in rows if r.get("type") == kind
+            )
+            for kind in sorted({r["type"] for r in rows if r.get("type")})
+        },
         **{"avg_" + k: average(r[k] for r in rows if k in r)
            for k in ("latency_ms", "tokens", "correctness", "faithfulness")},
     }
@@ -144,6 +158,10 @@ def main():
     parser.add_argument("--questions", type=Path, default=ROOT / "questions.jsonl")
     parser.add_argument("--project", help="Override all project IDs")
     parser.add_argument("--seed", action="store_true", help="Upload fixtures once to a fresh project")
+    parser.add_argument("--fixtures", type=Path, default=ROOT / "fixtures",
+                        help="Folder of .txt files uploaded by --seed")
+    parser.add_argument("--chunk-size", type=int, default=1200, help="Chunk size used by --seed")
+    parser.add_argument("--chunk-overlap", type=int, default=0, help="Chunk overlap used by --seed")
     parser.add_argument("--version", default="unknown", help="Label for servers without version headers")
     parser.add_argument("--judge-url", help="OpenAI-compatible chat completions URL")
     parser.add_argument("--judge-model")
@@ -164,7 +182,7 @@ def main():
         if args.seed:
             if len({c["project_id"] for c in cases}) != 1:
                 parser.error("--seed requires a single project")
-            seed(client, cases[0]["project_id"])
+            seed(client, cases[0]["project_id"], args.fixtures, args.chunk_size, args.chunk_overlap)
         directory.mkdir(parents=True)
         rows = []
         with (directory / "results.jsonl").open("w", encoding="utf-8") as stream:
