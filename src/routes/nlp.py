@@ -11,9 +11,7 @@ from fastapi.responses import JSONResponse
 
 from controller.NLPController import NLPController
 from models import ResponseSignal
-from models.AssetModel import AssetModel
-from models.ChunkModel import ChunkModel
-from .projects import get_project as _get_project, project_not_found
+from .projects import get_catalog, get_project as _get_project, project_not_found
 from .schemes.nlp import AnswerRequest, AnswerResponse, AnswerSource, PushRequest, SearchRequest
 
 logger = logging.getLogger("uvicorn.error")
@@ -40,7 +38,7 @@ async def index_project(request: Request, project_id: str, push_request: PushReq
         return project_not_found()
 
     nlp_controller = _get_nlp_controller(request)
-    chunk_model = await ChunkModel.create_instance(db_client=request.app.db_client)
+    catalog = get_catalog(request)
 
     # Reset once up front, so a reset happens even if the first page fails to embed.
     if push_request.do_reset == 1:
@@ -51,7 +49,7 @@ async def index_project(request: Request, project_id: str, push_request: PushReq
     inserted_items_count = 0
 
     while True:
-        page_chunks = await chunk_model.get_project_chunks(project_id=project.id, page_no=page_no)
+        page_chunks = await catalog.get_chunks(project, page_no)
         if not page_chunks:
             break
         page_no += 1
@@ -251,16 +249,13 @@ async def _answer(request, response, project_id, answer_request, measure, tag):
 async def _resolve_sources(request, project, sources):
     resolved = []
     file_names = {}
-    asset_model = None
     for document in sources:
         metadata = document.metadata
         file_path = metadata.get("source")
         file_id = PureWindowsPath(file_path).name if isinstance(file_path, str) else ""
         if file_id and file_id not in file_names:
-            if asset_model is None:
-                asset_model = await AssetModel.create_instance(db_client=request.app.db_client)
-            asset = await asset_model.get_asset_record(asset_project_id=project.id, asset_name=file_id)
-            file_names[file_id] = asset.asset_original_name if asset else None
+            files = await get_catalog(request).files(project, file_id)
+            file_names[file_id] = files[0].original_name if files else None
 
         page = metadata.get("page")
         resolved.append(document.model_copy(update={"metadata": {

@@ -4,8 +4,7 @@ from fastapi import HTTPException, Request, status
 from fastapi.responses import JSONResponse
 
 from models import ResponseSignal
-from models.ProjectModel import ProjectModel
-from models.db_schemes import Project
+from services.catalog import Catalog, ProjectRef
 
 
 def validate_project_id(project_id: str) -> None:
@@ -16,11 +15,13 @@ def validate_project_id(project_id: str) -> None:
         )
 
 
-async def get_project(request: Request, project_id: str) -> Optional[Project]:
+def get_catalog(request: Request) -> Catalog:
+    return request.app.state.catalog
+
+
+async def get_project(request: Request, project_id: str) -> Optional[ProjectRef]:
     validate_project_id(project_id)
-    # A lookup on a fresh database must not create the collection or its indexes.
-    model = await ProjectModel.create_instance(db_client=request.app.db_client, initialize=False)
-    return await model.get_project_by_id(project_id=project_id)
+    return await get_catalog(request).get_project(project_id)
 
 
 def project_not_found() -> JSONResponse:

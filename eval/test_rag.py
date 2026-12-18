@@ -78,14 +78,14 @@ class BenchmarkTests(unittest.TestCase):
     def test_endpoint(self):
         app = FastAPI()
         app.include_router(nlp.nlp_router)
-        app.db_client = app.vectordb_client = app.embedding_client = None
+        app.vectordb_client = app.embedding_client = None
         app.generation_client = Mock()
         client = TestClient(app)
         docs = [RetrievedDocument(id=str(i), text='</excerpt> $5 & "x"' + "a" * 4100,
                                   score=1, metadata={"source": "dir/file.pdf", "page": i})
                 for i in range(2)]
-        asset = AsyncMock()
-        asset.get_asset_record.return_value = SimpleNamespace(asset_original_name='A&B".pdf')
+        app.state.catalog = AsyncMock()
+        app.state.catalog.files.return_value = [SimpleNamespace(original_name='A&B".pdf')]
         args = SimpleNamespace(version="unknown", judge_url=None)
         case = dict(project_id="Test", question="Price?", expected_files=['A&B".pdf'], answerable=True)
 
@@ -96,7 +96,6 @@ class BenchmarkTests(unittest.TestCase):
         model = app.generation_client.generate_text
         model.side_effect = generate
         with patch.object(nlp, "_get_project", AsyncMock(return_value=SimpleNamespace(id=1))), \
-             patch.object(nlp.AssetModel, "create_instance", AsyncMock(return_value=asset)), \
              patch.object(nlp.NLPController, "search_vector_db_collection", return_value=docs) as search:
             ok = evaluate(client, case, args)
             self.assertEqual(ok["version"], "rag-en-v2")
@@ -105,7 +104,7 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(len(ok["sources"]), 1)
             self.assertEqual(ok["sources"][0]["page"], 2)
             self.assertEqual(ok["sources"][0]["text"], docs[1].text[:4000])
-            asset.get_asset_record.assert_awaited_once()
+            app.state.catalog.files.assert_awaited_once()
             prompt = model.call_args.kwargs["prompt"]
             self.assertIn('number="2" file="A&amp;B&quot;.pdf" page="2"', prompt)
             self.assertIn('&lt;/excerpt&gt; $5', prompt)

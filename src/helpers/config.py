@@ -1,5 +1,5 @@
 from typing import Literal, Optional
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
@@ -10,9 +10,18 @@ class Settings(BaseSettings):
     File_ALLOWED_TYPES: list
     File_MAX_SIZE: int
     File_DEFAULT_CHUNK_SIZE: int
-    MONGO_URL: str
-    MONGO_DB_NAME: str
+    DB_BACKEND: Literal["MONGODB", "POSTGRES"] = "MONGODB"
+    MONGO_URL: Optional[str] = None
+    MONGO_DB_NAME: Optional[str] = None
     DATABASE_URL: Optional[SecretStr] = Field(default=None, repr=False)
+
+    @model_validator(mode="after")
+    def validate_database(self):
+        if self.DB_BACKEND == "POSTGRES" and not self.DATABASE_URL:
+            raise ValueError("POSTGRES requires DATABASE_URL")
+        if self.DB_BACKEND == "MONGODB" and not (self.MONGO_URL and self.MONGO_DB_NAME):
+            raise ValueError("MONGODB requires MONGO_URL and MONGO_DB_NAME")
+        return self
 
     # LLM settings (defaults let an existing .env keep working)
     GENERATION_BACKEND: str = "OPENAI"
@@ -50,7 +59,7 @@ class Settings(BaseSettings):
 
 
     model_config = SettingsConfigDict(
-        env_file=".env"
+        env_file=".env", hide_input_in_errors=True
     )
 
 def get_settings() -> Settings:

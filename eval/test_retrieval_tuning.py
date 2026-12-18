@@ -70,17 +70,16 @@ class EndpointTests(unittest.TestCase):
     def test_overrides_and_threshold(self):
         app = FastAPI()
         app.include_router(nlp.nlp_router)
-        app.db_client = app.vectordb_client = app.embedding_client = None
+        app.vectordb_client = app.embedding_client = None
         app.generation_client = Mock()
         model = app.generation_client.generate_text
         model.return_value = '{"answer":"a","source_numbers":[1]}'
         client = TestClient(app)
-        asset = AsyncMock()
-        asset.get_asset_record.return_value = SimpleNamespace(asset_original_name="file.txt")
+        app.state.catalog = AsyncMock()
+        app.state.catalog.files.return_value = [SimpleNamespace(original_name="file.txt")]
         case = dict(project_id="Test", question="Q?", expected_files=["file.txt"], answerable=True)
 
         with patch.object(nlp, "_get_project", AsyncMock(return_value=SimpleNamespace(id=1))), \
-             patch.object(nlp.AssetModel, "create_instance", AsyncMock(return_value=asset)), \
              patch.object(nlp.NLPController, "search_vector_db_collection",
                           return_value=documents(0.9, 0.1)) as search:
             args = SimpleNamespace(version="unknown", judge_url=None, top_k=7, score_threshold=0.5)

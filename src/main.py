@@ -6,6 +6,8 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from db.session import postgres_lifespan
 from helpers.config import Settings, get_settings
 from routes import base, data, health, nlp
+from services.mongo_catalog import MongoCatalog
+from services.postgres_catalog import LEGACY_ORG_ID, PostgresCatalog
 from stores.llm import LLMProviderFactory
 from stores.vectordb import VectorDBProviderFactory
 
@@ -33,9 +35,18 @@ def configure_llm_clients(app: FastAPI, settings: Settings):
 async def lifespan(app: FastAPI):
     settings = get_settings()
     async with postgres_lifespan(app, settings.DATABASE_URL), AsyncExitStack() as cleanup:
-        app.mongo_conn = AsyncIOMotorClient(settings.MONGO_URL)
-        cleanup.callback(app.mongo_conn.close)
-        app.db_client = app.mongo_conn[settings.MONGO_DB_NAME]
+        if settings.DB_BACKEND == "POSTGRES":
+            catalog = PostgresCatalog(app.state.postgres_sessions, LEGACY_ORG_ID)
+            await catalog.check_organization()
+            app.state.catalog = catalog
+        else:
+            app.mongo_conn = AsyncIOMotorClient(settings.MONGO_URL)
+            cleanup.callback(app.mongo_conn.close)
+            app.db_client = app.mongo_conn[settings.MONGO_DB_NAME]
+            app.state.catalog = MongoCatalog(app.db_client)
+            cleanup.callback(delattr, app, "db_client")
+            cleanup.callback(delattr, app, "mongo_conn")
+        cleanup.callback(delattr, app.state, "catalog")
         configure_llm_clients(app, settings)
 
         app.vectordb_client = VectorDBProviderFactory(settings).create(provider=settings.VECTOR_DB_BACKEND)

@@ -1,11 +1,7 @@
 """MR04_INTEGRATION=1 runs migrations only against a new, disposable Docker instance."""
 
 import os
-import secrets
-import subprocess
-import time
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 import asyncpg
@@ -13,14 +9,8 @@ from alembic import command
 from alembic.config import Config
 from alembic.util import CommandError
 from migration_cases import SchemaCases
+from postgres_fixture import INI, PostgresFixture
 from sqlalchemy.exc import DBAPIError
-
-ROOT = Path(__file__).resolve().parents[1]
-INI = ROOT / "src" / "alembic.ini"
-
-
-def docker(*args, env=None):
-    return subprocess.check_output(["docker", *args], env=env, text=True).strip()
 
 
 class MigrationConfigTests(unittest.TestCase):
@@ -35,68 +25,7 @@ class MigrationConfigTests(unittest.TestCase):
 
 
 @unittest.skipUnless(os.getenv("MR04_INTEGRATION") == "1", "requires local Docker")
-class MigrationTests(SchemaCases, unittest.IsolatedAsyncioTestCase):
-    @classmethod
-    def setUpClass(cls):
-        # Reuse the pinned image only. No project volumes, init.sql or existing database.
-        image = docker(
-            "compose",
-            "-f",
-            str(ROOT / "docker/docker-compose.yml"),
-            "--profile",
-            "postgres",
-            "config",
-            "--images",
-            "postgres",
-        )
-        password = secrets.token_hex(32)
-        cls.container = docker(
-            "run",
-            "--rm",
-            "-d",
-            "--tmpfs",
-            "/var/lib/postgresql/data",
-            "-e",
-            "POSTGRES_PASSWORD",
-            "-p",
-            "127.0.0.1::5432",
-            image,
-            env=dict(os.environ, POSTGRES_PASSWORD=password),
-        )
-        cls.addClassCleanup(docker, "stop", cls.container)
-        address = docker("port", cls.container, "5432")
-        if not address.startswith("127.0.0.1:"):
-            raise RuntimeError("Expected a loopback-only test database")
-        probe = ["docker", "exec", cls.container, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres"]
-        for _ in range(60):
-            if subprocess.run(probe, check=False).returncode == 0:
-                break
-            time.sleep(0.5)
-        else:
-            raise RuntimeError("Test database did not start")
-        cls.dsn = f"postgresql://postgres:{password}@{address}/postgres"
-        cls.migrate(command.upgrade, "head")
-
-    @classmethod
-    def migrate(cls, operation, *args):
-        url = cls.dsn.replace("postgresql://", "postgresql+asyncpg://")
-        with patch.dict(os.environ, MIGRATION_DATABASE_URL=url):
-            operation(Config(str(INI)), *args)
-
-    def sql(self, statement):
-        return docker(
-            "exec",
-            self.container,
-            "psql",
-            "-U",
-            "postgres",
-            "-XAtq",
-            "-v",
-            "ON_ERROR_STOP=1",
-            "-c",
-            statement,
-        )
-
+class MigrationTests(PostgresFixture, SchemaCases, unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.conn = await asyncpg.connect(self.dsn)
         self.tx = self.conn.transaction()
@@ -125,10 +54,46 @@ class MigrationTests(SchemaCases, unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(DBAPIError, "Refusing to drop populated"):
                 self.migrate(command.downgrade, "base")
             self.assertEqual(self.sql("SELECT name FROM organizations"), "Edited")
-            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0003")
+            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0004")
             self.assertEqual(self.sql("SELECT count(*) FROM chunk_embeddings"), "0")
         finally:
             self.sql("UPDATE organizations SET name='Legacy' WHERE slug='legacy'")
+
+    async def test_repository_grants_are_least_privilege(self):
+        await self.conn.execute("SET LOCAL ROLE mini_rag")
+        self.assertFalse(await self.conn.fetchval("SELECT has_schema_privilege('public', 'CREATE')"))
+        rows = await self.conn.fetch("""
+            SELECT table_name, privilege_type FROM information_schema.table_privileges
+            WHERE grantee = current_user AND table_schema = 'public'
+        """)
+        actual = {}
+        for table, privilege in rows:
+            actual.setdefault(table, set()).add(privilege)
+        crud = {"SELECT", "INSERT", "UPDATE", "DELETE"}
+        self.assertEqual(actual, {
+            "organizations": {"SELECT"},
+            "embedding_configs": {"SELECT"},
+            "knowledge_bases": crud,
+            "documents": crud,
+            "document_versions": crud,
+            "chunks": crud,
+        })
+        await self._reject(asyncpg.InsufficientPrivilegeError, "SELECT * FROM public.chunk_embeddings")
+
+    def test_repository_grants_downgrade_and_unprovisioned_upgrade(self):
+        self.migrate(command.downgrade, "0003")
+        self.assertEqual(self.sql("""
+            SELECT count(*) FROM information_schema.table_privileges
+            WHERE grantee = 'mini_rag' AND table_schema = 'public'
+        """), "0")
+        self.sql("ALTER ROLE mini_rag RENAME TO reserved_test_login")
+        try:
+            self.migrate(command.upgrade, "head")
+            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0004")
+            self.migrate(command.downgrade, "0003")
+        finally:
+            self.sql("ALTER ROLE reserved_test_login RENAME TO mini_rag")
+            self.migrate(command.upgrade, "head")
 
     async def test_scoped_indexes(self):
         indexes = await self.conn.fetch("SELECT indexdef FROM pg_indexes WHERE schemaname='public'")

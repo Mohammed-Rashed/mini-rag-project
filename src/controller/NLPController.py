@@ -6,7 +6,7 @@ from typing import List, Optional, Tuple
 from pydantic import BaseModel, StrictInt, ValidationError
 
 from .BaseController import BaseController
-from models.db_schemes import Project, DataChunk
+from services.catalog import ProjectRef, StoredChunk
 from stores.llm.templates import TemplateParser, detect_language
 from stores.llm.LLMEnums import DocumentTypeEnum
 # Import submodules directly (not the package) to avoid a circular import.
@@ -52,19 +52,23 @@ class NLPController(BaseController):
     def create_collection_name(self, project_id: str) -> str:
         return f"collection_{project_id}".strip()
 
-    def reset_vector_db_collection(self, project: Project) -> bool:
-        collection_name = self.create_collection_name(project_id=project.project_id)
+    def reset_vector_db_collection(self, project: ProjectRef) -> bool:
+        collection_name = self.create_collection_name(project.index_key)
         return self.vectordb_client.delete_collection(collection_name=collection_name)
 
-    def get_vector_db_collection_info(self, project: Project) -> Optional[CollectionInfo]:
-        collection_name = self.create_collection_name(project_id=project.project_id)
-        return self.vectordb_client.get_collection_info(collection_name=collection_name)
+    def get_vector_db_collection_info(self, project: ProjectRef) -> Optional[CollectionInfo]:
+        collection_name = self.create_collection_name(project.index_key)
+        info = self.vectordb_client.get_collection_info(collection_name=collection_name)
+        if info is None:
+            return None
+        # Preserve the public API name even when the backing collection uses a KB UUID.
+        return info.model_copy(update={"name": self.create_collection_name(project.project_id)})
 
-    def index_into_vector_db(self, project: Project, chunks: List[DataChunk],
+    def index_into_vector_db(self, project: ProjectRef, chunks: List[StoredChunk],
                              do_reset: bool = False) -> int:
         """Embed chunks and write them to the project's collection.
         Returns how many were written; chunks whose embedding fails are skipped."""
-        collection_name = self.create_collection_name(project_id=project.project_id)
+        collection_name = self.create_collection_name(project.index_key)
 
         records = []
         for chunk in chunks:
@@ -100,9 +104,9 @@ class NLPController(BaseController):
 
         return self.vectordb_client.insert_many(collection_name=collection_name, records=records)
 
-    def search_vector_db_collection(self, project: Project, text: str,
+    def search_vector_db_collection(self, project: ProjectRef, text: str,
                                     limit: int = 5, *, measure=nullcontext) -> Optional[List[RetrievedDocument]]:
-        collection_name = self.create_collection_name(project_id=project.project_id)
+        collection_name = self.create_collection_name(project.index_key)
         with measure("collection_check"):
             if not self.vectordb_client.is_collection_existed(collection_name=collection_name):
                 return None
