@@ -3,8 +3,9 @@ from pathlib import Path
 from uuid import UUID
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from .queue_config import QueueOptions
 
-class Settings(BaseSettings):
+class Settings(BaseSettings, QueueOptions):
 
     App_name: str
     App_version: str

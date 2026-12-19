@@ -1,0 +1,6 @@
+# Optional host access for a worker/dispatcher running in local WSL.
+services:
+  redis-control:
+    ports: ["127.0.0.1:56379:6379"]
+  redis-cache:
+    ports: ["127.0.0.1:56380:6379"]

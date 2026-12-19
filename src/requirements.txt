@@ -24,3 +24,6 @@ tokenizers==0.19.1  # cohere dependency; newer versions have no Python 3.8 wheel
 qdrant-client==1.12.1  # last release line that still supports Python 3.8
 
 boto3==1.35.99  # S3-compatible immutable document storage
+
+arq==0.26.3
+redis==5.2.1

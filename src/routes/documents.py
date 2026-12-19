@@ -10,6 +10,7 @@ from db.session import get_session
 from db.tenant import bind_tenant
 from helpers.config import get_settings
 from repositories.document_repository import DocumentRepository
+from repositories.ingestion_repository import create_ingestion, jobs_for_versions
 from repositories.membership_repository import MembershipRepository
 from repositories.project_repository import ProjectRepository
 from routes.auth import bearer, tenant_context
@@ -26,6 +27,16 @@ def serialize(document, version):
     return {"document_id": document.id, "kb_id": document.kb_id, "name": document.name,
             "mime": document.mime, "checksum": document.checksum, "status": document.status,
             "version_id": version.id, "version_no": version.version_no, "version_status": version.state}
+
+
+def job_status(job):
+    return {"job_id": job.id if job else None, "job_status": job.state if job else None,
+            "job_attempts": job.attempts if job else 0, "error_code": job.error_code if job else None}
+
+
+async def job_fields(session, org_id, version_ids):
+    rows = await jobs_for_versions(session, org_id, version_ids)
+    return {row.version_id: job_status(row) for row in rows}
 
 
 async def checked_kb(session, tenant, kb_id, *, lock=False):
@@ -73,9 +84,10 @@ async def upload_document(kb_id: UUID, file: UploadFile, response: Response,
             await bind_tenant(session, refreshed)
             await checked_kb(session, refreshed, kb_id, lock=True)
             document, version = await DocumentRepository(session, refreshed.org_id, kb_id).create(
-                name=validated.name, mime=validated.mime, checksum=validated.checksum, storage_key=key,
+                name=validated.name, mime=validated.mime, checksum=validated.checksum, storage_key=key, state="QUEUED",
             )
-            result = serialize(document, version)
+            job = await create_ingestion(session, document, version)
+            result = {**serialize(document, version), **job_status(job)}
             commit_started = True
             await session.commit()
         except BaseException:
@@ -93,7 +105,7 @@ async def upload_document(kb_id: UUID, file: UploadFile, response: Response,
     finally:
         validated.source.close()
     response.headers["Location"] = f"/api/v1/organizations/{tenant.org_id}/documents/{result['document_id']}"
-    return {**result, "job_id": None}
+    return result
 
 
 @router.get("/knowledge-bases/{kb_id}/documents")
@@ -103,7 +115,9 @@ async def list_documents(kb_id: UUID, page: int = Query(1, ge=1, le=100000),
     await bind_tenant(session, tenant)
     await checked_kb(session, tenant, kb_id)
     rows, pages = await DocumentRepository(session, tenant.org_id, kb_id).page(page, page_size)
-    return {"items": [serialize(doc, version) for doc, version in rows],
+    jobs = await job_fields(session, tenant.org_id, [version.id for _, version in rows])
+    return {"items": [{**serialize(doc, version), **jobs.get(version.id, job_status(None))}
+                      for doc, version in rows],
             "page": page, "page_size": page_size, "total_pages": pages}
 
 
@@ -114,4 +128,5 @@ async def document_status(document_id: UUID, tenant=Depends(tenant_context),
     row = await DocumentRepository.status(session, tenant.org_id, document_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Document not found")
-    return serialize(*row)
+    jobs = await job_fields(session, tenant.org_id, [row[1].id])
+    return {**serialize(*row), **jobs.get(row[1].id, job_status(None))}

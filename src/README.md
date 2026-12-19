@@ -333,6 +333,7 @@ place. Provision the restricted `mini_rag` login before upgrading. Revisions
 | `0007` | Add users, organization memberships and expiring database-backed auth sessions. Downgrade refuses populated auth tables. |
 | `0008` | Add knowledge-base archive status and PostgreSQL row-level security (RLS) for the tenant query role. Downgrade refuses archived rows. |
 | `0009` | Grant the tenant role scoped INSERT access to documents and document versions for authenticated uploads. |
+| `0010` | Durable ingestion jobs and SQL outbox events with tenant FKs/RLS, idempotent version identity and worker lease fields. Downgrade refuses populated jobs/outbox. |
 
 The 1,536-dimensional example in the provider settings is incompatible with
 this generation. Changing dimensions requires a new migration. The database
@@ -645,10 +646,12 @@ configure a reverse-proxy request-body limit as well because multipart parsing
 can spool the request before application-level validation.
 
 The accepted response includes `document_id`, `version_id`, `kb_id`, name,
-MIME, SHA-256 checksum, `status: "UPLOADED"`, `version_status: "UPLOADED"`
-and `job_id: null`. Its Location header points to the document status route.
-MR-14 supplies the durable ingestion job and queue. Uploaded versions become
-eligible for processing through that subsequent lifecycle.
+MIME, SHA-256 checksum, `status: "QUEUED"`, `version_status: "QUEUED"`,
+`job_id`, `job_status`, `job_attempts` and a controlled `error_code`.
+Its Location header points to the document status route. MR-14 inserts the
+document, version, job and outbox event in one SQL transaction. Versioned
+processing is installed by MR-15. Existing migrated rows without jobs return
+null job fields.
 
 List queries accept `page` (default 1) and `page_size` (default 20, maximum
 100), returning items and total pages. The initial version remains inactive.
@@ -706,6 +709,106 @@ Run from `src/` using disposable PostgreSQL and deterministic fixtures.
 
 ```bash
 MR13_INTEGRATION=1 python -m unittest discover -s ../eval -p 'test_document*.py' -v
+```
+
+## SQL outbox and Redis worker (MR-14)
+
+Apply Alembic revision `0010` and install the updated requirements.
+Uploads commit one ingestion job per document version plus its outbox event.
+The initial job state is QUEUED. The API accepts an upload while Redis is
+unavailable because its durable delivery record is in PostgreSQL.
+Document list/status responses include the job UUID, state, attempt count and
+a controlled error code.
+
+The dispatcher reserves each due event in a short SQL transaction, sends only
+the job UUID to the `mini-rag:ingestion` ARQ queue, then records delivery.
+Dispatcher leases recover after a crash. A failed or lost Redis message is
+redelivered from SQL while its job remains due. A Redis acknowledgement marks
+delivery progress. Job completion comes from the leased SQL worker state.
+
+### Local infrastructure and processes
+
+Add separate, nonempty random `REDIS_CONTROL_PASSWORD` and
+`REDIS_CACHE_PASSWORD` values to private `docker/.env`. Compose's optional
+`queue` profile provides two digest-pinned Redis instances. Control Redis uses
+AOF and a noeviction policy. The cache has its own memory limit and eviction
+policy. The base Compose file uses internal networking. The local override
+publishes loopback ports for a dispatcher and worker running in WSL.
+
+From the repository root:
+
+```bash
+docker compose --env-file docker/.env -f docker/docker-compose.yml -f docker/docker-compose.queue-local.yml --profile queue up -d --wait redis-control redis-cache
+```
+
+In `src/.env`, set the restricted application `DATABASE_URL` and:
+
+```dotenv
+REDIS_CONTROL_URL=redis://:<url-encoded-control-password>@127.0.0.1:56379/0
+INGESTION_LEASE_SECONDS=60
+INGESTION_MAX_ATTEMPTS=5
+INGESTION_RETRY_SECONDS=5
+OUTBOX_REPLAY_SECONDS=60
+OUTBOX_POLL_SECONDS=2
+```
+
+Use `rediss://` for a TLS service. Keep this URL private. The cache service
+is provisioned for the later cache adapter. Queue delivery uses control Redis.
+
+Run each command in its own terminal from `src/`, with the application
+environment active:
+
+```bash
+python -m scripts.dispatch_outbox
+python -m scripts.ingestion_worker
+```
+
+For a single dispatcher pass use `python -m scripts.dispatch_outbox --once`.
+An unavailable queue leaves jobs/outbox in SQL for later delivery. A single pass
+returns 1 on connection/delivery failure. A healthy pass with no due work returns 0.
+API readiness remains a database probe, so check dispatcher/worker logs separately.
+
+### Worker and retry contract
+
+The ARQ consumer uses JSON serialization and loads the authoritative job by
+UUID. It derives the organization, KB, document, version, storage key and
+checksum from SQL. A short row-lock transaction claims a due job, increments
+its attempt counter and records a random lease token. Concurrent messages
+for an actively leased job are skipped.
+
+The worker renews its lease while the async processor runs outside a SQL
+transaction. A failed processor moves the job to RETRY_WAIT with exponential,
+bounded delay, or FAILED when the configured SQL attempt limit is reached.
+The outbox replays due jobs after a worker cancellation or expired lease.
+A replacement receives a new token. Every processor output/publication
+transaction must call `IngestionRepository.locked_lease(session, lease)` and
+abort when it returns None. This fences a stale worker's writes. Retryable
+external calls need their own bounded/idempotent policy as they may repeat
+after an interrupted attempt.
+
+MR-14 supplies the queue and lease framework. Its command-line consumer has
+an empty processing hook until MR-15 installs document ingestion. Messages
+then return `awaiting_processor`, leaving the SQL job QUEUED with zero
+processing attempts. The dispatcher continues bounded redelivery. This is the
+expected MR-14 status during a standalone rehearsal.
+
+For an installed processor, COMPLETED is recorded only after SQL shows its
+version READY and the document's active pointer on that version. A processor
+returning before publication schedules a retry with `publication_incomplete`.
+Recovery recognizes a previously committed publication and avoids processing
+it again. Failed updates preserve an existing active document pointer.
+Tests use a deterministic publishing processor to verify this contract.
+
+The pinned ARQ release emits a nonfatal Redis `close()` deprecation warning
+during shutdown. Its public worker close method still cleans up the queue pool.
+API uploads, queue delivery and worker recovery are tested with the pinned
+dependencies. See the [ARQ worker reference](https://arq-docs.helpmanual.io/).
+
+Run the new integration tests from `src/`. They use disposable PostgreSQL and
+password-authenticated Redis containers, including a Redis restart.
+
+```bash
+MR14_INTEGRATION=1 python -m unittest discover -s ../eval -p test_ingestion.py -v
 ```
 
 ## Staging cutover and rollback (MR-10)

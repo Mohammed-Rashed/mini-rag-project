@@ -204,3 +204,52 @@ class LegacyIdMap(Base):
     legacy_id: Mapped[str] = mapped_column(primary_key=True)
     target_uuid: Mapped[UUID]
     checksum: Mapped[str]
+
+
+class IngestionJob(Entity):
+    __tablename__ = "ingestion_jobs"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["org_id", "kb_id", "document_id", "version_id"],
+            ["document_versions.org_id", "document_versions.kb_id",
+             "document_versions.document_id", "document_versions.id"],
+        ),
+        sa.UniqueConstraint("org_id", "id"),
+        sa.UniqueConstraint("org_id", "idempotency_key"),
+        sa.UniqueConstraint("version_id"),
+        sa.CheckConstraint("state IN ('QUEUED','PROCESSING','RETRY_WAIT','COMPLETED','FAILED','CANCELLED')",
+                           name="ck_ingestion_jobs_state"),
+        sa.CheckConstraint("attempts >= 0", name="ck_ingestion_jobs_attempts"),
+        sa.Index("ix_ingestion_jobs_due", "state", "next_attempt_at", "lease_until"),
+    )
+    org_id: Mapped[UUID]
+    kb_id: Mapped[UUID]
+    document_id: Mapped[UUID]
+    version_id: Mapped[UUID]
+    idempotency_key: Mapped[str]
+    state: Mapped[str] = mapped_column(server_default="QUEUED")
+    attempts: Mapped[int] = mapped_column(server_default="0")
+    error_code: Mapped[Optional[str]]
+    next_attempt_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())
+    lease_until: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))
+    lease_token: Mapped[Optional[UUID]]
+
+
+class OutboxEvent(Entity):
+    __tablename__ = "outbox_events"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["org_id", "job_id"], ["ingestion_jobs.org_id", "ingestion_jobs.id"]),
+        sa.UniqueConstraint("job_id"),
+        sa.CheckConstraint("attempts >= 0", name="ck_outbox_events_attempts"),
+        sa.CheckConstraint("event_type = 'ingest_document'", name="ck_outbox_events_type"),
+        sa.Index("ix_outbox_events_due", "available_at", "lease_until"),
+    )
+    org_id: Mapped[UUID]
+    job_id: Mapped[UUID]
+    event_type: Mapped[str] = mapped_column(server_default="ingest_document")
+    attempts: Mapped[int] = mapped_column(server_default="0")
+    available_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())
+    dispatched_at: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))
+    lease_until: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))
+    lease_token: Mapped[Optional[UUID]]
+    error_code: Mapped[Optional[str]]

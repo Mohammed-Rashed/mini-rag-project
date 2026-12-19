@@ -15,13 +15,13 @@ class DocumentRepository:
         self.scope = dict(org_id=org_id, kb_id=kb_id)
 
     async def create(self, *, name: str, mime: str, checksum: str,
-                     storage_key: str) -> Tuple[Document, DocumentVersion]:
-        document = Document(**self.scope, name=name, mime=mime, checksum=checksum)
+                     storage_key: str, state: str = "UPLOADED") -> Tuple[Document, DocumentVersion]:
+        document = Document(**self.scope, name=name, mime=mime, checksum=checksum, status=state)
         self.session.add(document)
         await self.session.flush()
         version = DocumentVersion(
             **self.scope, document_id=document.id, version_no=1,
-            storage_key=storage_key, checksum=checksum,
+            storage_key=storage_key, checksum=checksum, state=state,
         )
         self.session.add(version)
         await self.session.flush()

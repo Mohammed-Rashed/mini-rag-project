@@ -54,11 +54,55 @@ services:
       retries: 5
       start_period: 10s
 
+  redis-control:
+    profiles: ["queue"]
+    image: redis:8.0-alpine@sha256:5f61955be8ab2ccee9372b84ae4d4da2e2b156f87281e3f218544055e7ee04d4
+    secrets: [redis_control_password]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        test -s /run/secrets/redis_control_password
+        exec docker-entrypoint.sh redis-server --appendonly yes --appendfsync everysec --maxmemory 256mb --maxmemory-policy noeviction --requirepass "$$(cat /run/secrets/redis_control_password)"
+    volumes:
+      - redis_control_data:/data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$(cat /run/secrets/redis_control_password)" redis-cli ping | grep -Fxq PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  redis-cache:
+    profiles: ["queue"]
+    image: redis:8.0-alpine@sha256:5f61955be8ab2ccee9372b84ae4d4da2e2b156f87281e3f218544055e7ee04d4
+    secrets: [redis_cache_password]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        test -s /run/secrets/redis_cache_password
+        exec docker-entrypoint.sh redis-server --save "" --appendonly no --maxmemory 64mb --maxmemory-policy allkeys-lru --requirepass "$$(cat /run/secrets/redis_cache_password)"
+    tmpfs: [/data]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$(cat /run/secrets/redis_cache_password)" redis-cli ping | grep -Fxq PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
 volumes:
   mongodb_data:
   postgres_data:
+  redis_control_data:
 
 secrets:
+  redis_control_password:
+    environment: REDIS_CONTROL_PASSWORD
+  redis_cache_password:
+    environment: REDIS_CACHE_PASSWORD
   postgres_password:
     environment: POSTGRES_PASSWORD
   postgres_app_password:
