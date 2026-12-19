@@ -3,6 +3,7 @@
 import os
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 import asyncpg
 from alembic import command
@@ -54,10 +55,39 @@ class MigrationTests(PostgresFixture, SchemaCases, unittest.IsolatedAsyncioTestC
             with self.assertRaisesRegex(DBAPIError, "Refusing to drop populated"):
                 self.migrate(command.downgrade, "base")
             self.assertEqual(self.sql("SELECT name FROM organizations"), "Edited")
-            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0005")
+            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0006")
             self.assertEqual(self.sql("SELECT count(*) FROM chunk_embeddings"), "0")
         finally:
             self.sql("UPDATE organizations SET name='Legacy' WHERE slug='legacy'")
+
+    def test_populated_legacy_map_blocks_downgrade(self):
+        self.sql("""
+            INSERT INTO legacy_id_map (source_system, source_entity, legacy_id, target_uuid, checksum)
+            VALUES ('fixture', 'project', 'first', gen_random_uuid(), repeat('a', 64))
+        """)
+        try:
+            with self.assertRaisesRegex(DBAPIError, "Refusing to drop populated legacy ID map"):
+                self.migrate(command.downgrade, "0005")
+            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0006")
+            self.assertEqual(self.sql("SELECT checksum FROM legacy_id_map"), "a" * 64)
+        finally:
+            self.sql("DELETE FROM legacy_id_map WHERE source_system = 'fixture'")
+
+    async def test_legacy_map_source_and_target_identity(self):
+        await self.conn.execute("SET LOCAL ROLE mini_rag")
+        insert = """
+            INSERT INTO legacy_id_map (source_system, source_entity, legacy_id, target_uuid, checksum)
+            VALUES ($1, $2, $3, $4, $5)
+        """
+        target, checksum = uuid4(), "abcd" * 16
+        await self.conn.execute(insert, "mongo", "project", "1", target, checksum)
+        await self._reject(asyncpg.UniqueViolationError, insert, "mongo", "project", "1", uuid4(), checksum)
+        await self._reject(asyncpg.UniqueViolationError, insert, "other", "project", "2", target, checksum)
+        await self._reject(asyncpg.CheckViolationError, insert, "mongo", "project", "2", uuid4(), "x" * 64)
+        await self._reject(asyncpg.NotNullViolationError, insert, "mongo", "project", "2", None, checksum)
+        await self.conn.execute(insert, "other", "project", "1", uuid4(), checksum)
+        await self.conn.execute(insert, "mongo", "asset", "1", target, checksum)
+        self.assertEqual(await self.conn.fetchval("SELECT count(*) FROM legacy_id_map"), 3)
 
     async def test_repository_grants_are_least_privilege(self):
         await self.conn.execute("SET LOCAL ROLE mini_rag")
@@ -78,25 +108,32 @@ class MigrationTests(PostgresFixture, SchemaCases, unittest.IsolatedAsyncioTestC
             "document_versions": crud,
             "chunks": crud,
             "chunk_embeddings": {"SELECT", "INSERT"},
+            "legacy_id_map": {"SELECT", "INSERT"},
         })
         for statement in (
             "UPDATE public.chunk_embeddings SET embedding = embedding WHERE false",
             "DELETE FROM public.chunk_embeddings WHERE false",
+            "UPDATE public.legacy_id_map SET checksum = checksum WHERE false",
+            "DELETE FROM public.legacy_id_map WHERE false",
         ):
             with self.subTest(statement=statement):
                 await self._reject(asyncpg.InsufficientPrivilegeError, statement)
 
-    def test_pgvector_downgrade_preserves_repository_grants(self):
+    def test_downgrade_preserves_earlier_grants(self):
         grants = """
             SELECT table_name, privilege_type FROM information_schema.table_privileges
             WHERE grantee = 'mini_rag' AND table_schema = 'public'
         """
         before = set(self.sql(grants).splitlines())
-        vector_grants = {"chunk_embeddings|SELECT", "chunk_embeddings|INSERT"}
-        self.assertTrue(vector_grants <= before)
-        self.migrate(command.downgrade, "0004")
+        expected = before.copy()
         try:
-            self.assertEqual(set(self.sql(grants).splitlines()), before - vector_grants)
+            for revision, table in (("0005", "legacy_id_map"), ("0004", "chunk_embeddings")):
+                with self.subTest(revision=revision):
+                    removed = {f"{table}|SELECT", f"{table}|INSERT"}
+                    self.assertTrue(removed <= expected)
+                    self.migrate(command.downgrade, revision)
+                    expected -= removed
+                    self.assertEqual(set(self.sql(grants).splitlines()), expected)
         finally:
             self.migrate(command.upgrade, "head")
         self.assertEqual(set(self.sql(grants).splitlines()), before)
@@ -110,7 +147,7 @@ class MigrationTests(PostgresFixture, SchemaCases, unittest.IsolatedAsyncioTestC
         self.sql("ALTER ROLE mini_rag RENAME TO reserved_test_login")
         try:
             self.migrate(command.upgrade, "head")
-            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0005")
+            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0006")
             self.migrate(command.downgrade, "0003")
         finally:
             self.sql("ALTER ROLE reserved_test_login RENAME TO mini_rag")

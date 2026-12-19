@@ -150,3 +150,19 @@ class ChunkEmbedding(Base):
     embedding_config_id: Mapped[UUID] = mapped_column(sa.ForeignKey("embedding_configs.id"), primary_key=True)
     embedding: Mapped[Sequence[float]] = mapped_column(Vector(1024))
     created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())
+
+
+class LegacyIdMap(Base):
+    """Immutable source identity and checksum for resumable imports."""
+
+    __tablename__ = "legacy_id_map"
+    __table_args__ = (
+        sa.UniqueConstraint("source_entity", "target_uuid"),
+        sa.CheckConstraint("checksum ~ '^[0-9a-fA-F]{64}$'", name="ck_legacy_id_map_checksum"),
+    )
+
+    source_system: Mapped[str] = mapped_column(primary_key=True)
+    source_entity: Mapped[str] = mapped_column(primary_key=True)
+    legacy_id: Mapped[str] = mapped_column(primary_key=True)
+    target_uuid: Mapped[UUID]
+    checksum: Mapped[str]
