@@ -34,7 +34,8 @@ class Settings(BaseSettings):
 
     GENERATION_MODEL_ID: str = "gpt-4o-mini"
     EMBEDDING_MODEL_ID: str = "text-embedding-3-small"
-    EMBEDDING_MODEL_SIZE: Optional[int] = None
+    EMBEDDING_MODEL_SIZE: Optional[int] = Field(default=None, gt=0)
+    LLM_TIMEOUT_SECONDS: float = Field(default=60, gt=0, allow_inf_nan=False)
 
     INPUT_DEFAULT_MAX_CHARACTERS: int = 1000
     RAG_TOP_K: int = Field(default=3, ge=1, le=100)

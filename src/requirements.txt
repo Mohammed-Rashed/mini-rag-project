@@ -4,6 +4,9 @@ python-multipart==0.0.9
 pydantic-settings==2.8.1
 aiofiles==24.1.0
 langchain==0.1.20
+langchain-core==0.1.53
+langchain-community==0.0.38
+langchain-text-splitters==0.0.2
 PyMuPDF==1.24.3
 motor==3.6.1
 pymongo==4.9.2

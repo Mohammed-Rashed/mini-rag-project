@@ -9,11 +9,13 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
 from pymongo import MongoClient
 
 from models.ProjectModel import ProjectModel
 from models.db_schemes import Project
 from run_eval import seed
+from stores.llm.langchain_adapters import ProviderError
 
 
 class DocumentApiMixin:
@@ -38,7 +40,9 @@ class DocumentApiMixin:
         stack.enter_context(env)
         self.generator = Mock()
         embedder = Mock()
-        embedder.embed_text.return_value = [1.0] + [0.0] * 1023
+        vector = [1.0] + [0.0] * 1023
+        embedder.embed_documents.side_effect = lambda texts: [vector.copy() for _ in texts]
+        embedder.embed_query.return_value = vector
         with patch.object(main.LLMProviderFactory, "create", side_effect=[self.generator, embedder]):
             client = TestClient(main.app, base_url="http://testserver/api/v1/")
             self.client = stack.enter_context(client)
@@ -67,6 +71,7 @@ class DocumentApiMixin:
         self.assertEqual(self.post("nlp/index/push", json={}), {
             "signal": "insert_into_vectordb_success", "inserted_items_count": 1, "total_chunks": 1,
         })
+        self.client.app.embedding_client.embed_documents.assert_called_once_with([text])
         info = self.client.get("nlp/index/info/Demo1")
         self.assertEqual(info.status_code, 200)
         self.assertEqual(info.json(), {
@@ -77,31 +82,40 @@ class DocumentApiMixin:
         question = "When does the library open?"
         search = self.post("nlp/index/search", json={"text": question})
         self.assertEqual(search["signal"], "vectordb_search_success")
+        self.client.app.embedding_client.embed_query.assert_called_once_with(question)
         doc, = search["results"]
         self.assertEqual(set(doc), {"id", "metadata", "score", "text"})
         self.assertEqual(doc["text"], text)
         self.assertEqual(doc["metadata"]["chunk_id"], doc["id"])
         self.assertEqual(Path(doc["metadata"]["source"]).name, upload["file_id"])
 
-        generate = self.generator.generate_text
-        generate.return_value = '{"answer":"Friday","source_numbers":[1]}'
+        generate = self.generator.invoke
+        generate.return_value = AIMessage(
+            content='{"answer":"Friday","source_numbers":[1]}',
+            response_metadata={
+                "token_usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13},
+                "structured_output": True,
+            },
+        )
         response = self.client.post("nlp/answer/Demo1", json={"question": question})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {
             "signal": "answer_generated", "answer": "Friday",
             "sources": [{"chunk_id": doc["id"], "file_name": "hours.txt", "page": None, "text": text}],
         })
-        self.assertIn(text, generate.call_args.kwargs["prompt"])
+        self.assertIn(text, generate.call_args.args[0][1].content)
+        self.assertEqual(response.headers["X-Total-Tokens"], "13")
+        self.assertEqual(response.headers["X-Structured-Output"], "schema")
         self.assertIn("generation;dur=", response.headers["Server-Timing"])
         self.assertIn("retrieved=1;used=1", response.headers["X-Retrieval"])
         self.assertEqual(response.headers["X-Prompt-Version"], "rag-en-v2")
 
-        generate.return_value = '{"answer":null,"source_numbers":[]}'
+        generate.return_value = AIMessage(content='{"answer":null,"source_numbers":[]}')
         self.assertEqual(self.post("nlp/answer", json={"question": "How much is a ticket?"}), {
             "signal": "answer_not_found", "answer": "The information was not found in the documents.",
             "sources": [],
         })
-        generate.return_value = '{"answer":"Friday","source_numbers":[2]}'
+        generate.return_value = AIMessage(content='{"answer":"Friday","source_numbers":[2]}')
         self.assertEqual(self.post("nlp/answer", 502, json={"question": question}),
                          {"signal": "answer_generation_error"})
 
@@ -121,8 +135,9 @@ class DocumentApiMixin:
                 invalid = self.client.request(method, f"{route}/bad-id", json=body)
                 self.assertEqual(invalid.status_code, 422)
                 self.assert_no_lookup_writes()
-        self.client.app.embedding_client.embed_text.assert_not_called()
-        self.generator.generate_text.assert_not_called()
+        self.client.app.embedding_client.embed_documents.assert_not_called()
+        self.client.app.embedding_client.embed_query.assert_not_called()
+        self.generator.invoke.assert_not_called()
 
     def test_reprocessing_appends_and_reset_is_project_scoped(self):
         first = self.post("data/upload", project="First", files={"file": ("a.txt", "Alpha", "text/plain")})
@@ -144,6 +159,18 @@ class DocumentApiMixin:
         for project, expected in (("First", "Alpha"), ("Second", "Beta")):
             result, = self.post("nlp/index/search", project=project, json={"text": "Which?"})["results"]
             self.assertEqual(result["text"], expected)
+
+    def test_failed_second_embedding_batch_does_not_report_index_success(self):
+        project = "Paged"
+        text = "a" * 50 + "b"
+        self.post("data/upload", project=project, files={"file": ("pages.txt", text, "text/plain")})
+        processed = self.post("data/process", project=project, json={"chunk_size": 1, "chunk_overlap": 0})
+        self.assertEqual(processed["inserted_chunks"], 51)
+        embed = self.client.app.embedding_client.embed_documents
+        embed.side_effect = [[[1.0] * 1024] * 50, ProviderError("timeout")]
+        result = self.post("nlp/index/push", 400, project=project, json={})
+        self.assertEqual(result, {"signal": "insert_into_vectordb_error"})
+        self.assertEqual([call.args[0] for call in embed.call_args_list], [["a"] * 50, ["b"]])
 
     def test_registration_failure_removes_only_the_new_file(self):
         self.post("data/upload", project="Files", files={"file": ("a.txt", "Keep", "text/plain")})
@@ -268,4 +295,4 @@ class BaselineTests(DocumentApiMixin, unittest.TestCase):
         self.assertEqual(self.post("nlp/answer", 502, json={"question": "When?"}),
                          {"signal": "vectordb_search_error"})
         self.post("nlp/answer", 422, json={"question": " "})
-        self.generator.generate_text.assert_not_called()
+        self.generator.invoke.assert_not_called()

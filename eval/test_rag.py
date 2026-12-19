@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from routes import nlp
 from stores.llm.templates import TemplateParser, detect_language
@@ -89,37 +90,47 @@ class BenchmarkTests(unittest.TestCase):
         args = SimpleNamespace(version="unknown", judge_url=None)
         case = dict(project_id="Test", question="Price?", expected_files=['A&B".pdf'], answerable=True)
 
-        def generate(**kwargs):
-            kwargs["usage"].update(prompt_tokens=10, completion_tokens=3)
-            return '```json\n{"answer":"$5","source_numbers":[2,2]}\n```'
-
-        model = app.generation_client.generate_text
-        model.side_effect = generate
+        model = app.generation_client.invoke
+        model.return_value = AIMessage(
+            content='```json\n{"answer":"$5","source_numbers":[2,2]}\n```',
+            response_metadata={
+                "token_usage": {"prompt_tokens": 10, "completion_tokens": 3},
+                "structured_output": True,
+            },
+        )
         with patch.object(nlp, "_get_project", AsyncMock(return_value=SimpleNamespace(id=1))), \
              patch.object(nlp.NLPController, "search_vector_db_collection", return_value=docs) as search:
             ok = evaluate(client, case, args)
             self.assertEqual(ok["version"], "rag-en-v2")
             self.assertTrue(ok["hit"])
             self.assertEqual(ok["tokens"], 13)
+            self.assertTrue(ok["structured_output"])
             self.assertEqual(len(ok["sources"]), 1)
             self.assertEqual(ok["sources"][0]["page"], 2)
             self.assertEqual(ok["sources"][0]["text"], docs[1].text[:4000])
             app.state.catalog.files.assert_awaited_once()
-            prompt = model.call_args.kwargs["prompt"]
+            system, human = model.call_args.args[0]
+            self.assertIsInstance(system, SystemMessage)
+            self.assertIsInstance(human, HumanMessage)
+            prompt = human.content
             self.assertIn('number="2" file="A&amp;B&quot;.pdf" page="2"', prompt)
             self.assertIn('&lt;/excerpt&gt; $5', prompt)
             self.assertEqual(prompt.count("</excerpt>"), 2)
             self.assertGreater(prompt.index("Question: Price?"), prompt.rindex("</excerpt>"))
-            model.side_effect = None
-            model.return_value = '{"answer":null,"source_numbers":[]}'
+            model.return_value = AIMessage(
+                content='{"answer":null,"source_numbers":[]}',
+                response_metadata={"structured_output": False},
+            )
             refused = evaluate(client, dict(case, answerable=False, expected_files=[]), args)
             self.assertEqual(refused["answer"], TemplateParser("en").get("rag", "not_found"))
+            self.assertFalse(refused["structured_output"])
             arabic = dict(case, question="كم السعر؟", answerable=False, expected_files=[])
             ar = evaluate(client, arabic, args)
             self.assertEqual(ar["version"], "rag-ar-v2")
             self.assertEqual(ar["answer"], TemplateParser("ar").get("rag", "not_found"))
-            self.assertIn("السؤال: كم السعر؟", model.call_args.kwargs["prompt"])
-            self.assertIn("العبّارة", model.call_args.kwargs["chat_history"][0]["content"])
+            system, human = model.call_args.args[0]
+            self.assertIn("السؤال: كم السعر؟", human.content)
+            self.assertIn("العبّارة", system.content)
             self.assertFalse(summarize([ok, ar])["mixed_revisions"])
             self.assertTrue(summarize([ok, dict(ar, version="rag-ar-v1")])["mixed_revisions"])
             search.return_value = []
@@ -128,7 +139,7 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(evaluate(client, case, args)["answer"], refused["answer"])
             model.assert_not_called()
             search.return_value = docs
-            model.return_value = '{"answer":"x","source_numbers":[3]}'
+            model.return_value = AIMessage(content='{"answer":"x","source_numbers":[3]}')
             invalid = evaluate(client, case, args)
             search.return_value = None
             failed = evaluate(client, case, args)

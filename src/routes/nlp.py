@@ -42,7 +42,7 @@ async def index_project(request: Request, project_id: str, push_request: PushReq
 
     # Reset once up front, so a reset happens even if the first page fails to embed.
     if push_request.do_reset == 1:
-        nlp_controller.reset_vector_db_collection(project=project)
+        await run_in_threadpool(nlp_controller.reset_vector_db_collection, project=project)
 
     page_no = 1
     total_chunks = 0
@@ -55,21 +55,22 @@ async def index_project(request: Request, project_id: str, push_request: PushReq
         page_no += 1
         total_chunks += len(page_chunks)
 
-        inserted_items_count += nlp_controller.index_into_vector_db(
+        inserted = await run_in_threadpool(
+            nlp_controller.index_into_vector_db,
             project=project,
             chunks=page_chunks,
         )
+        if inserted != len(page_chunks):
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"signal": ResponseSignal.INSERT_INTO_VECTORDB_ERROR.value},
+            )
+        inserted_items_count += inserted
 
     if total_chunks == 0:
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
             content={"signal": ResponseSignal.NO_CHUNKS_ERROR.value},
-        )
-
-    if inserted_items_count == 0:
-        return JSONResponse(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            content={"signal": ResponseSignal.INSERT_INTO_VECTORDB_ERROR.value},
         )
 
     return JSONResponse(
@@ -88,7 +89,7 @@ async def get_project_index_info(request: Request, project_id: str):
         return project_not_found()
     nlp_controller = _get_nlp_controller(request)
 
-    collection_info = nlp_controller.get_vector_db_collection_info(project=project)
+    collection_info = await run_in_threadpool(nlp_controller.get_vector_db_collection_info, project=project)
     if collection_info is None:
         return JSONResponse(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -110,7 +111,8 @@ async def search_project_index(request: Request, project_id: str, search_request
         return project_not_found()
     nlp_controller = _get_nlp_controller(request)
 
-    results = nlp_controller.search_vector_db_collection(
+    results = await run_in_threadpool(
+        nlp_controller.search_vector_db_collection,
         project=project,
         text=search_request.text,
         limit=search_request.limit,

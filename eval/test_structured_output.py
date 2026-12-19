@@ -113,16 +113,20 @@ class CohereStructuredOutputTests(unittest.TestCase):
 
 class ControllerSchemaTests(unittest.TestCase):
     def answer(self, enabled):
+        from langchain_core.messages import AIMessage
+
         controller = NLPController.__new__(NLPController)
         controller.app_settings = SimpleNamespace(
             GENERATION_STRUCTURED_OUTPUT=enabled, RAG_EXCERPT_MAX_CHARS=4000
         )
         controller.generation_client = Mock()
-        controller.generation_client.generate_text.return_value = ANSWER
+        controller.generation_client.invoke.return_value = AIMessage(content=ANSWER)
         document = RetrievedDocument(id="1", text="Open Friday", score=1.0)
         result = controller.generate_grounded_answer("When?", [document], templates=TemplateParser("en"))
         self.assertEqual(result[0], "Friday")
-        return controller.generation_client.generate_text.call_args.kwargs["json_schema"]
+        kwargs = controller.generation_client.invoke.call_args.kwargs
+        self.assertNotIn("usage", kwargs)
+        return kwargs["json_schema"]
 
     def test_schema_passed_when_enabled(self):
         self.assertIs(self.answer(True), ANSWER_JSON_SCHEMA)

@@ -48,7 +48,7 @@ You upload documents to a project. The service splits and embeds the chunks. Whe
 | Database | MongoDB 8 (Docker), Motor (async driver) |
 | Optional development database | PostgreSQL 17, pgvector 1.0.0, SQLAlchemy asyncio and asyncpg |
 | File storage | Local disk (`assets/files/projects/<project_id>/`), aiofiles |
-| LLM & embeddings | `openai` SDK (OpenAI and OpenAI-compatible servers), `cohere` SDK (v2 client) |
+| LLM & embeddings | LangChain Core `BaseChatModel` and `Embeddings` adapters over the OpenAI and Cohere v2 SDKs |
 | Vector database | Qdrant (`qdrant-client`, local on-disk mode or server) behind a backend-agnostic interface |
 
 ## Project structure
@@ -89,9 +89,10 @@ mini-rag-project/
     │   ├── db_schemes/        # Pydantic schemas: Project, DataChunk, Asset
     │   └── enums/             # Response signals, collection names, file types
     ├── stores/llm/
-    │   ├── LLMInterface.py        # Abstract provider: generate_text, embed_text, construct_prompt
+    │   ├── LLMInterface.py        # SDK contract for chat and batched embeddings
+    │   ├── langchain_adapters.py  # LangChain chat and embedding interfaces
     │   ├── LLMEnums.py            # Backends, chat roles, document types
-    │   ├── LLMProviderFactory.py  # Builds a provider from settings
+    │   ├── LLMProviderFactory.py  # Binds each LangChain model at startup
     │   └── providers/
     │       ├── OpenAiProvider.py  # OpenAI / OpenAI-compatible servers
     │       └── CoHereProvider.py  # Cohere v2
@@ -186,6 +187,7 @@ COHERE_API_KEY="..."                            # required when a backend is COH
 GENERATION_MODEL_ID="gpt-4o-mini"               # Cohere: "command-r-plus-08-2024"
 EMBEDDING_MODEL_ID="text-embedding-3-small"     # Cohere: "embed-multilingual-v3.0"
 EMBEDDING_MODEL_SIZE=1536                       # leave unset for Cohere v3 embed models
+LLM_TIMEOUT_SECONDS=60
 INPUT_DEFAULT_MAX_CHARACTERS=1000
 RAG_TOP_K=3
 # RAG_SCORE_THRESHOLD=0.3
@@ -218,7 +220,8 @@ VECTOR_DB_DISTANCE_METHOD="cosine"              # cosine, dot or euclidean
 | `COHERE_API_KEY` | Cohere API key; startup fails if a backend is `COHERE` and this is missing |
 | `XAI_API_KEY` | xAI API key used by the `GROK` generation backend |
 | `GENERATION_MODEL_ID`, `EMBEDDING_MODEL_ID` | Model names for the chosen backends |
-| `EMBEDDING_MODEL_SIZE` | Optional vector size. Sent only when set; OpenAI `text-embedding-3-*` and Cohere `embed-v4` accept it, Cohere v3 models don't |
+| `EMBEDDING_MODEL_SIZE` | Optional positive vector size. Set it for models that accept dimensions, such as OpenAI `text-embedding-3-*` or Cohere `embed-v4`. Leave it unset for Cohere v3 and local models with fixed dimensions. |
+| `LLM_TIMEOUT_SECONDS` | Positive SDK timeout for chat and embedding requests, default 60 seconds per attempt. SDK retries and schema fallback can extend the total duration. |
 | `INPUT_DEFAULT_MAX_CHARACTERS` | Default limit for generation prompts. The answer endpoint bounds the question and each excerpt separately. |
 | `RAG_TOP_K` | Maximum excerpts retrieved for each answer (1–100, default 3). The search endpoint uses its own `limit`. |
 | `RAG_SCORE_THRESHOLD` | Optional. Excerpts weaker than this are dropped before generation; if none remain the answer is `answer_not_found` without calling the LLM. With `cosine`/`dot` a score must be ≥ the value, with `euclidean` (a distance) ≤ the value. Unset keeps all excerpts |
@@ -356,6 +359,39 @@ The downgrade path is for empty schemas. It retains pgvector and refuses
 to drop populated tables or an edited legacy organization. Restore a verified
 backup if data must be recovered.
 
+## LangChain providers and parsing
+
+`LLMProviderFactory.create` returns a LangChain `BaseChatModel` for generation
+and `Embeddings` for indexing and search. The adapters use the existing OpenAI,
+OpenAI-compatible and Cohere v2 clients. Grok remains generation-only. The
+application binds each model at startup and runs calls outside the API event loop.
+
+TXT and PDF loaders produce LangChain `Document` objects. Splitting preserves
+the stored file path and zero-based PDF page positions, including blank pages.
+The API converts page numbers to one-based citations. File metadata cannot set
+project, organization, document or chunk IDs. Unreadable files appear in
+`failed_files`.
+
+Indexing calls `embed_documents` once per page of up to 50 chunks. Search calls
+`embed_query`. Both check vector dimensions against the configured size or the
+existing collection. If the size is unset, the first valid batch determines
+the collection size. Only reuse an index with the same embedding model.
+
+Chat uses `invoke` with the existing localized system and user messages.
+The SDK can retry a rejected schema in plain mode. The controller validates
+the answer and citation numbers in either mode. When reported, token counts
+and schema use appear in `X-Total-Tokens` and `X-Structured-Output`.
+Embedding callers can pass `usage={}` to either synchronous adapter method
+to collect the provider's token counts separately.
+
+Run the deterministic provider and parsing tests from `src/`. These use
+synthetic files and simulated provider responses without API credentials.
+
+```bash
+python -m unittest discover -s ../eval -p 'test_langchain_providers.py' -v
+python -m unittest discover -s ../eval -p 'test_parsing.py' -v
+```
+
 ## API
 
 | Method | Endpoint | Description | Status |
@@ -444,7 +480,12 @@ curl -X POST "http://localhost:5000/api/v1/nlp/index/push/project1" \
   -d '{"do_reset": 1}'
 ```
 
-`do_reset: 1` drops the project's collection first. Each chunk is stored under its MongoDB chunk id, so pushing again updates instead of duplicating. The vector size is `EMBEDDING_MODEL_SIZE`, or the length of the returned embeddings when that is unset. Response: `{"signal": "insert_into_vectordb_success", "inserted_items_count": 120, "total_chunks": 120}`.
+`do_reset: 1` drops the project's collection first. A repeated push uses the same
+chunk IDs. If a batch fails or only part of it is written, the API stops and
+returns HTTP 400 with `insert_into_vectordb_error`. Prior batches can remain in
+the index. Retry without reset to update the same IDs.
+
+A complete push returns `{"signal": "insert_into_vectordb_success", "inserted_items_count": 120, "total_chunks": 120}`.
 
 **4. Check the collection**
 

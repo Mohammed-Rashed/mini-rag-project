@@ -1,0 +1,113 @@
+"""LangChain interfaces backed by the existing OpenAI-compatible and Cohere clients."""
+from dataclasses import dataclass, field
+from math import isfinite
+from typing import List, Optional
+
+from langchain_core.embeddings import Embeddings
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.pydantic_v1 import PrivateAttr
+
+from .LLMEnums import DocumentTypeEnum
+from .LLMInterface import LLMInterface
+
+
+class ProviderError(RuntimeError):
+    """A provider failed or returned unusable output."""
+
+    def __init__(self, message: str, *, usage: Optional[dict] = None):
+        super().__init__(message)
+        self.usage = usage or {}
+
+
+class ProviderChatModel(BaseChatModel):
+    backend: str
+    model_name: str
+    _provider: LLMInterface = PrivateAttr()
+
+    class Config:
+        allow_mutation = False
+
+    def __init__(self, provider: LLMInterface, backend: str, model_name: str):
+        super().__init__(backend=backend, model_name=model_name, cache=False)
+        provider.set_generation_model(model_name)
+        self._provider = provider
+
+    @property
+    def _llm_type(self) -> str:
+        return self.backend.lower()
+
+    @property
+    def _identifying_params(self) -> dict:
+        return {"model_name": self.model_name}
+
+    def _generate(
+        self, messages: List[BaseMessage], stop=None, run_manager=None, *,
+        json_schema=None, temperature=None, max_tokens=None,
+    ) -> ChatResult:
+        if not messages or not isinstance(messages[-1], HumanMessage):
+            raise ValueError("The last message must be a user question")
+        roles = {SystemMessage: "system", HumanMessage: "user", AIMessage: "assistant"}
+        history = []
+        for message in messages:
+            if type(message) not in roles or not isinstance(message.content, str):
+                raise ValueError("Expected text-only system, user or assistant messages")
+            history.append({"role": roles[type(message)], "content": message.content})
+
+        prompt = history.pop()["content"]
+        usage = {}
+        content = self._provider.generate_text(
+            prompt=prompt, chat_history=history, truncate_input=False, usage=usage,
+            json_schema=json_schema, temperature=temperature, max_output_token=max_tokens, stop=stop,
+        )
+        if not isinstance(content, str) or not content.strip():
+            # A refusal can still have billed tokens. Keep only normalized usage.
+            raise ProviderError("Chat generation failed", usage=usage)
+
+        metadata = {
+            "provider": self.backend,
+            "model_name": self.model_name,
+            "structured_output": usage.pop("structured_output", False),
+            "token_usage": usage,
+        }
+        message = AIMessage(content=content, response_metadata=metadata)
+        return ChatResult(generations=[ChatGeneration(message=message)])
+
+
+@dataclass(frozen=True)
+class ProviderEmbeddings(Embeddings):
+    backend: str
+    model_name: str
+    dimensions: Optional[int]
+    _provider: LLMInterface = field(repr=False)
+
+    def __post_init__(self):
+        self._provider.set_embedding_model(self.model_name, self.dimensions)
+
+    def embed_documents(self, texts: List[str], *, usage: Optional[dict] = None) -> List[List[float]]:
+        return self._embed(texts, DocumentTypeEnum.DOCUMENT, usage)
+
+    def embed_query(self, text: str, *, usage: Optional[dict] = None) -> List[float]:
+        return self._embed([text], DocumentTypeEnum.QUERY, usage)[0]
+
+    def _embed(self, texts: List[str], kind: DocumentTypeEnum, usage: Optional[dict]) -> List[List[float]]:
+        if not texts:
+            return []
+        if any(not isinstance(text, str) or not text.strip() for text in texts):
+            raise ProviderError("Expected nonempty embedding inputs")
+        vectors = self._provider.embed_batch(texts, kind.value, usage=usage)
+        if not vectors or len(vectors) != len(texts):
+            raise ProviderError("Embedding response does not match the input batch")
+
+        dimension = self.dimensions
+        for vector in vectors:
+            if not isinstance(vector, list) or not vector:
+                raise ProviderError("Empty embedding")
+            if dimension is None:
+                dimension = len(vector)
+            if len(vector) != dimension:
+                raise ProviderError("Embedding dimension mismatch")
+            if any(type(value) not in (int, float) or not isfinite(value) for value in vector):
+                raise ProviderError("Invalid embedding value")
+        return vectors

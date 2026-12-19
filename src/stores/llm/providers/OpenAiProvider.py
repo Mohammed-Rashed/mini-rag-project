@@ -1,4 +1,4 @@
-from ..LLMInterface import LLMInterface
+from ..LLMInterface import LLMInterface, token_usage
 from ..LLMEnums import OpenAIEnums
 from openai import BadRequestError, OpenAI, OpenAIError
 import logging
@@ -10,6 +10,7 @@ class OpenAIProvider(LLMInterface):
                  default_generation_max_output_tokens:int = 1000,
                  default_generation_temperature:float = 0.1,
                  reasoning_effort: str = None,
+                 timeout: float = 60,
                  ):
         self.api_key = api_key
         self.api_url = api_url
@@ -28,7 +29,8 @@ class OpenAIProvider(LLMInterface):
 
         self.client = OpenAI(
             api_key=self.api_key,
-            base_url= self.api_url
+            base_url=self.api_url,
+            timeout=timeout,
         )
 
         self.logger = logging.getLogger(__name__)
@@ -53,7 +55,7 @@ class OpenAIProvider(LLMInterface):
                       *,
                       truncate_input: bool = True,
                       usage: dict = None,
-                      json_schema: dict = None):
+                      json_schema: dict = None, stop=None):
         if not self.client:
             self.logger.error("OpenAI client was not set")
             return None
@@ -86,6 +88,8 @@ class OpenAIProvider(LLMInterface):
             "temperature": temperature,
             "extra_body": extra_body,
         }
+        if stop:
+            request["stop"] = stop
         if json_schema and self.structured_output_supported:
             request["response_format"] = {
                 "type": "json_schema",
@@ -98,34 +102,31 @@ class OpenAIProvider(LLMInterface):
 
         try:
             response = self.client.chat.completions.create(**request)
-        except BadRequestError as e:
+        except BadRequestError:
             if "response_format" not in request:
-                self.logger.error(f"Error while generating text with OpenAI: {e}")
+                self.logger.error("OpenAI rejected the chat request")
                 return None
             # Some OpenAI-compatible servers and older models reject json_schema.
             # Retry once without it; only a successful retry proves it was the cause.
             del request["response_format"]
             try:
                 response = self.client.chat.completions.create(**request)
-            except OpenAIError as retry_error:
-                self.logger.error(f"Error while generating text with OpenAI: {retry_error}")
+            except OpenAIError:
+                self.logger.error("OpenAI chat retry failed")
                 return None
             self.structured_output_supported = False
-            self.logger.warning(
-                f"Model {self.generation_model_id} rejected structured output ({e}); "
-                "sending plain requests from now on"
-            )
-        except OpenAIError as e:
-            self.logger.error(f"Error while generating text with OpenAI: {e}")
+            self.logger.warning("OpenAI rejected structured output. Using plain requests for this model.")
+        except OpenAIError:
+            self.logger.error("OpenAI chat request failed")
             return None
 
         if usage is not None:
             usage["structured_output"] = "response_format" in request
             counts = getattr(response, "usage", None)
-            for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
-                value = getattr(counts, key, None)
-                if isinstance(value, int):
-                    usage[key] = value
+            usage.update(token_usage(
+                getattr(counts, "prompt_tokens", None), getattr(counts, "completion_tokens", None),
+                getattr(counts, "total_tokens", None),
+            ))
 
         if not response or not response.choices or not response.choices[0].message:
             self.logger.error("Empty generation response from OpenAI")
@@ -134,7 +135,7 @@ class OpenAIProvider(LLMInterface):
         message = response.choices[0].message
         refusal = getattr(message, "refusal", None)
         if refusal:
-            self.logger.error(f"OpenAI refused the request: {refusal}")
+            self.logger.error("OpenAI refused the request")
             return None
 
         content = message.content
@@ -150,36 +151,32 @@ class OpenAIProvider(LLMInterface):
             "content": self.process_text(prompt),
         }
 
-    def embed_text(self, text: str, document_type: str = None):
-        # document_type is unused by OpenAI; kept for the interface (Cohere needs it).
-        if not self.client:
-            self.logger.error("OpenAI client was not set")
+    def embed_batch(self, texts, document_type, *, usage=None):
+        if not self.embedding_model_id or not texts:
             return None
 
-        if not self.embedding_model_id:
-            self.logger.error("Embedding model for OpenAI was not set")
-            return None
-
-        if not text or not text.strip():
-            self.logger.warning("Empty text passed to embed_text")
-            return None
-
-        request_args = {
-            "model": self.embedding_model_id,
-            "input": text,
-        }
-        # Only text-embedding-3-* accept `dimensions`; skip it when no size is set.
+        # Send strings unchanged, including to local OpenAI-compatible endpoints.
+        request = {"model": self.embedding_model_id, "input": texts}
         if self.embedding_size:
-            request_args["dimensions"] = self.embedding_size
-
+            request["dimensions"] = self.embedding_size
         try:
-            response = self.client.embeddings.create(**request_args)
-        except OpenAIError as e:
-            self.logger.error(f"Error while embedding text with OpenAI: {e}")
+            response = self.client.embeddings.create(**request)
+        except OpenAIError:
+            self.logger.error("OpenAI embedding request failed")
             return None
 
-        if not response or not response.data or not response.data[0].embedding:
-            self.logger.error("Empty embedding response from OpenAI")
+        if not response or not response.data or len(response.data) != len(texts):
             return None
+        if usage is not None:
+            counts = getattr(response, "usage", None)
+            usage.update(token_usage(
+                getattr(counts, "prompt_tokens", None), total=getattr(counts, "total_tokens", None)
+            ))
 
-        return response.data[0].embedding
+        # OpenAI indexes each item. Some compatible servers omit all indexes.
+        indices = [getattr(item, "index", None) for item in response.data]
+        if all(index is None for index in indices):
+            return [item.embedding for item in response.data]
+        if any(type(index) is not int for index in indices) or sorted(indices) != list(range(len(texts))):
+            return None
+        return [item.embedding for item in sorted(response.data, key=lambda item: item.index)]

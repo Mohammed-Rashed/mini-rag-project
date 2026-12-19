@@ -1,6 +1,7 @@
-from ..LLMInterface import LLMInterface
+from ..LLMInterface import LLMInterface, token_usage
 from ..LLMEnums import CoHereEnums, DocumentTypeEnum
 import cohere
+import httpx
 from cohere.core.api_error import ApiError
 import logging
 
@@ -9,7 +10,8 @@ class CoHereProvider(LLMInterface):
                  api_key: str,
                  default_input_max_characters: int = 1000,
                  default_generation_max_output_tokens: int = 1000,
-                 default_generation_temperature: float = 0.1
+                 default_generation_temperature: float = 0.1,
+                 timeout: float = 60,
                  ):
         self.api_key = api_key
 
@@ -23,7 +25,7 @@ class CoHereProvider(LLMInterface):
         self.embedding_model_id = None
         self.embedding_size = None
 
-        self.client = cohere.ClientV2(api_key=self.api_key)
+        self.client = cohere.ClientV2(api_key=self.api_key, timeout=timeout)
 
         self.logger = logging.getLogger(__name__)
 
@@ -45,7 +47,7 @@ class CoHereProvider(LLMInterface):
                       *,
                       truncate_input: bool = True,
                       usage: dict = None,
-                      json_schema: dict = None):
+                      json_schema: dict = None, stop=None):
         if not self.client:
             self.logger.error("CoHere client was not set")
             return None
@@ -76,36 +78,34 @@ class CoHereProvider(LLMInterface):
             "max_tokens": max_output_token,
             "temperature": temperature,
         }
+        if stop:
+            request["stop_sequences"] = stop
         if json_schema and self.structured_output_supported:
             # Cohere v2 has no schema name; the schema itself constrains the JSON object.
             request["response_format"] = {"type": "json_object", "json_schema": json_schema["schema"]}
 
         try:
             response = self.client.chat(**request)
-        except ApiError as e:
+        except (ApiError, httpx.HTTPError) as e:
             if "response_format" not in request or getattr(e, "status_code", None) not in (400, 422):
-                self.logger.error(f"Error while generating text with CoHere: {e}")
+                self.logger.error("Cohere chat request failed")
                 return None
             # Retry once without the schema; only a successful retry proves it was the cause.
             del request["response_format"]
             try:
                 response = self.client.chat(**request)
-            except ApiError as retry_error:
-                self.logger.error(f"Error while generating text with CoHere: {retry_error}")
+            except (ApiError, httpx.HTTPError):
+                self.logger.error("Cohere chat retry failed")
                 return None
             self.structured_output_supported = False
-            self.logger.warning(
-                f"Model {self.generation_model_id} rejected structured output ({e}); "
-                "sending plain requests from now on"
-            )
+            self.logger.warning("Cohere rejected structured output. Using plain requests for this model.")
 
         if usage is not None:
             usage["structured_output"] = "response_format" in request
             counts = getattr(getattr(response, "usage", None), "tokens", None)
-            for key, field in (("prompt_tokens", "input_tokens"), ("completion_tokens", "output_tokens")):
-                value = getattr(counts, field, None)
-                if isinstance(value, (int, float)):
-                    usage[key] = int(value)
+            usage.update(token_usage(
+                getattr(counts, "input_tokens", None), getattr(counts, "output_tokens", None)
+            ))
 
         if not response or not response.message or not response.message.content:
             self.logger.error("Empty generation response from CoHere")
@@ -129,42 +129,32 @@ class CoHereProvider(LLMInterface):
             "content": self.process_text(prompt),
         }
 
-    def embed_text(self, text: str, document_type: str = None):
-        if not self.client:
-            self.logger.error("CoHere client was not set")
+    def embed_batch(self, texts, document_type, *, usage=None):
+        if not self.embedding_model_id or not texts:
             return None
 
-        if not self.embedding_model_id:
-            self.logger.error("Embedding model for CoHere was not set")
-            return None
-
-        if not text or not text.strip():
-            self.logger.warning("Empty text passed to embed_text")
-            return None
-
-        # Cohere embeds stored chunks and search queries differently; default to document.
-        input_type = CoHereEnums.DOCUMENT.value
-        if document_type == DocumentTypeEnum.QUERY.value:
-            input_type = CoHereEnums.QUERY.value
-
-        request_args = {
+        query = document_type == DocumentTypeEnum.QUERY.value
+        request = {
             "model": self.embedding_model_id,
-            "texts": [text],
-            "input_type": input_type,
+            "texts": texts,
+            "input_type": CoHereEnums.QUERY.value if query else CoHereEnums.DOCUMENT.value,
             "embedding_types": ["float"],
         }
-        # Only embed-v4.0 accepts output_dimension; leave size unset for v3 models.
-        if self.embedding_size:
-            request_args["output_dimension"] = self.embedding_size
-
+        if self.embedding_size and self.embedding_model_id.startswith("embed-v4"):
+            # The pinned v2 client accepts additional fields through request_options.
+            request["request_options"] = {
+                "additional_body_parameters": {"output_dimension": self.embedding_size}
+            }
         try:
-            response = self.client.embed(**request_args)
-        except ApiError as e:
-            self.logger.error(f"Error while embedding text with CoHere: {e}")
+            response = self.client.embed(**request)
+        except (ApiError, httpx.HTTPError):
+            self.logger.error("Cohere embedding request failed")
             return None
 
         if not response or not response.embeddings or not response.embeddings.float_:
-            self.logger.error("Empty embedding response from CoHere")
             return None
-
-        return response.embeddings.float_[0]
+        if usage is not None:
+            units = getattr(getattr(response, "meta", None), "billed_units", None)
+            tokens = getattr(units, "input_tokens", None)
+            usage.update(token_usage(tokens, total=tokens))
+        return response.embeddings.float_

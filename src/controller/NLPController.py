@@ -3,12 +3,15 @@ import re
 from contextlib import nullcontext
 from typing import List, Optional, Tuple
 
+from langchain_core.embeddings import Embeddings
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, StrictInt, ValidationError
 
 from .BaseController import BaseController
 from services.catalog import ProjectRef, StoredChunk
+from stores.llm.langchain_adapters import ProviderError
 from stores.llm.templates import TemplateParser, detect_language
-from stores.llm.LLMEnums import DocumentTypeEnum
 # Import submodules directly (not the package) to avoid a circular import.
 from stores.vectordb.schemes import VectorRecord, RetrievedDocument, CollectionInfo
 
@@ -35,10 +38,9 @@ ANSWER_JSON_SCHEMA = {
 
 
 class NLPController(BaseController):
-    """Embeds chunks and talks to the vector DB. Depends only on the generic
-    VectorDBInterface / LLMInterface, never on a specific backend."""
+    """Use LangChain models with the existing vector store and citation contract."""
 
-    def __init__(self, vectordb_client, generation_client, embedding_client):
+    def __init__(self, vectordb_client, generation_client: BaseChatModel, embedding_client: Embeddings):
         super().__init__()
         self.vectordb_client = vectordb_client
         self.generation_client = generation_client
@@ -66,18 +68,25 @@ class NLPController(BaseController):
 
     def index_into_vector_db(self, project: ProjectRef, chunks: List[StoredChunk],
                              do_reset: bool = False) -> int:
-        """Embed chunks and write them to the project's collection.
-        Returns how many were written; chunks whose embedding fails are skipped."""
+        """Embed a single catalog page, keeping vectors aligned with their chunk IDs."""
+        if not chunks:
+            return 0
         collection_name = self.create_collection_name(project.index_key)
-
+        try:
+            vectors = self.embedding_client.embed_documents([chunk.chunk_text for chunk in chunks])
+        except ProviderError:
+            return 0
+        if len(vectors) != len(chunks):
+            return 0
+        embedding_size = self.app_settings.EMBEDDING_MODEL_SIZE or len(vectors[0])
+        if not embedding_size or any(len(vector) != embedding_size for vector in vectors):
+            return 0
+        if not do_reset:
+            current = self.vectordb_client.get_collection_info(collection_name=collection_name)
+            if current is not None and current.vector_size != embedding_size:
+                return 0
         records = []
-        for chunk in chunks:
-            vector = self.embedding_client.embed_text(
-                text=chunk.chunk_text,
-                document_type=DocumentTypeEnum.DOCUMENT.value,
-            )
-            if not vector:
-                continue
+        for chunk, vector in zip(chunks, vectors):
             chunk_id = str(chunk.id)
             records.append(
                 VectorRecord(
@@ -87,13 +96,6 @@ class NLPController(BaseController):
                     metadata={**(chunk.chunk_metadata or {}), "chunk_id": chunk_id},
                 )
             )
-
-        if not records:
-            return 0
-
-        # EMBEDDING_MODEL_SIZE is optional (Cohere v3 has no size setting),
-        # so fall back to the length of the vectors we actually got.
-        embedding_size = self.app_settings.EMBEDDING_MODEL_SIZE or len(records[0].vector)
 
         if not self.vectordb_client.create_collection(
             collection_name=collection_name,
@@ -108,15 +110,16 @@ class NLPController(BaseController):
                                     limit: int = 5, *, measure=nullcontext) -> Optional[List[RetrievedDocument]]:
         collection_name = self.create_collection_name(project.index_key)
         with measure("collection_check"):
-            if not self.vectordb_client.is_collection_existed(collection_name=collection_name):
+            info = self.vectordb_client.get_collection_info(collection_name=collection_name)
+            if info is None:
                 return None
 
         with measure("embedding"):
-            vector = self.embedding_client.embed_text(
-                text=text,
-                document_type=DocumentTypeEnum.QUERY.value,
-            )
-        if not vector:
+            try:
+                vector = self.embedding_client.embed_query(text)
+            except ProviderError:
+                return None
+        if not vector or len(vector) != info.vector_size:
             return None
 
         with measure("vector_search"):
@@ -159,19 +162,24 @@ class NLPController(BaseController):
         ]
         parts.append(templates.get("rag", "footer_prompt", {"question": question}))
         with measure("llm"):
-            generated = self.generation_client.generate_text(
-                prompt="\n\n".join(parts),
-                chat_history=[{"role": "system", "content": instructions}],
-                truncate_input=False,
-                usage=usage,
-                json_schema=(
-                    ANSWER_JSON_SCHEMA if self.app_settings.GENERATION_STRUCTURED_OUTPUT else None
-                ),
-            )
-        if not generated:
+            try:
+                reply = self.generation_client.invoke(
+                    [SystemMessage(content=instructions), HumanMessage(content="\n\n".join(parts))],
+                    json_schema=ANSWER_JSON_SCHEMA if self.app_settings.GENERATION_STRUCTURED_OUTPUT else None,
+                )
+            except ProviderError as error:
+                if usage is not None:
+                    usage.update(error.usage)
+                return None
+        if usage is not None:
+            metadata = reply.response_metadata
+            usage.update(metadata.get("token_usage", {}))
+            if "structured_output" in metadata:
+                usage["structured_output"] = metadata["structured_output"]
+        if not isinstance(reply.content, str) or not reply.content:
             return None
 
-        result = self._parse_answer(generated, excerpts)
+        result = self._parse_answer(reply.content, excerpts)
         if result is None and usage is not None:
             usage["parse_failed"] = True
         return result

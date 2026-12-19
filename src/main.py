@@ -21,14 +21,11 @@ def configure_llm_clients(app: FastAPI, settings: Settings):
     )
     if app.generation_client is None:
         raise ValueError(f"Could not create generation client for backend '{settings.GENERATION_BACKEND}'")
-    app.generation_client.set_generation_model(modal_id=settings.GENERATION_MODEL_ID)
 
     # embedding client
     app.embedding_client = llm_provider_factory.create(provider=settings.EMBEDDING_BACKEND)
     if app.embedding_client is None:
         raise ValueError(f"Could not create embedding client for backend '{settings.EMBEDDING_BACKEND}'")
-    app.embedding_client.set_embedding_model(modal_id=settings.EMBEDDING_MODEL_ID,
-                                             embedding_size=settings.EMBEDDING_MODEL_SIZE)
 
 
 @asynccontextmanager

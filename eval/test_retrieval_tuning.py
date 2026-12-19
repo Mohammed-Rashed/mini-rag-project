@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
 
 from controller.NLPController import NLPController
 from routes import nlp
@@ -42,7 +43,7 @@ class FilterTests(unittest.TestCase):
     def test_excerpt_cap_setting(self):
         instance = controller(RAG_EXCERPT_MAX_CHARS=300, GENERATION_STRUCTURED_OUTPUT=False)
         instance.generation_client = Mock()
-        instance.generation_client.generate_text.return_value = '{"answer":"a","source_numbers":[1]}'
+        instance.generation_client.invoke.return_value = AIMessage(content='{"answer":"a","source_numbers":[1]}')
         doc = RetrievedDocument(id="1", text="x" * 1000, score=1.0)
         _, sources = instance.generate_grounded_answer("Q?", [doc], templates=TemplateParser("en"))
         self.assertEqual(len(sources[0].text), 300)
@@ -72,8 +73,8 @@ class EndpointTests(unittest.TestCase):
         app.include_router(nlp.nlp_router)
         app.vectordb_client = app.embedding_client = None
         app.generation_client = Mock()
-        model = app.generation_client.generate_text
-        model.return_value = '{"answer":"a","source_numbers":[1]}'
+        model = app.generation_client.invoke
+        model.return_value = AIMessage(content='{"answer":"a","source_numbers":[1]}')
         client = TestClient(app)
         app.state.catalog = AsyncMock()
         app.state.catalog.files.return_value = [SimpleNamespace(original_name="file.txt")]
@@ -86,7 +87,7 @@ class EndpointTests(unittest.TestCase):
             row = evaluate(client, case, args)
             self.assertEqual(search.call_args.kwargs["limit"], 7)
             self.assertEqual(row["retrieval"], {"top_k": 7, "threshold": "0.5", "retrieved": 2, "used": 1})
-            self.assertEqual(model.call_args.kwargs["prompt"].count("</excerpt>"), 1)
+            self.assertEqual(model.call_args.args[0][1].content.count("</excerpt>"), 1)
 
             model.reset_mock()
             row = evaluate(client, case, SimpleNamespace(version="unknown", judge_url=None,

@@ -1,13 +1,31 @@
-from .LLMEnums import LLMEnums
-from .providers import OpenAIProvider, CoHereProvider
 import logging
+from typing import Optional, Union
+
+from langchain_core.embeddings import Embeddings
+from langchain_core.language_models import BaseChatModel
+
+from .LLMEnums import LLMEnums
+from .langchain_adapters import ProviderChatModel, ProviderEmbeddings
+from .providers import OpenAIProvider, CoHereProvider
+
 
 class LLMProviderFactory:
     def __init__(self, config):
         self.config = config
         self.logger = logging.getLogger(__name__)
 
-    def create(self, provider: str, *, for_generation: bool = False):
+    def create(self, provider: str, *, for_generation: bool = False) -> Optional[Union[BaseChatModel, Embeddings]]:
+        client = self._create_client(provider, for_generation=for_generation)
+        if client is None:
+            return None
+        if for_generation:
+            return ProviderChatModel(client, provider, self.config.GENERATION_MODEL_ID)
+        return ProviderEmbeddings(
+            backend=provider, model_name=self.config.EMBEDDING_MODEL_ID,
+            dimensions=self.config.EMBEDDING_MODEL_SIZE, _provider=client,
+        )
+
+    def _create_client(self, provider: str, *, for_generation: bool):
         if provider == LLMEnums.GROK.value:
             if not for_generation:
                 self.logger.error("GROK is only supported for generation")
@@ -36,6 +54,7 @@ class LLMProviderFactory:
 
             return CoHereProvider(
                 api_key=self.config.COHERE_API_KEY,
+                timeout=self.config.LLM_TIMEOUT_SECONDS,
                 default_input_max_characters=self.config.INPUT_DEFAULT_MAX_CHARACTERS,
                 default_generation_max_output_tokens=self.config.GENERATION_DEFAULT_MAX_TOKENS,
                 default_generation_temperature=self.config.GENERATION_DEFAULT_TEMPERATURE,
@@ -48,6 +67,7 @@ class LLMProviderFactory:
         return OpenAIProvider(
             api_key=api_key,
             api_url=api_url,
+            timeout=self.config.LLM_TIMEOUT_SECONDS,
             default_input_max_characters=self.config.INPUT_DEFAULT_MAX_CHARACTERS,
             default_generation_max_output_tokens=self.config.GENERATION_DEFAULT_MAX_TOKENS,
             default_generation_temperature=self.config.GENERATION_DEFAULT_TEMPERATURE,
