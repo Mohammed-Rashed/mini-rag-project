@@ -13,6 +13,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from db.base import Base, Entity
 
+# Provisioned by 0001 for both the legacy API and its migration command.
+LEGACY_ORG_ID = UUID("00000000-0000-4000-8000-000000000001")
+
 
 class Organization(Entity):
     __tablename__ = "organizations"

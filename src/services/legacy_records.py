@@ -9,7 +9,7 @@ from uuid import UUID, uuid5
 from bson import ObjectId
 
 from models import AssetTypeEnum
-from .postgres_catalog import LEGACY_ORG_ID
+from models.relational import LEGACY_ORG_ID
 
 
 class InvalidRecord(ValueError):

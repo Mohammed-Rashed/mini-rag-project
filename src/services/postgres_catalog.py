@@ -3,15 +3,11 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from models.relational import Document, DocumentVersion, KnowledgeBase
+from models.relational import LEGACY_ORG_ID, Document, DocumentVersion, KnowledgeBase
 from repositories.chunk_repository import ChunkRepository
 from repositories.document_repository import DocumentRepository
 from repositories.project_repository import ProjectRepository
 from .catalog import ChunkBatch, FileRef, ProjectRef, StoredChunk
-
-
-# Provisioned by 0001. Legacy routes have no authenticated organization selector.
-LEGACY_ORG_ID = UUID("00000000-0000-4000-8000-000000000001")
 
 
 def _project(kb: KnowledgeBase) -> ProjectRef:

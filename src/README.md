@@ -65,6 +65,7 @@ mini-rag-project/
     ├── .env.example           # App settings template
     ├── alembic.ini            # Migration configuration, no credentials
     ├── migrations/            # Async Alembic environment and versioned schema
+    ├── scripts/               # Legacy metadata and file migration commands
     ├── db/base.py             # SQLAlchemy metadata, UUIDs and timestamps
     ├── db/session.py          # PostgreSQL pool and async session dependency
     ├── helpers/
@@ -319,7 +320,7 @@ MR03_INTEGRATION=1 python -m unittest discover -s ../eval -p 'test_postgres*.py'
 Alembic runs separately from FastAPI. These revisions create seven tables and
 one empty organization. They leave existing files, documents and vectors in
 place. Provision the restricted `mini_rag` login before upgrading. Revisions
-`0004` and `0005` skip grants if that role is absent.
+`0004`, `0005` and `0006` skip grants if that role is absent.
 
 | Revision | Changes |
 | --- | --- |
@@ -328,6 +329,7 @@ place. Provision the restricted `mini_rag` login before upgrading. Revisions
 | `0003` | Link each embedding to a scoped chunk and an embedding configuration. The first generation uses `vector(1024)` to match the [verified baseline](../docs/MR-01-baseline.md). |
 | `0004` | Grant the application role read access to organizations and embedding configurations, and CRUD access to knowledge bases, documents, versions and chunks. |
 | `0005` | Grant the application role `SELECT` and `INSERT` on `chunk_embeddings` only. Downgrading to `0004` revokes these grants without changing stored vectors. |
+| `0006` | Add `legacy_id_map` with immutable source identities, target UUIDs and SHA-256 checksums. The application role can read and insert mappings. Downgrade refuses a populated map. |
 
 The 1,536-dimensional example in the provider settings is incompatible with
 this generation. Changing dimensions requires a new migration. The database
@@ -364,6 +366,80 @@ python -m alembic check
 The downgrade path is for empty schemas. It retains pgvector and refuses
 to drop populated tables or an edited legacy organization. Restore a verified
 backup if data must be recovered.
+
+## Legacy metadata and file migration
+
+MR-08 runs separately from FastAPI. It reads the MongoDB `projects`, `assets`
+and `chunks` collections and verifies the original TXT and PDF uploads. It
+leaves the source intact. New documents and versions remain inactive.
+The command never calls a model, changes Qdrant, writes embeddings or switches
+the running application to PostgreSQL.
+
+### Preview
+
+Run from `src/`. Configure `MONGO_URL` and `MONGO_DB_NAME` in the environment
+or local `.env`. Use a read-only MongoDB login. The database name forms part
+of each source identity and must stay the same across retries. For target
+checks and imports, set `DATABASE_URL` to the restricted PostgreSQL login on
+a database upgraded to `0006`. No provider keys are required.
+
+```bash
+python -m scripts.migrate_legacy_data --dry-run --source-only --report migration-report-source.json
+python -m scripts.migrate_legacy_data --dry-run --report migration-report.json
+```
+
+The first command previews IDs and source checksums without a PostgreSQL
+connection. The second also checks for existing mappings, occupied IDs and
+changed target rows when `DATABASE_URL` is set. Check `target_checked` in the
+report. Neither command creates directories, collections, tables or checkpoints.
+Omit `--report` to print JSON. Keep reports private and outside both file trees.
+
+By default all projects are scanned. Repeat `--project-id Alpha` with a separate
+ID for each project to limit a run. Use the same selection and file roots for
+every stage. Source files live under `<files-root>/<project_id>/<asset_name>`.
+`--files-root` defaults to `assets/files/projects`. The default `--target-root`
+is its `pg_<legacy organization UUID in hex>` directory, matching the SQL catalog.
+Use separate temporary roots for experiments.
+
+### Import and reconcile
+
+Review the preview, confirm ownership of the selected projects and verify
+backups before any real import. Use a consistent snapshot or pause source
+writes during the run. Both write modes require `--confirm-import`.
+
+```bash
+python -m scripts.migrate_legacy_data --import-metadata --confirm-import --resume --report migration-report-metadata.json
+python -m scripts.migrate_legacy_data --import-files --confirm-import --resume --report migration-report-files.json
+python -m scripts.validate_migration --report validation-report.json
+```
+
+- Metadata goes into the seeded `legacy` organization. A project maps to a
+  knowledge base, a file asset maps to a document and version 1, and each
+  chunk maps to its verified version. UUIDs are deterministic. The importer
+  preserves the original filename, page, chunk order and UTC timestamps when
+  available. It normalizes Windows and POSIX source paths to the storage key.
+- Each SQL batch commits its rows and ID mappings together. The default
+  `--batch-size` is 100 source records. Rerun with `--resume` after interruption.
+  Matching rows and file copies are checked and skipped. Conflicts require
+  review. Existing data is never overwritten.
+- Missing, corrupt, unsafe or ambiguous records are reported and skipped.
+  Independent valid batches can commit even if the command exits with errors.
+  File publication uses a temporary file and a same-directory hard link, so
+  the destination filesystem must support hard links.
+- `--validate` is the read-only equivalent of `scripts.validate_migration`.
+  Reports include a run ID, per-project counts, source-to-target mappings,
+  checksums and error codes. Exit status 0 means the requested stage passed,
+  1 indicates discrepancies or an operational failure, and 2 indicates invalid
+  arguments. `vectors: not_checked` leaves vector backfill and cutover pending.
+
+### Test with synthetic data
+
+The tests use temporary files and disposable MongoDB and pgvector containers
+on random loopback ports. Have both pinned Compose images available locally.
+
+```bash
+MR08_INTEGRATION=1 python -m unittest discover -s ../eval -p 'test_legacy*.py' -v
+```
 
 ## Scoped pgvector retrieval
 

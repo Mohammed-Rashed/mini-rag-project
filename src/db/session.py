@@ -14,11 +14,10 @@ READY_TIMEOUT_SECONDS = 2
 
 
 @asynccontextmanager
-async def postgres_lifespan(app: FastAPI, database_url: Optional[SecretStr]) -> AsyncIterator[None]:
-    """Own one lazy, bounded pool per process. Legacy installations can omit the URL."""
-    app.state.postgres_sessions = None
+async def postgres_pool(database_url: Optional[SecretStr]):
+    """Own the bounded pool for an API process or a standalone command."""
     if not database_url:
-        yield
+        yield None
         return
 
     try:
@@ -43,11 +42,20 @@ async def postgres_lifespan(app: FastAPI, database_url: Optional[SecretStr]) -> 
         hide_parameters=True,
     )
     try:
-        app.state.postgres_sessions = async_sessionmaker(engine, expire_on_commit=False)
-        yield
+        yield async_sessionmaker(engine, expire_on_commit=False)
     finally:
-        app.state.postgres_sessions = None
         await engine.dispose()
+
+
+@asynccontextmanager
+async def postgres_lifespan(app: FastAPI, database_url: Optional[SecretStr]) -> AsyncIterator[None]:
+    app.state.postgres_sessions = None
+    async with postgres_pool(database_url) as sessions:
+        app.state.postgres_sessions = sessions
+        try:
+            yield
+        finally:
+            app.state.postgres_sessions = None
 
 
 async def get_session(request: Request) -> AsyncIterator[AsyncSession]:

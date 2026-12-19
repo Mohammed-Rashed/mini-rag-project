@@ -228,3 +228,7 @@ __marimo__/
 /.idea/modules.xml
 /.idea/vcs.xml
 .idea/*
+
+# Local reports contain source identifiers and file checksums.
+migration-report*.json
+validation-report*.json
