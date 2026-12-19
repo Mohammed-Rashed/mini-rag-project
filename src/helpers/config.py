@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     File_MAX_SIZE: int
     File_DEFAULT_CHUNK_SIZE: int
     MIGRATION_READ_ONLY: bool = False
+    MIGRATION_LEGACY_ROUTES: bool = False
     MIGRATION_EMBEDDING_CONFIG_ID: Optional[UUID] = None
     DB_BACKEND: Literal["MONGODB", "POSTGRES"] = "MONGODB"
     MONGO_URL: Optional[str] = None
@@ -24,6 +25,8 @@ class Settings(BaseSettings):
             raise ValueError("POSTGRES requires DATABASE_URL")
         if self.DB_BACKEND == "MONGODB" and not (self.MONGO_URL and self.MONGO_DB_NAME):
             raise ValueError("MONGODB requires MONGO_URL and MONGO_DB_NAME")
+        if self.MIGRATION_LEGACY_ROUTES and not self.MIGRATION_READ_ONLY:
+            raise ValueError("Legacy rehearsal routes require migration read-only mode")
         if self.VECTOR_DB_BACKEND == "PGVECTOR":
             if self.DB_BACKEND != "POSTGRES" or not self.MIGRATION_READ_ONLY:
                 raise ValueError("PGVECTOR staging requires read-only POSTGRES")

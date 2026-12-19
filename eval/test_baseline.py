@@ -21,6 +21,7 @@ from stores.llm.langchain_adapters import ProviderError
 class DocumentApiMixin:
     def open_api(self, **database_settings):
         import main
+        from routes.projects import require_legacy_rehearsal
 
         # Both upload and processing resolve files relative to the working directory.
         stack = ExitStack()
@@ -38,6 +39,7 @@ class DocumentApiMixin:
             "VECTOR_DB_DISTANCE_METHOD": "cosine", "EMBEDDING_MODEL_SIZE": "1024",
         }, clear=True)
         stack.enter_context(env)
+        stack.enter_context(patch.dict(main.app.dependency_overrides, {require_legacy_rehearsal: lambda: None}))
         self.generator = Mock()
         embedder = Mock()
         vector = [1.0] + [0.0] * 1023

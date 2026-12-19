@@ -37,7 +37,7 @@ async def staged_counts(session, org_id, config_id, provider, model, preprocessi
                                         ChunkEmbedding.kb_id == Chunk.kb_id,
                                         ChunkEmbedding.chunk_id == Chunk.id,
                                         ChunkEmbedding.embedding_config_id == EmbeddingConfig.id))
-        .where(Organization.status == "ACTIVE", KnowledgeBase.org_id == org_id,
+        .where(Organization.status == "ACTIVE", KnowledgeBase.org_id == org_id, KnowledgeBase.status == "ACTIVE",
                EmbeddingConfig.id == config_id, EmbeddingConfig.provider == provider,
                EmbeddingConfig.model == model, EmbeddingConfig.dimension == DIMENSION,
                EmbeddingConfig.distance == "cosine", EmbeddingConfig.preprocessing_version == preprocessing_version)
@@ -64,6 +64,7 @@ class EmbeddingRepository:
             .where(
                 Organization.status == "ACTIVE",
                 KnowledgeBase.org_id == self.scope.org_id,
+                KnowledgeBase.status == "ACTIVE",
                 KnowledgeBase.id == self.scope.kb_id,
                 EmbeddingConfig.provider == self.provider,
                 EmbeddingConfig.model == self.model,

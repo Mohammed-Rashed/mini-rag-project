@@ -18,11 +18,11 @@ class ProjectRepository:
 
     async def find(self, public_id: str) -> Optional[KnowledgeBase]:
         return await self.session.scalar(select(KnowledgeBase).filter_by(
-            org_id=self.org_id, public_id=public_id
+            org_id=self.org_id, public_id=public_id, status="ACTIVE"
         ))
 
     async def get(self, kb_id: UUID, *, lock: bool = False) -> Optional[KnowledgeBase]:
-        statement = select(KnowledgeBase).filter_by(org_id=self.org_id, id=kb_id)
+        statement = select(KnowledgeBase).filter_by(org_id=self.org_id, id=kb_id, status="ACTIVE")
         if lock:
             statement = statement.with_for_update()
         return await self.session.scalar(statement)
@@ -40,15 +40,28 @@ class ProjectRepository:
         if created is not None:
             return created
         # A concurrent first upload may have inserted this ID. Preserve its display name.
-        return (await self.session.scalars(select(KnowledgeBase).filter_by(
-            org_id=self.org_id, public_id=public_id
-        ))).one()
+        existing = await self.find(public_id)
+        if existing is None:
+            raise ValueError("Knowledge base is archived")
+        return existing
+
+    async def create(self, public_id: str, name: str) -> Optional[KnowledgeBase]:
+        statement = insert(KnowledgeBase).values(
+            org_id=self.org_id, public_id=public_id, name=name,
+        ).on_conflict_do_nothing(index_elements=["org_id", "public_id"]).returning(KnowledgeBase)
+        return await self.session.scalar(statement)
+
+    async def archive(self, kb_id: UUID) -> bool:
+        result = await self.session.execute(update(KnowledgeBase).filter_by(
+            org_id=self.org_id, id=kb_id, status="ACTIVE",
+        ).values(status="ARCHIVED", content_epoch=KnowledgeBase.content_epoch + 1))
+        return result.rowcount == 1
 
     async def page(self, page: int = 1, page_size: int = 10, *,
                    project_ids: Optional[List[str]] = None) -> Tuple[List[KnowledgeBase], int]:
         if any(type(value) is not int or value < 1 for value in (page, page_size)):
             raise ValueError("page and page_size must be positive integers")
-        query = select(KnowledgeBase).filter_by(org_id=self.org_id)
+        query = select(KnowledgeBase).filter_by(org_id=self.org_id, status="ACTIVE")
         if project_ids is not None:
             query = query.where(KnowledgeBase.public_id.in_(project_ids))
         total = await self.session.scalar(select(func.count()).select_from(query.subquery()))
@@ -60,7 +73,7 @@ class ProjectRepository:
 
     async def rename(self, kb_id: UUID, name: str) -> bool:
         result = await self.session.execute(
-            update(KnowledgeBase).filter_by(org_id=self.org_id, id=kb_id).values(name=name)
+            update(KnowledgeBase).filter_by(org_id=self.org_id, id=kb_id, status="ACTIVE").values(name=name)
         )
         return result.rowcount == 1
 

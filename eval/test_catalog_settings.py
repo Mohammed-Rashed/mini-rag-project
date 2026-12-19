@@ -41,6 +41,14 @@ class CatalogSettingsTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValidationError):
                 self.settings(**{**stage, **change})
 
+    def test_legacy_rehearsal_requires_read_only(self):
+        args = dict(MONGO_URL="mongodb://localhost", MONGO_DB_NAME="test")
+        self.assertFalse(self.settings(**args).MIGRATION_LEGACY_ROUTES)
+        with self.assertRaises(ValidationError):
+            self.settings(**args, MIGRATION_LEGACY_ROUTES=True)
+        self.assertTrue(self.settings(**args, MIGRATION_LEGACY_ROUTES=True,
+                                      MIGRATION_READ_ONLY=True).MIGRATION_LEGACY_ROUTES)
+
     def test_invalid_or_incomplete_backend_does_not_fall_back(self):
         for config in ({}, {"DB_BACKEND": "unknown"}, {"DB_BACKEND": "POSTGRES"},
                        {"MONGO_URL": "mongodb://localhost"}, {"MONGO_DB_NAME": "test"}):

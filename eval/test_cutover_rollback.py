@@ -49,7 +49,7 @@ class CutoverRollbackTests(unittest.TestCase):
             "APP_NAME": "rollback", "APP_VERSION": "1", "OPENAI_API_KEY": "unused",
             "FILE_ALLOWED_TYPES": '["text/plain"]', "FILE_MAX_SIZE": "10",
             "FILE_DEFAULT_CHUNK_SIZE": "512000", "EMBEDDING_MODEL_SIZE": "1024",
-            "MIGRATION_READ_ONLY": "True", "DB_BACKEND": "MONGODB",
+            "MIGRATION_READ_ONLY": "True", "MIGRATION_LEGACY_ROUTES": "true", "DB_BACKEND": "MONGODB",
             "MONGO_URL": self.url, "MONGO_DB_NAME": self.db.name,
             "VECTOR_DB_BACKEND": "QDRANT", "VECTOR_DB_PATH": index,
         }, clear=True))

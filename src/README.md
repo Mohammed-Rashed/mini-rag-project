@@ -320,7 +320,7 @@ MR03_INTEGRATION=1 python -m unittest discover -s ../eval -p 'test_postgres*.py'
 Alembic runs separately from FastAPI. These revisions create seven tables and
 one empty organization. They leave existing files, documents and vectors in
 place. Provision the restricted `mini_rag` login before upgrading. Revisions
-`0004` through `0007` skip grants if that role is absent.
+`0004` through `0008` skip application-role grants if that role is absent.
 
 | Revision | Changes |
 | --- | --- |
@@ -331,6 +331,7 @@ place. Provision the restricted `mini_rag` login before upgrading. Revisions
 | `0005` | Grant the application role `SELECT` and `INSERT` on `chunk_embeddings` only. Downgrading to `0004` revokes these grants without changing stored vectors. |
 | `0006` | Add `legacy_id_map` with immutable source identities, target UUIDs and SHA-256 checksums. The application role can read and insert mappings. Downgrade refuses a populated map. |
 | `0007` | Add users, organization memberships and expiring database-backed auth sessions. Downgrade refuses populated auth tables. |
+| `0008` | Add knowledge-base archive status and PostgreSQL row-level security (RLS) for the tenant query role. Downgrade refuses archived rows. |
 
 The 1,536-dimensional example in the provider settings is incompatible with
 this generation. Changing dimensions requires a new migration. The database
@@ -502,9 +503,8 @@ disposable versions for retrieval.
 
 Apply Alembic revision `0007` with the migration role and configure
 `DATABASE_URL` for the restricted application role. Account and organization
-endpoints use PostgreSQL. The existing compatibility routes continue to serve
-the migration rehearsal. MR-12 introduces the authenticated knowledge-base API
-and gates the compatibility routes.
+endpoints use PostgreSQL. MR-12 provides the authenticated knowledge-base API and restricts the legacy
+compatibility routes to an explicitly enabled, private read-only migration rehearsal.
 
 | Method | Path (under /api/v1) | Purpose |
 | --- | --- | --- |
@@ -547,6 +547,72 @@ Test with a disposable PostgreSQL container from `src/`.
 MR11_INTEGRATION=1 python -m unittest discover -s ../eval -p test_auth.py -v
 ```
 
+## Knowledge-base management and tenant isolation (MR-12)
+
+Apply Alembic revision `0008` using the database migration administrator with
+permission to create and grant roles. Provision the `mini_rag` login before
+running migrations. Authenticate using the MR-11 account endpoints and include
+the bearer access token in each request. For example, set `ORG_ID`, `KB_ID`,
+and `ACCESS_TOKEN` in your shell to the IDs and token returned by the API.
+
+| Method | Path under /api/v1 | Roles |
+| --- | --- | --- |
+| POST | /organizations/{org_id}/knowledge-bases | OWNER, ADMIN, EDITOR |
+| GET | /organizations/{org_id}/knowledge-bases | All members |
+| GET | /organizations/{org_id}/knowledge-bases/{kb_id} | All members |
+| PATCH | /organizations/{org_id}/knowledge-bases/{kb_id} | OWNER, ADMIN, EDITOR |
+| DELETE | /organizations/{org_id}/knowledge-bases/{kb_id} | OWNER, ADMIN |
+
+Create a knowledge base with:
+
+```bash
+curl -X POST "http://localhost:5000/api/v1/organizations/$ORG_ID/knowledge-bases" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" -H "Content-Type: application/json" \
+  -d '{"public_id":"Library","name":"Company Library"}'
+```
+
+GET lists active knowledge bases using `page` (default 1) and `page_size`
+(default 20, maximum 100). Results include items and total pages. PATCH accepts
+`{"name":"New name"}`. Public IDs are unique within an organization. A UUID
+from an unrelated organization or an archived KB returns 404. Insufficient
+role permissions return 403. DELETE archives the KB and increments its
+content epoch, preserving documents, chunks, vector rows and the public ID.
+The authenticated document upload and answer APIs are subsequent tasks.
+
+### PostgreSQL row-level security
+
+The API first authenticates the user and verifies current organization
+membership with the existing application session. It then switches the same
+transaction to the NOLOGIN, NOBYPASSRLS `mini_rag_tenant` role and binds the
+verified organization using transaction-local `set_config`. The role has
+SELECT/INSERT/UPDATE access to knowledge bases and read access to document,
+version, chunk and embedding tables. Policies on those five tables enforce
+organization scope for reads and writes. A missing scope returns no rows.
+Transaction completion resets both the role and scope before pool reuse.
+
+The existing `mini_rag` login also serves the migration tools and retains a
+maintenance policy to permit cross-organization reconciliation. The new KB
+routes explicitly switch to the scoped role. RLS is defense in depth against
+an omitted repository predicate. The login itself remains a privileged
+application credential for migration and identity queries. Keep it private and
+use the scoped role for new tenant repositories. Extending scoped roles and
+policies to additional tables and worker paths follows their implementation.
+
+### Legacy route gate
+
+The unauthenticated `/api/v1/data/*` and `/api/v1/nlp/*` routes return 404
+by default, including when a bearer token is supplied. The MR-10 private
+read-only rehearsal is available with both `MIGRATION_READ_ONLY=true` and
+`MIGRATION_LEGACY_ROUTES=true`. The configuration rejects the legacy flag
+when writable mode is enabled. Use only an isolated loopback rehearsal,
+with the migration snapshot and pinned configuration described below.
+
+Run the new tests with disposable PostgreSQL from `src/`.
+
+```bash
+MR12_INTEGRATION=1 python -m unittest discover -s ../eval -p 'test_knowledge_bases.py' -v
+```
+
 ## Staging cutover and rollback (MR-10)
 
 Rehearse on an isolated database, copied files and a quiesced legacy snapshot.
@@ -564,6 +630,7 @@ embedding provider, endpoint and model. Configure the staging environment with:
 DB_BACKEND=POSTGRES
 VECTOR_DB_BACKEND=PGVECTOR
 MIGRATION_READ_ONLY=true
+MIGRATION_LEGACY_ROUTES=true
 MIGRATION_EMBEDDING_CONFIG_ID=<verified-configuration-uuid>
 VECTOR_DB_DISTANCE_METHOD=cosine
 ```
@@ -601,6 +668,7 @@ Stop the staging API and change its environment to:
 DB_BACKEND=MONGODB
 VECTOR_DB_BACKEND=QDRANT
 MIGRATION_READ_ONLY=true
+MIGRATION_LEGACY_ROUTES=true
 ```
 
 Remove `MIGRATION_EMBEDDING_CONFIG_ID`. Use the original model settings, a
@@ -708,7 +776,10 @@ python -m unittest discover -s ../eval -p 'test_langchain_providers.py' -v
 python -m unittest discover -s ../eval -p 'test_parsing.py' -v
 ```
 
-## API
+## Legacy API reference
+
+These historical routes are disabled in normal MR-12 operation. The private
+read-only rehearsal exposes info, search and answer while rejecting writes.
 
 | Method | Endpoint | Description | Status |
 |---|---|---|---|

@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 
 from controller.NLPController import NLPController
 from models import ResponseSignal
-from .projects import get_catalog, get_project as _get_project, project_not_found, require_writable
+from .projects import get_catalog, get_project as _get_project, project_not_found, require_legacy_rehearsal, require_writable
 from .schemes.nlp import AnswerRequest, AnswerResponse, AnswerSource, PushRequest, SearchRequest
 
 logger = logging.getLogger("uvicorn.error")
@@ -20,6 +20,7 @@ answer_requests = count(1)
 nlp_router = APIRouter(
     prefix="/api/v1/nlp",
     tags=["nlp"],
+    dependencies=[Depends(require_legacy_rehearsal)],
 )
 
 

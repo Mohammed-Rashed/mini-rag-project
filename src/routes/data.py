@@ -3,10 +3,10 @@ from fastapi.responses import JSONResponse
 
 from controller import DataController, ProcessController, ProjectController
 from models import ResponseSignal
-from .projects import get_catalog, get_project, project_not_found, require_writable, validate_project_id
+from .projects import get_catalog, get_project, project_not_found, require_legacy_rehearsal, require_writable, validate_project_id
 from .schemes.data import ProcessRequest
 
-data_router = APIRouter(prefix="/api/v1/data", tags=["data"], dependencies=[Depends(require_writable)])
+data_router = APIRouter(prefix="/api/v1/data", tags=["data"], dependencies=[Depends(require_legacy_rehearsal), Depends(require_writable)])
 
 
 @data_router.post("/upload/{project_id}")

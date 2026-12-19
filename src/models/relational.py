@@ -83,12 +83,14 @@ class KnowledgeBase(Entity):
         sa.UniqueConstraint("org_id", "id"),
         sa.UniqueConstraint("org_id", "public_id"),
         sa.CheckConstraint("content_epoch >= 0", name="ck_knowledge_bases_epoch"),
+        sa.CheckConstraint("status IN ('ACTIVE', 'ARCHIVED')", name="ck_knowledge_bases_status"),
         sa.Index("ix_knowledge_bases_active_config", "active_embedding_config_id"),
     )
 
     org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"))
     public_id: Mapped[str]
     name: Mapped[str]
+    status: Mapped[str] = mapped_column(server_default="ACTIVE")
     content_epoch: Mapped[int] = mapped_column(sa.BigInteger, server_default="0")
     active_embedding_config_id: Mapped[Optional[UUID]] = mapped_column(sa.ForeignKey("embedding_configs.id"))
 

@@ -7,6 +7,12 @@ from models import ResponseSignal
 from services.catalog import Catalog, ProjectRef
 
 
+def require_legacy_rehearsal(request: Request) -> None:
+    if not (getattr(request.app.state, "migration_legacy_routes", False)
+            and getattr(request.app.state, "migration_read_only", False)):
+        raise HTTPException(status_code=404, detail="Legacy route unavailable")
+
+
 def require_writable(request: Request) -> None:
     if getattr(request.app.state, "migration_read_only", False):
         raise HTTPException(status_code=503, detail="Writes paused for migration")

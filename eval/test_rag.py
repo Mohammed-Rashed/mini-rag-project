@@ -79,6 +79,7 @@ class BenchmarkTests(unittest.TestCase):
     def test_endpoint(self):
         app = FastAPI()
         app.include_router(nlp.nlp_router)
+        app.dependency_overrides[nlp.require_legacy_rehearsal] = lambda: None
         app.vectordb_client = app.embedding_client = None
         app.generation_client = Mock()
         client = TestClient(app)

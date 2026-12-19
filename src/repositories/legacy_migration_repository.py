@@ -125,7 +125,8 @@ class LegacyMigrationRepository:
             projects = await locked(KnowledgeBase, KnowledgeBase.id)
             documents = await locked(Document, Document.kb_id)
             stored = await locked(DocumentVersion, DocumentVersion.kb_id)
-            if (projects.keys() != kb_ids or stored.keys() != versions.keys()
+            if (projects.keys() != kb_ids or any(kb.status != "ACTIVE" for kb in projects.values())
+                    or stored.keys() != versions.keys()
                     or documents.keys() != {row["document_id"] for row in versions.values()}):
                 raise StagingConflict
 

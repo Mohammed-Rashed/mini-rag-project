@@ -21,7 +21,7 @@ class StagingTests(VectorMigrationFixture, unittest.TestCase):
         self.stage()
         self.staging = dict(
             self.env, DB_BACKEND="POSTGRES", DATABASE_URL=self.app_url, VECTOR_DB_BACKEND="PGVECTOR",
-            MIGRATION_READ_ONLY="true", MIGRATION_EMBEDDING_CONFIG_ID=self.config_id,
+            MIGRATION_READ_ONLY="true", MIGRATION_LEGACY_ROUTES="true", MIGRATION_EMBEDDING_CONFIG_ID=self.config_id,
         )
 
     def activate(self, *options, expected=0):
@@ -201,7 +201,7 @@ class StagingTests(VectorMigrationFixture, unittest.TestCase):
 
         def legacy():
             env = dict(self.env, DB_BACKEND="MONGODB", VECTOR_DB_BACKEND="QDRANT",
-                       VECTOR_DB_PATH=path, MIGRATION_READ_ONLY="true", MONGO_URL=self.mongo_url,
+                       VECTOR_DB_PATH=path, MIGRATION_READ_ONLY="true", MIGRATION_LEGACY_ROUTES="true", MONGO_URL=self.mongo_url,
                        MONGO_DB_NAME=self.db.name, DATABASE_URL="offline")
             with patch.dict(os.environ, env, clear=True), TestClient(main.app) as client:
                 self.assertEqual(client.get("/health/ready").status_code, 200)

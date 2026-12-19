@@ -5,7 +5,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 
 from db.session import postgres_lifespan
 from helpers.config import Settings, get_settings
-from routes import auth, base, data, health, nlp
+from routes import auth, base, data, health, knowledge_bases, nlp
 from services.mongo_catalog import MongoCatalog
 from services.staging_index import StagingIndex
 from services.postgres_catalog import LEGACY_ORG_ID, PostgresCatalog
@@ -36,6 +36,8 @@ async def lifespan(app: FastAPI):
     async with postgres_lifespan(app, None if rollback else settings.DATABASE_URL), AsyncExitStack() as cleanup:
         app.state.legacy_rollback = rollback
         cleanup.callback(delattr, app.state, "legacy_rollback")
+        app.state.migration_legacy_routes = settings.MIGRATION_LEGACY_ROUTES
+        cleanup.callback(delattr, app.state, "migration_legacy_routes")
         app.state.migration_read_only = settings.MIGRATION_READ_ONLY
         cleanup.callback(delattr, app.state, "migration_read_only")
         if settings.DB_BACKEND == "POSTGRES":
@@ -76,3 +78,4 @@ app.include_router(data.data_router)
 app.include_router(nlp.nlp_router)
 
 app.include_router(auth.router)
+app.include_router(knowledge_bases.router)

@@ -71,6 +71,7 @@ class EndpointTests(unittest.TestCase):
     def test_overrides_and_threshold(self):
         app = FastAPI()
         app.include_router(nlp.nlp_router)
+        app.dependency_overrides[nlp.require_legacy_rehearsal] = lambda: None
         app.vectordb_client = app.embedding_client = None
         app.generation_client = Mock()
         model = app.generation_client.invoke
