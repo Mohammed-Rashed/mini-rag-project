@@ -320,7 +320,7 @@ MR03_INTEGRATION=1 python -m unittest discover -s ../eval -p 'test_postgres*.py'
 Alembic runs separately from FastAPI. These revisions create seven tables and
 one empty organization. They leave existing files, documents and vectors in
 place. Provision the restricted `mini_rag` login before upgrading. Revisions
-`0004`, `0005` and `0006` skip grants if that role is absent.
+`0004` through `0007` skip grants if that role is absent.
 
 | Revision | Changes |
 | --- | --- |
@@ -330,6 +330,7 @@ place. Provision the restricted `mini_rag` login before upgrading. Revisions
 | `0004` | Grant the application role read access to organizations and embedding configurations, and CRUD access to knowledge bases, documents, versions and chunks. |
 | `0005` | Grant the application role `SELECT` and `INSERT` on `chunk_embeddings` only. Downgrading to `0004` revokes these grants without changing stored vectors. |
 | `0006` | Add `legacy_id_map` with immutable source identities, target UUIDs and SHA-256 checksums. The application role can read and insert mappings. Downgrade refuses a populated map. |
+| `0007` | Add users, organization memberships and expiring database-backed auth sessions. Downgrade refuses populated auth tables. |
 
 The 1,536-dimensional example in the provider settings is incompatible with
 this generation. Changing dimensions requires a new migration. The database
@@ -496,6 +497,55 @@ The MR-09 tests use deterministic model responses. They compare English and
 Arabic answers, citations and missing-answer behavior between temporary
 Qdrant and the backfilled PostgreSQL fixture. Only test setup publishes the
 disposable versions for retrieval.
+
+## Authentication and organization membership (MR-11)
+
+Apply Alembic revision `0007` with the migration role and configure
+`DATABASE_URL` for the restricted application role. Account and organization
+endpoints use PostgreSQL. The existing compatibility routes continue to serve
+the migration rehearsal. MR-12 introduces the authenticated knowledge-base API
+and gates the compatibility routes.
+
+| Method | Path (under /api/v1) | Purpose |
+| --- | --- | --- |
+| POST | /auth/register | Create an account with email and password |
+| POST | /auth/login | Return a short-lived access token and rotating refresh token |
+| POST | /auth/refresh | Exchange the current refresh token for a replacement pair |
+| POST | /auth/logout | Revoke the session using its current refresh token |
+| GET | /me | Current identity and active organization memberships |
+| GET / POST | /organizations | List own organizations or create one |
+| GET | /organizations/{org_id}/members | Owner or admin member list |
+| PUT / DELETE | /organizations/{org_id}/members/{user_id} | Owner assigns or removes a registered member |
+
+Register and log in using JSON with `email` and `password` fields. Passwords
+must have at least 12 characters and at most 1024 UTF-8 bytes. The server
+normalizes email to lowercase and stores salted scrypt password hashes. Send
+`Authorization: Bearer <access_token>` on authenticated routes. Refresh and
+logout take JSON with `refresh_token`. Use TLS outside localhost and keep
+tokens private. The access token expires in up to 15 minutes, and the session
+has a seven-day absolute expiry. Both tokens rotate together. The database
+stores SHA-256 digests of random tokens. A revoked or expired session is rejected.
+
+Creating an organization takes `{"name":"Example","slug":"example"}` and
+atomically gives the caller the OWNER role. Only the owner may grant ADMIN,
+EDITOR or VIEWER to another registered user via a JSON role field. The original
+owner cannot be removed or reassigned by these endpoints. Member management
+takes a user UUID from a registered account. Access outside an active
+membership returns 404, and insufficient role permissions return 403.
+The reusable `tenant_context` dependency derives the organization and role
+from the authenticated user's current membership, using the path UUID as a
+selection. There is no automatic membership in the migration's legacy organization.
+
+Migration read-only mode pauses account/session mutation and membership changes.
+For public deployment, place authentication behind TLS and login/register rate
+limits. Dashboard secure token storage and the authenticated KB lifecycle are
+subsequent tasks in the implementation plan.
+
+Test with a disposable PostgreSQL container from `src/`.
+
+```bash
+MR11_INTEGRATION=1 python -m unittest discover -s ../eval -p test_auth.py -v
+```
 
 ## Staging cutover and rollback (MR-10)
 

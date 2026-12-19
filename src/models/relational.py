@@ -25,6 +25,39 @@ class Organization(Entity):
     status: Mapped[str] = mapped_column(server_default="ACTIVE")
 
 
+class User(Entity):
+    __tablename__ = "users"
+    __table_args__ = (
+        sa.CheckConstraint("email = lower(email) AND email = btrim(email)", name="ck_users_normalized_email"),
+        sa.CheckConstraint("status IN ('ACTIVE', 'DISABLED')", name="ck_users_status"),
+    )
+    email: Mapped[str] = mapped_column(sa.String(254), unique=True)
+    password_hash: Mapped[str]
+    status: Mapped[str] = mapped_column(server_default="ACTIVE")
+
+
+class Membership(Base):
+    __tablename__ = "memberships"
+    __table_args__ = (
+        sa.CheckConstraint("role IN ('OWNER', 'ADMIN', 'EDITOR', 'VIEWER')", name="ck_memberships_role"),
+        sa.Index("ix_memberships_user_id", "user_id"),
+    )
+    org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(sa.ForeignKey("users.id"), primary_key=True)
+    role: Mapped[str]
+
+
+class AuthSession(Entity):
+    __tablename__ = "auth_sessions"
+    __table_args__ = (sa.Index("ix_auth_sessions_user_id", "user_id"),)
+    user_id: Mapped[UUID] = mapped_column(sa.ForeignKey("users.id"))
+    access_digest: Mapped[str] = mapped_column(sa.String(64), unique=True)
+    refresh_digest: Mapped[str] = mapped_column(sa.String(64), unique=True)
+    access_expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    refresh_expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))
+
+
 class EmbeddingConfig(Entity):
     """Shared model configuration. This schema generation stores 1024-dimensional vectors."""
 
