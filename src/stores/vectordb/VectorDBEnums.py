@@ -3,7 +3,7 @@ from enum import Enum
 class VectorDBEnums(Enum):
 
     QDRANT = "QDRANT"
-    # Add new backends here (e.g. CHROMA, PGVECTOR) and a branch in VectorDBProviderFactory.
+    PGVECTOR = "PGVECTOR"
 
 
 class DistanceMethodEnums(Enum):

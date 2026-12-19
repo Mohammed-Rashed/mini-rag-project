@@ -1,7 +1,28 @@
 from abc import ABC, abstractmethod
 from typing import List, Optional
 
-from .schemes import VectorRecord, RetrievedDocument, CollectionInfo
+from .schemes import VectorRecord, RetrievedDocument, CollectionInfo, VectorScope
+
+
+class ScopedVectorDBInterface(ABC):
+    """Async vector operations bound to one verified scope, without global collections."""
+
+    scope: VectorScope
+    provider: str
+    model: str
+    dimensions: int
+
+    @abstractmethod
+    async def is_active(self) -> bool:
+        """Check the configured KB and generation before an embedding call."""
+
+    @abstractmethod
+    async def insert_many(self, records: List[VectorRecord]) -> int:
+        """Return how many new chunk embeddings were stored."""
+
+    @abstractmethod
+    async def search_by_vector(self, vector: List[float], limit: int = 5) -> List[RetrievedDocument]:
+        """Search only visible document versions in the bound scope."""
 
 
 class VectorDBInterface(ABC):

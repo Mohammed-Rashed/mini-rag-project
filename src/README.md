@@ -49,7 +49,7 @@ You upload documents to a project. The service splits and embeds the chunks. Whe
 | Optional development database | PostgreSQL 17, pgvector 1.0.0, SQLAlchemy asyncio and asyncpg |
 | File storage | Local disk (`assets/files/projects/<project_id>/`), aiofiles |
 | LLM & embeddings | LangChain Core `BaseChatModel` and `Embeddings` adapters over the OpenAI and Cohere v2 SDKs |
-| Vector database | Qdrant (`qdrant-client`, local on-disk mode or server) behind a backend-agnostic interface |
+| Vector database | Qdrant for the current HTTP routes. Scoped pgvector adapter for server-side retrieval. |
 
 ## Project structure
 
@@ -102,7 +102,10 @@ mini-rag-project/
     │   ├── VectorDBEnums.py            # Backends, distance methods
     │   ├── VectorDBProviderFactory.py  # Builds a provider from settings
     │   └── providers/
-    │       └── QdrantDBProvider.py     # Qdrant (the only file importing qdrant_client)
+    │       ├── QdrantDBProvider.py     # Qdrant collections for the current HTTP API
+    │       └── PgVectorProvider.py     # Async, per-KB exact cosine search
+    ├── repositories/embedding_repository.py   # Scoped SQL and immutable embedding inserts
+    ├── services/scoped_retriever.py           # Async LangChain retriever
     ├── assets/files/          # Uploaded files (git-ignored)
     └── assets/database/       # Local vector DB data (git-ignored)
 ```
@@ -228,7 +231,7 @@ VECTOR_DB_DISTANCE_METHOD="cosine"              # cosine, dot or euclidean
 | `RAG_EXCERPT_MAX_CHARS` | Characters of each excerpt sent to the LLM and returned as a source (min 200, default 4000). Keep it at or above your chunk size |
 | `GENERATION_DEFAULT_MAX_TOKENS`, `GENERATION_DEFAULT_TEMPERATURE` | Defaults for generated answers |
 | `GENERATION_STRUCTURED_OUTPUT` | `true` (default) asks the generation backend to enforce the answer's JSON schema (OpenAI-compatible `json_schema` with `strict`, Cohere `json_object` with a schema). A backend that rejects it is retried once without it and then gets plain requests until restart. The `/answer` response header `X-Structured-Output` is `schema` or `off`. Set `false` for servers that accept the schema but mishandle it |
-| `VECTOR_DB_BACKEND` | Vector store backend. `QDRANT` today; others plug in through `stores/vectordb/providers/` |
+| `VECTOR_DB_BACKEND` | Keep `QDRANT` for the app-wide client. [Scoped pgvector retrieval](#scoped-pgvector-retrieval) requires server-selected IDs per request. |
 | `VECTOR_DB_PATH` | Folder name under `src/assets/database/` for local (embedded) mode |
 | `VECTOR_DB_URL`, `VECTOR_DB_API_KEY` | Optional server address and key; when the URL is set, the local folder isn't used |
 | `VECTOR_DB_DISTANCE_METHOD` | Similarity metric for new collections: `cosine`, `dot` or `euclidean` |
@@ -313,15 +316,18 @@ MR03_INTEGRATION=1 python -m unittest discover -s ../eval -p 'test_postgres*.py'
 
 ## PostgreSQL schema migrations
 
-Alembic runs separately from FastAPI. The current API still reads and writes
-MongoDB and Qdrant. These revisions create seven tables and one empty organization.
-They do not import documents, re-embed text or grant the API role table access.
+Alembic runs separately from FastAPI. These revisions create seven tables and
+one empty organization. They leave existing files, documents and vectors in
+place. Provision the restricted `mini_rag` login before upgrading. Revisions
+`0004` and `0005` skip grants if that role is absent.
 
 | Revision | Changes |
 | --- | --- |
 | `0001` | Install or verify pgvector 1.0.0. Create organizations, global embedding configurations and knowledge bases. Seed `legacy` with UUID `00000000-0000-4000-8000-000000000001`. |
 | `0002` | Create documents, versions and ordered chunks. Composite keys keep each link inside its organization and knowledge base. A document can activate only its own version. |
 | `0003` | Link each embedding to a scoped chunk and an embedding configuration. The first generation uses `vector(1024)` to match the [verified baseline](../docs/MR-01-baseline.md). |
+| `0004` | Grant the application role read access to organizations and embedding configurations, and CRUD access to knowledge bases, documents, versions and chunks. |
+| `0005` | Grant the application role `SELECT` and `INSERT` on `chunk_embeddings` only. Downgrading to `0004` revokes these grants without changing stored vectors. |
 
 The 1,536-dimensional example in the provider settings is incompatible with
 this generation. Changing dimensions requires a new migration. The database
@@ -358,6 +364,53 @@ python -m alembic check
 The downgrade path is for empty schemas. It retains pgvector and refuses
 to drop populated tables or an edited legacy organization. Restore a verified
 backup if data must be recovered.
+
+## Scoped pgvector retrieval
+
+MR-07 adds an async adapter alongside the existing Qdrant client. Public HTTP
+routes still use Qdrant. The adapter shares the SQLAlchemy pool and requires
+an authorized organization UUID, knowledge base UUID and embedding configuration
+UUID. Resolve them in trusted server code. Authentication and data migration
+are separate tasks.
+
+For a provisioned KB, build the retriever inside the request or job. The
+embedding provider, model, preprocessing version, 1,024 dimensions and cosine
+metric must match the stored configuration.
+
+```python
+from services.scoped_retriever import ScopedRetriever
+from stores.vectordb import VectorDBProviderFactory, VectorScope
+
+async def retrieve(app, settings, org_id, kb_id, active_config, question):
+    store = VectorDBProviderFactory(settings).create(
+        "PGVECTOR",
+        sessions=app.state.postgres_sessions,
+        scope=VectorScope(org_id, kb_id, active_config.id),
+        preprocessing_version=active_config.preprocessing_version,
+    )
+    retriever = ScopedRetriever(store=store, embeddings=app.embedding_client, limit=5)
+    return await retriever.ainvoke(question)
+```
+
+The retriever checks the active configuration before embedding, releases the
+database connection during the provider call and checks visibility again in
+the search query. Only active, ready versions of documents outside deletion
+are eligible. SQL filters rows before applying the limit (1–100). Results
+are LangChain documents ordered by increasing cosine distance, with chunk
+UUIDs breaking ties. The returned similarity score is `1 - distance`.
+
+`await store.insert_many(records)` accepts `VectorRecord` objects for existing
+chunks. Each record must carry its chunk UUID, matching text and a finite,
+nonzero vector. The transaction rejects mismatched batches and returns the
+number of new rows. Repeated chunk/configuration pairs retain the original
+vector. Inserting vectors leaves version and configuration activation unchanged.
+
+Run the scoped retrieval tests from `src/` with Docker available. They create
+a disposable pgvector database and use synthetic embeddings for two tenants.
+
+```bash
+MR07_INTEGRATION=1 python -m unittest discover -s ../eval -p 'test_pgvector*.py' -v
+```
 
 ## LangChain providers and parsing
 
@@ -519,7 +572,10 @@ The `Server-Timing` response header reports retrieval and generation durations i
 
 ### Switching vector databases
 
-Nothing outside `stores/vectordb/providers/` knows which vector DB is used. To add one (e.g. Chroma, pgvector): write `providers/<Name>Provider.py` implementing `VectorDBInterface`, add its value to `VectorDBEnums`, add a branch in `VectorDBProviderFactory.create`, add its SDK to `requirements.txt`, set `VECTOR_DB_BACKEND` in `.env`, then re-run `/nlp/index/push` with `do_reset: 1` (MongoDB stays the source of truth for chunk text).
+Collection providers implement `VectorDBInterface`. The asynchronous
+`ScopedVectorDBInterface` binds a single knowledge base and configuration.
+Keep the current Qdrant collections until a separate migration and cutover
+have been verified.
 
 ## Database collections
 

@@ -1,4 +1,4 @@
 from .VectorDBEnums import VectorDBEnums, DistanceMethodEnums, QdrantDistanceEnums
-from .VectorDBInterface import VectorDBInterface
+from .VectorDBInterface import ScopedVectorDBInterface, VectorDBInterface
 from .VectorDBProviderFactory import VectorDBProviderFactory
-from .schemes import VectorRecord, RetrievedDocument, CollectionInfo
+from .schemes import VectorRecord, RetrievedDocument, CollectionInfo, VectorScope

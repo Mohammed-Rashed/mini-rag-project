@@ -54,7 +54,7 @@ class MigrationTests(PostgresFixture, SchemaCases, unittest.IsolatedAsyncioTestC
             with self.assertRaisesRegex(DBAPIError, "Refusing to drop populated"):
                 self.migrate(command.downgrade, "base")
             self.assertEqual(self.sql("SELECT name FROM organizations"), "Edited")
-            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0004")
+            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0005")
             self.assertEqual(self.sql("SELECT count(*) FROM chunk_embeddings"), "0")
         finally:
             self.sql("UPDATE organizations SET name='Legacy' WHERE slug='legacy'")
@@ -77,8 +77,29 @@ class MigrationTests(PostgresFixture, SchemaCases, unittest.IsolatedAsyncioTestC
             "documents": crud,
             "document_versions": crud,
             "chunks": crud,
+            "chunk_embeddings": {"SELECT", "INSERT"},
         })
-        await self._reject(asyncpg.InsufficientPrivilegeError, "SELECT * FROM public.chunk_embeddings")
+        for statement in (
+            "UPDATE public.chunk_embeddings SET embedding = embedding WHERE false",
+            "DELETE FROM public.chunk_embeddings WHERE false",
+        ):
+            with self.subTest(statement=statement):
+                await self._reject(asyncpg.InsufficientPrivilegeError, statement)
+
+    def test_pgvector_downgrade_preserves_repository_grants(self):
+        grants = """
+            SELECT table_name, privilege_type FROM information_schema.table_privileges
+            WHERE grantee = 'mini_rag' AND table_schema = 'public'
+        """
+        before = set(self.sql(grants).splitlines())
+        vector_grants = {"chunk_embeddings|SELECT", "chunk_embeddings|INSERT"}
+        self.assertTrue(vector_grants <= before)
+        self.migrate(command.downgrade, "0004")
+        try:
+            self.assertEqual(set(self.sql(grants).splitlines()), before - vector_grants)
+        finally:
+            self.migrate(command.upgrade, "head")
+        self.assertEqual(set(self.sql(grants).splitlines()), before)
 
     def test_repository_grants_downgrade_and_unprovisioned_upgrade(self):
         self.migrate(command.downgrade, "0003")
@@ -89,7 +110,7 @@ class MigrationTests(PostgresFixture, SchemaCases, unittest.IsolatedAsyncioTestC
         self.sql("ALTER ROLE mini_rag RENAME TO reserved_test_login")
         try:
             self.migrate(command.upgrade, "head")
-            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0004")
+            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0005")
             self.migrate(command.downgrade, "0003")
         finally:
             self.sql("ALTER ROLE reserved_test_login RENAME TO mini_rag")
