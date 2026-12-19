@@ -26,6 +26,21 @@ class CatalogSettingsTests(unittest.TestCase):
         self.assertIsNone(settings.MONGO_URL)
         self.assertIsNone(settings.MONGO_DB_NAME)
 
+    def test_pgvector_only_runs_with_explicit_read_only_postgres_and_pin(self):
+        stage = dict(DB_BACKEND="POSTGRES", DATABASE_URL="postgresql+asyncpg://localhost/test",
+                     VECTOR_DB_BACKEND="PGVECTOR", MIGRATION_READ_ONLY=True,
+                     MIGRATION_EMBEDDING_CONFIG_ID="dd92e63e-7d9d-400a-87ee-9fd9ccf20d04")
+        self.assertEqual(str(self.settings(**stage).MIGRATION_EMBEDDING_CONFIG_ID),
+                         stage["MIGRATION_EMBEDDING_CONFIG_ID"])
+        for change in (
+            dict(DB_BACKEND="MONGODB", MONGO_URL="mongodb://localhost", MONGO_DB_NAME="test"),
+            dict(MIGRATION_READ_ONLY=False), dict(MIGRATION_EMBEDDING_CONFIG_ID=None),
+            dict(EMBEDDING_MODEL_SIZE=1536), dict(VECTOR_DB_DISTANCE_METHOD="dot"),
+            dict(VECTOR_DB_BACKEND="QDRANT"),
+        ):
+            with self.subTest(change=change), self.assertRaises(ValidationError):
+                self.settings(**{**stage, **change})
+
     def test_invalid_or_incomplete_backend_does_not_fall_back(self):
         for config in ({}, {"DB_BACKEND": "unknown"}, {"DB_BACKEND": "POSTGRES"},
                        {"MONGO_URL": "mongodb://localhost"}, {"MONGO_DB_NAME": "test"}):
