@@ -67,8 +67,9 @@ class DocumentTests(PostgresFixture, unittest.TestCase):
         self.assertEqual(result.status_code,202,result.text)
         payload = result.json()
         self.assertEqual(payload["name"],"hours.txt")
-        self.assertEqual(payload["status"],"UPLOADED")
-        self.assertIsNone(payload["job_id"])
+        self.assertEqual(payload["status"],"QUEUED")
+        self.assertIsNotNone(payload["job_id"])
+        self.assertEqual(payload["job_status"],"QUEUED")
         self.assertEqual(payload["checksum"],hashlib.sha256(content).hexdigest())
         self.assertNotIn("storage_key",payload)
         headers = {"Authorization":"Bearer "+self.token}
@@ -165,6 +166,18 @@ class DocumentTests(PostgresFixture, unittest.TestCase):
         with patch.object(self.storage,"put",side_effect=revoke):
             self.assertEqual(self.upload().status_code,401)
         self.assertEqual(self.sql("SELECT count(*) FROM documents"),"0")
+        self.assertEqual(list(self.root.rglob("*.txt")),[])
+
+    def test_outbox_failure_rolls_back_upload_job_and_metadata(self):
+        original=documents.create_ingestion
+        async def fail_after_insert(*args,**kwargs):
+            await original(*args,**kwargs)
+            raise RuntimeError("outbox transaction interrupted")
+        with patch.object(documents,"create_ingestion",side_effect=fail_after_insert):
+            with self.assertRaises(RuntimeError):
+                self.upload()
+        for table in ("documents","document_versions","ingestion_jobs","outbox_events"):
+            self.assertEqual(self.sql(f"SELECT count(*) FROM {table}"),"0")
         self.assertEqual(list(self.root.rglob("*.txt")),[])
 
     def test_ambiguous_commit_preserves_source_for_reconciliation(self):
