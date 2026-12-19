@@ -1,4 +1,5 @@
 from typing import Literal, Optional
+from pathlib import Path
 from uuid import UUID
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -11,6 +12,11 @@ class Settings(BaseSettings):
     File_ALLOWED_TYPES: list
     File_MAX_SIZE: int
     File_DEFAULT_CHUNK_SIZE: int
+    STORAGE_BACKEND: Literal["LOCAL", "S3"] = "LOCAL"
+    STORAGE_LOCAL_ROOT: Path = Path("assets/files/documents")
+    S3_BUCKET: Optional[str] = None
+    S3_ENDPOINT_URL: Optional[str] = None
+    S3_REGION: str = "us-east-1"
     MIGRATION_READ_ONLY: bool = False
     MIGRATION_LEGACY_ROUTES: bool = False
     MIGRATION_EMBEDDING_CONFIG_ID: Optional[UUID] = None
@@ -21,6 +27,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_database(self):
+        if self.STORAGE_BACKEND == "S3" and not self.S3_BUCKET:
+            raise ValueError("S3 storage requires S3_BUCKET")
         if self.DB_BACKEND == "POSTGRES" and not self.DATABASE_URL:
             raise ValueError("POSTGRES requires DATABASE_URL")
         if self.DB_BACKEND == "MONGODB" and not (self.MONGO_URL and self.MONGO_DB_NAME):

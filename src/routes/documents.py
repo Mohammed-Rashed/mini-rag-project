@@ -1,0 +1,117 @@
+"""Authenticated document upload and status. Each upload creates an inactive version."""
+import logging
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from db.session import get_session
+from db.tenant import bind_tenant
+from helpers.config import get_settings
+from repositories.document_repository import DocumentRepository
+from repositories.membership_repository import MembershipRepository
+from repositories.project_repository import ProjectRepository
+from routes.auth import bearer, tenant_context
+from routes.projects import require_writable
+from services.auth import Role, authenticate
+from services.document_storage import document_storage
+from services.document_upload import prepare_upload
+
+router = APIRouter(prefix="/api/v1/organizations/{org_id}", tags=["documents"])
+logger = logging.getLogger(__name__)
+
+
+def serialize(document, version):
+    return {"document_id": document.id, "kb_id": document.kb_id, "name": document.name,
+            "mime": document.mime, "checksum": document.checksum, "status": document.status,
+            "version_id": version.id, "version_no": version.version_no, "version_status": version.state}
+
+
+async def checked_kb(session, tenant, kb_id, *, lock=False):
+    kb = await ProjectRepository(session, tenant.org_id).get(kb_id, lock=lock)
+    if kb is None:
+        raise HTTPException(status_code=404, detail="Knowledge base not found")
+    return kb
+
+
+async def get_document_storage(settings=Depends(get_settings)):
+    try:
+        return await run_in_threadpool(document_storage, settings)
+    except Exception:
+        raise HTTPException(status_code=503, detail="Storage unavailable") from None
+
+
+@router.post("/knowledge-bases/{kb_id}/documents", status_code=202,
+             dependencies=[Depends(require_writable)])
+async def upload_document(kb_id: UUID, file: UploadFile, response: Response,
+                          tenant=Depends(tenant_context), session: AsyncSession = Depends(get_session),
+                          settings=Depends(get_settings), storage=Depends(get_document_storage),
+                          credentials=Depends(bearer)):
+    tenant.require(Role.OWNER, Role.ADMIN, Role.EDITOR)
+    await bind_tenant(session, tenant)
+    await checked_kb(session, tenant, kb_id)
+    # Close the authorization transaction before file validation or object storage I/O.
+    await session.rollback()
+    validated = await run_in_threadpool(prepare_upload, file, settings)
+    key = f"{tenant.org_id.hex}/{kb_id.hex}/{uuid4().hex}{validated.extension}"
+    try:
+        try:
+            await run_in_threadpool(storage.put, key, validated.source, size=validated.size,
+                                    mime=validated.mime, checksum=validated.checksum)
+        except Exception:
+            logger.error("Upload storage outcome requires reconciliation key=%s", key)
+            raise HTTPException(status_code=503, detail="Storage unavailable") from None
+        commit_started = False
+        try:
+            # Verify the current session and membership again after the upload.
+            await authenticate(session, credentials.credentials)
+            refreshed = await MembershipRepository(session).tenant(tenant.user_id, tenant.org_id)
+            if refreshed is None:
+                raise HTTPException(status_code=404, detail="Organization not found")
+            refreshed.require(Role.OWNER, Role.ADMIN, Role.EDITOR)
+            await bind_tenant(session, refreshed)
+            await checked_kb(session, refreshed, kb_id, lock=True)
+            document, version = await DocumentRepository(session, refreshed.org_id, kb_id).create(
+                name=validated.name, mime=validated.mime, checksum=validated.checksum, storage_key=key,
+            )
+            result = serialize(document, version)
+            commit_started = True
+            await session.commit()
+        except BaseException:
+            await session.rollback()
+            if commit_started:
+                # A transport error during COMMIT has an unknown outcome. Preserve
+                # the immutable source until a reconciliation can query PostgreSQL.
+                logger.error("Upload commit outcome requires storage reconciliation key=%s", key)
+            else:
+                try:
+                    await run_in_threadpool(storage.delete, key)
+                except Exception:
+                    logger.error("Upload cleanup failed; reconcile unreferenced storage object key=%s", key)
+            raise
+    finally:
+        validated.source.close()
+    response.headers["Location"] = f"/api/v1/organizations/{tenant.org_id}/documents/{result['document_id']}"
+    return {**result, "job_id": None}
+
+
+@router.get("/knowledge-bases/{kb_id}/documents")
+async def list_documents(kb_id: UUID, page: int = Query(1, ge=1, le=100000),
+                         page_size: int = Query(20, ge=1, le=100),
+                         tenant=Depends(tenant_context), session: AsyncSession = Depends(get_session)):
+    await bind_tenant(session, tenant)
+    await checked_kb(session, tenant, kb_id)
+    rows, pages = await DocumentRepository(session, tenant.org_id, kb_id).page(page, page_size)
+    return {"items": [serialize(doc, version) for doc, version in rows],
+            "page": page, "page_size": page_size, "total_pages": pages}
+
+
+@router.get("/documents/{document_id}")
+async def document_status(document_id: UUID, tenant=Depends(tenant_context),
+                           session: AsyncSession = Depends(get_session)):
+    await bind_tenant(session, tenant)
+    row = await DocumentRepository.status(session, tenant.org_id, document_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return serialize(*row)

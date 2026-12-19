@@ -1,10 +1,10 @@
 from typing import List, Optional, Tuple
 from uuid import UUID
 
-from sqlalchemy import and_, delete, select, update
+from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models.relational import Document, DocumentVersion
+from models.relational import Document, DocumentVersion, KnowledgeBase
 
 
 class DocumentRepository:
@@ -48,6 +48,33 @@ class DocumentRepository:
         if storage_key is not None:
             query = query.where(DocumentVersion.storage_key == storage_key)
         return [(doc, version) for doc, version in await self.session.execute(query)]
+
+    @staticmethod
+    async def status(session, org_id: UUID, document_id: UUID):
+        query = (
+            select(Document, DocumentVersion)
+            .join(KnowledgeBase, and_(KnowledgeBase.org_id == Document.org_id,
+                                      KnowledgeBase.id == Document.kb_id))
+            .join(DocumentVersion, and_(
+                DocumentVersion.org_id == Document.org_id, DocumentVersion.kb_id == Document.kb_id,
+                DocumentVersion.document_id == Document.id, DocumentVersion.version_no == 1,
+            ))
+            .where(Document.org_id == org_id, Document.id == document_id, KnowledgeBase.status == "ACTIVE")
+        )
+        return (await session.execute(query)).one_or_none()
+
+    async def page(self, page: int, page_size: int):
+        count = await self.session.scalar(select(func.count()).select_from(Document).filter_by(**self.scope))
+        query = (
+            select(Document, DocumentVersion)
+            .join(DocumentVersion, and_(
+                DocumentVersion.org_id == Document.org_id, DocumentVersion.kb_id == Document.kb_id,
+                DocumentVersion.document_id == Document.id, DocumentVersion.version_no == 1,
+            ))
+            .where(Document.org_id == self.scope["org_id"], Document.kb_id == self.scope["kb_id"])
+            .order_by(Document.created_at, Document.id).offset((page-1)*page_size).limit(page_size)
+        )
+        return (await self.session.execute(query)).all(), (count + page_size - 1) // page_size
 
     async def rename(self, document_id: UUID, name: str) -> bool:
         result = await self.session.execute(

@@ -332,6 +332,7 @@ place. Provision the restricted `mini_rag` login before upgrading. Revisions
 | `0006` | Add `legacy_id_map` with immutable source identities, target UUIDs and SHA-256 checksums. The application role can read and insert mappings. Downgrade refuses a populated map. |
 | `0007` | Add users, organization memberships and expiring database-backed auth sessions. Downgrade refuses populated auth tables. |
 | `0008` | Add knowledge-base archive status and PostgreSQL row-level security (RLS) for the tenant query role. Downgrade refuses archived rows. |
+| `0009` | Grant the tenant role scoped INSERT access to documents and document versions for authenticated uploads. |
 
 The 1,536-dimensional example in the provider settings is incompatible with
 this generation. Changing dimensions requires a new migration. The database
@@ -577,7 +578,7 @@ GET lists active knowledge bases using `page` (default 1) and `page_size`
 from an unrelated organization or an archived KB returns 404. Insufficient
 role permissions return 403. DELETE archives the KB and increments its
 content epoch, preserving documents, chunks, vector rows and the public ID.
-The authenticated document upload and answer APIs are subsequent tasks.
+MR-13 adds authenticated document upload and status below. The authenticated answer API follows ingestion.
 
 ### PostgreSQL row-level security
 
@@ -611,6 +612,100 @@ Run the new tests with disposable PostgreSQL from `src/`.
 
 ```bash
 MR12_INTEGRATION=1 python -m unittest discover -s ../eval -p 'test_knowledge_bases.py' -v
+```
+
+## Document storage and upload (MR-13)
+
+Install the updated requirements and apply Alembic revision `0009` with the
+migration administrator. The normal API uses the restricted database login
+and the existing verified organization membership and RLS dependencies.
+
+| Method | Path under /api/v1 | Purpose |
+| --- | --- | --- |
+| POST | /organizations/{org_id}/knowledge-bases/{kb_id}/documents | Multipart upload, HTTP 202 |
+| GET | /organizations/{org_id}/knowledge-bases/{kb_id}/documents | Paginated list |
+| GET | /organizations/{org_id}/documents/{document_id} | Document and version status |
+
+OWNER, ADMIN and EDITOR may upload. All current members may read document
+lists and status. Requests for inaccessible or archived KBs/documents return
+404. The migration read-only flag pauses uploads.
+
+```bash
+curl -X POST "http://localhost:5000/api/v1/organizations/$ORG_ID/knowledge-bases/$KB_ID/documents" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" -F "file=@./hours.txt;type=text/plain"
+```
+
+In Postman, choose Body → form-data, add a `file` field with type File, and
+select a UTF-8 TXT or text-bearing PDF. Postman supplies the multipart header.
+The server validates the extension, MIME, actual byte count and content.
+Empty/binary TXT, corrupt/encrypted PDF and PDF requiring repairs return 422.
+PDFs without extractable text return 422 with `ocr_required`. Unsupported
+types return 415. Files beyond `File_MAX_SIZE` MiB return 413. At deployment,
+configure a reverse-proxy request-body limit as well because multipart parsing
+can spool the request before application-level validation.
+
+The accepted response includes `document_id`, `version_id`, `kb_id`, name,
+MIME, SHA-256 checksum, `status: "UPLOADED"`, `version_status: "UPLOADED"`
+and `job_id: null`. Its Location header points to the document status route.
+MR-14 supplies the durable ingestion job and queue. Uploaded versions become
+eligible for processing through that subsequent lifecycle.
+
+List queries accept `page` (default 1) and `page_size` (default 20, maximum
+100), returning items and total pages. The initial version remains inactive.
+The response exposes document metadata and IDs. Source bytes stay in the
+configured storage and storage keys stay server-side.
+
+### Storage configuration
+
+Local development defaults to:
+
+```dotenv
+STORAGE_BACKEND=LOCAL
+STORAGE_LOCAL_ROOT=assets/files/documents
+```
+
+Objects use immutable `<org hex>/<kb hex>/<random UUID>.txt|pdf` keys.
+The filename is display metadata. Local publication uses a temporary file
+and an atomic hard link, and rejects symbolic links and junctions. Keep the
+storage root under application ownership and use a filesystem supporting
+hard links. Preserve this root together with the PostgreSQL backup.
+
+For a private S3-compatible bucket, configure:
+
+```dotenv
+STORAGE_BACKEND=S3
+S3_BUCKET=mini-rag-documents
+S3_REGION=us-east-1
+# S3_ENDPOINT_URL=http://127.0.0.1:9000
+```
+
+Provide credentials through the standard AWS environment or instance role.
+For example export AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in the process
+environment. Keep the bucket private and allow the service the required object
+PUT/GET/DELETE operations. Configure the endpoint in trusted server settings.
+The adapter uses conditional PUT with `If-None-Match: *` so the endpoint must
+support conditional writes. See the [S3 PutObject reference](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html).
+Local and S3 adapters share put/open/delete operations for future worker use.
+The current validation uses the real SDK with a local HTTP fixture and SDK
+response stubs. A hosted S3 service has a separate deployment verification step.
+
+Validation and storage I/O run before the metadata transaction. After storage
+succeeds, the API rechecks the access session, role and KB state, then inserts
+document and version together. A known failure before commit rolls back the
+rows and attempts source cleanup. A storage timeout, cleanup failure or
+ambiguous SQL commit can leave an object for reconciliation. The log records
+the generated key. Preserve that object until PostgreSQL availability permits
+checking whether a committed version references it, then remove only confirmed
+unreferenced objects. A repeated successful upload creates a separate document.
+
+Storage backend/root/bucket apply to the objects created by this API. Keep them
+stable for existing data. Legacy migration files retain their original layout.
+Storage migration and crash-recovery reconciliation are operational procedures.
+
+Run from `src/` using disposable PostgreSQL and deterministic fixtures.
+
+```bash
+MR13_INTEGRATION=1 python -m unittest discover -s ../eval -p 'test_document*.py' -v
 ```
 
 ## Staging cutover and rollback (MR-10)
