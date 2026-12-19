@@ -232,7 +232,7 @@ VECTOR_DB_DISTANCE_METHOD="cosine"              # cosine, dot or euclidean
 | `RAG_EXCERPT_MAX_CHARS` | Characters of each excerpt sent to the LLM and returned as a source (min 200, default 4000). Keep it at or above your chunk size |
 | `GENERATION_DEFAULT_MAX_TOKENS`, `GENERATION_DEFAULT_TEMPERATURE` | Defaults for generated answers |
 | `GENERATION_STRUCTURED_OUTPUT` | `true` (default) asks the generation backend to enforce the answer's JSON schema (OpenAI-compatible `json_schema` with `strict`, Cohere `json_object` with a schema). A backend that rejects it is retried once without it and then gets plain requests until restart. The `/answer` response header `X-Structured-Output` is `schema` or `off`. Set `false` for servers that accept the schema but mishandle it |
-| `VECTOR_DB_BACKEND` | Keep `QDRANT` for the app-wide client. [Scoped pgvector retrieval](#scoped-pgvector-retrieval) requires server-selected IDs per request. |
+| `VECTOR_DB_BACKEND` | `QDRANT` by default. Use `PGVECTOR` for [read-only migration staging](#staging-cutover-and-rollback-mr-10). |
 | `VECTOR_DB_PATH` | Folder name under `src/assets/database/` for local (embedded) mode |
 | `VECTOR_DB_URL`, `VECTOR_DB_API_KEY` | Optional server address and key; when the URL is set, the local folder isn't used |
 | `VECTOR_DB_DISTANCE_METHOD` | Similarity metric for new collections: `cosine`, `dot` or `euclidean` |
@@ -497,10 +497,91 @@ Arabic answers, citations and missing-answer behavior between temporary
 Qdrant and the backfilled PostgreSQL fixture. Only test setup publishes the
 disposable versions for retrieval.
 
+## Staging cutover and rollback (MR-10)
+
+Rehearse on an isolated database, copied files and a quiesced legacy snapshot.
+Keep the staging API private because the compatibility routes have no application
+authentication. Record the Git commit, project scope, source file checksums,
+MongoDB backup, Qdrant snapshot and embedding configuration UUID. Pause source
+writes during the final reconciliation. Preserve and test restoration of the
+original backups before any live decision.
+
+Run from `src/` with the migration settings pointed at the isolated target.
+Complete the metadata, file and vector stages above. Match the original
+embedding provider, endpoint and model. Configure the staging environment with:
+
+```dotenv
+DB_BACKEND=POSTGRES
+VECTOR_DB_BACKEND=PGVECTOR
+MIGRATION_READ_ONLY=true
+MIGRATION_EMBEDDING_CONFIG_ID=<verified-configuration-uuid>
+VECTOR_DB_DISTANCE_METHOD=cosine
+```
+
+Retain the MongoDB settings for the offline migration commands. Set
+`DATABASE_URL` to the staging database using its restricted application role.
+Use the same roots and project selection as the preceding stages. Set `CONFIG_ID`
+in your shell to the verified configuration UUID.
+
+```bash
+python -m scripts.validate_migration --embedding-config-id "$CONFIG_ID" --report staging-validation.json
+python -m scripts.migrate_legacy_data --stage-cutover --confirm-staging --embedding-config-id "$CONFIG_ID" --report staging-cutover.json
+python -m uvicorn main:app --host 127.0.0.1 --port 5000
+```
+
+The activation command repeats validation from the source and atomically marks
+the selected complete versions ready, selects the pinned embedding generation,
+and increments each newly activated knowledge base's content epoch. It rejects
+conflicting states and supports repeat invocation on the same selection.
+Keep the run ID and review the report. The API checks active index coverage at
+startup and readiness, and exposes the existing info, search and answer routes
+with scoped PostgreSQL queries. Upload, process and index push (including reset)
+return HTTP 503 while migration read-only mode is enabled. PostgreSQL UUIDs may
+replace legacy chunk IDs in citations. Use the migration ID map for comparison.
+
+Verify `/health/live`, `/health/ready`, index info, bilingual search and answers,
+source filenames/pages/excerpts, unknown projects, and write rejection. Compare
+against the legacy snapshot. Record results and verify the expected project list.
+
+### Rehearse rollback
+
+Stop the staging API and change its environment to:
+
+```dotenv
+DB_BACKEND=MONGODB
+VECTOR_DB_BACKEND=QDRANT
+MIGRATION_READ_ONLY=true
+```
+
+Remove `MIGRATION_EMBEDDING_CONFIG_ID`. Use the original model settings, a
+read-only MongoDB account and the corresponding Qdrant endpoint or an existing
+disposable copy of its stopped local index (set `VECTOR_DB_PATH` to that copy).
+Restart the API on loopback. PostgreSQL is optional during this rollback.
+Readiness requires a readable Mongo project with a populated matching Qdrant
+collection. Repeat the smoke checks and confirm the preserved source and
+staging snapshots. Read-only mode continues to reject the mutation routes.
+
+### Retirement gate
+
+Live activation and eventual removal of MongoDB and Qdrant require explicit user
+approval after reviewed reconciliation and retrieval evaluation, verified backup
+restoration, rollback rehearsal and a defined acceptance window. If PostgreSQL
+ever accepts new writes, reconcile or export those writes before rollback.
+Record the decision and retain the backups and legacy services during the
+rollback window. MR-10 keeps the existing legacy adapters and dependencies,
+and establishes a read-only staging switch. The later ingestion work provides
+the versioned write lifecycle.
+
+Run the isolated rehearsal tests from `src/` with the Compose images available.
+
+```bash
+MR10_INTEGRATION=1 python -m unittest discover -s ../eval -p 'test_cutover*.py' -v
+```
+
 ## Scoped pgvector retrieval
 
-MR-07 adds an async adapter alongside the existing Qdrant client. Public HTTP
-routes still use Qdrant. The adapter shares the SQLAlchemy pool and requires
+MR-07 adds an async adapter alongside the existing Qdrant client. MR-10 enables
+its use by the read-only staging API. The adapter shares the SQLAlchemy pool and requires
 an authorized organization UUID, knowledge base UUID and embedding configuration
 UUID. Resolve them in trusted server code. Authentication and data migration
 are separate tasks.

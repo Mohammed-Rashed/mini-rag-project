@@ -7,6 +7,7 @@ from db.session import postgres_lifespan
 from helpers.config import Settings, get_settings
 from routes import base, data, health, nlp
 from services.mongo_catalog import MongoCatalog
+from services.staging_index import StagingIndex
 from services.postgres_catalog import LEGACY_ORG_ID, PostgresCatalog
 from stores.llm import LLMProviderFactory
 from stores.vectordb import VectorDBProviderFactory
@@ -31,9 +32,15 @@ def configure_llm_clients(app: FastAPI, settings: Settings):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    async with postgres_lifespan(app, settings.DATABASE_URL), AsyncExitStack() as cleanup:
+    rollback = settings.MIGRATION_READ_ONLY and settings.DB_BACKEND == "MONGODB"
+    async with postgres_lifespan(app, None if rollback else settings.DATABASE_URL), AsyncExitStack() as cleanup:
+        app.state.legacy_rollback = rollback
+        cleanup.callback(delattr, app.state, "legacy_rollback")
+        app.state.migration_read_only = settings.MIGRATION_READ_ONLY
+        cleanup.callback(delattr, app.state, "migration_read_only")
         if settings.DB_BACKEND == "POSTGRES":
-            catalog = PostgresCatalog(app.state.postgres_sessions, LEGACY_ORG_ID)
+            catalog = PostgresCatalog(app.state.postgres_sessions, LEGACY_ORG_ID,
+                                      active_config_id=settings.MIGRATION_EMBEDDING_CONFIG_ID)
             await catalog.check_organization()
             app.state.catalog = catalog
         else:
@@ -46,11 +53,19 @@ async def lifespan(app: FastAPI):
         cleanup.callback(delattr, app.state, "catalog")
         configure_llm_clients(app, settings)
 
-        app.vectordb_client = VectorDBProviderFactory(settings).create(provider=settings.VECTOR_DB_BACKEND)
-        if app.vectordb_client is None:
-            raise ValueError(f"Could not create vector DB client for backend '{settings.VECTOR_DB_BACKEND}'")
-        cleanup.callback(app.vectordb_client.disconnect)
-        app.vectordb_client.connect()
+        if settings.VECTOR_DB_BACKEND == "PGVECTOR":
+            # The adapter is scoped to a verified KB on each request, never global.
+            index = StagingIndex(app.state.postgres_sessions, LEGACY_ORG_ID, settings)
+            await index.start()
+            app.state.staging_index = index
+            cleanup.callback(delattr, app.state, "staging_index")
+        else:
+            app.vectordb_client = VectorDBProviderFactory(settings).create(provider=settings.VECTOR_DB_BACKEND)
+            if app.vectordb_client is None:
+                raise ValueError(f"Could not create vector DB client for backend '{settings.VECTOR_DB_BACKEND}'")
+            cleanup.callback(delattr, app, "vectordb_client")
+            cleanup.callback(app.vectordb_client.disconnect)
+            app.vectordb_client.connect()
         yield
 
 

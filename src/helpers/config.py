@@ -1,4 +1,5 @@
 from typing import Literal, Optional
+from uuid import UUID
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -10,6 +11,8 @@ class Settings(BaseSettings):
     File_ALLOWED_TYPES: list
     File_MAX_SIZE: int
     File_DEFAULT_CHUNK_SIZE: int
+    MIGRATION_READ_ONLY: bool = False
+    MIGRATION_EMBEDDING_CONFIG_ID: Optional[UUID] = None
     DB_BACKEND: Literal["MONGODB", "POSTGRES"] = "MONGODB"
     MONGO_URL: Optional[str] = None
     MONGO_DB_NAME: Optional[str] = None
@@ -21,6 +24,15 @@ class Settings(BaseSettings):
             raise ValueError("POSTGRES requires DATABASE_URL")
         if self.DB_BACKEND == "MONGODB" and not (self.MONGO_URL and self.MONGO_DB_NAME):
             raise ValueError("MONGODB requires MONGO_URL and MONGO_DB_NAME")
+        if self.VECTOR_DB_BACKEND == "PGVECTOR":
+            if self.DB_BACKEND != "POSTGRES" or not self.MIGRATION_READ_ONLY:
+                raise ValueError("PGVECTOR staging requires read-only POSTGRES")
+            if not self.MIGRATION_EMBEDDING_CONFIG_ID:
+                raise ValueError("Pin MIGRATION_EMBEDDING_CONFIG_ID for staging")
+            if self.EMBEDDING_MODEL_SIZE not in (None, 1024) or self.VECTOR_DB_DISTANCE_METHOD.lower() != "cosine":
+                raise ValueError("PGVECTOR requires 1024 dimensions and cosine distance")
+        elif self.MIGRATION_EMBEDDING_CONFIG_ID:
+            raise ValueError("MIGRATION_EMBEDDING_CONFIG_ID requires PGVECTOR")
         return self
 
     # LLM settings (defaults let an existing .env keep working)

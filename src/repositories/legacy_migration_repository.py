@@ -1,5 +1,6 @@
-"""Insert-only import of a verified batch and its checkpoint in one transaction."""
+"""Insert-only legacy import and explicit, transactional staging activation."""
 from collections import Counter
+from hashlib import sha256
 
 from sqlalchemy import and_, func, or_, select, tuple_
 
@@ -10,6 +11,10 @@ from models.relational import (
 
 
 MODELS = {"project": KnowledgeBase, "asset": Document, "version": DocumentVersion, "chunk": Chunk}
+
+
+class StagingConflict(Exception):
+    """The target no longer matches the verified, unpublished import."""
 
 
 def natural_key(entity, fields):
@@ -104,6 +109,66 @@ class LegacyMigrationRepository:
                     target_uuid=r.target_id, checksum=r.checksum,
                 ) for r in rows)
             return outcomes
+
+    async def stage_cutover(self, config_id, kb_ids, versions, chunks):
+        """Only publish complete version-one copies. Conflicts abort the whole selection."""
+        if not kb_ids or {row["kb_id"] for row in versions.values()} != kb_ids:
+            raise StagingConflict
+        async with self.sessions.begin() as session:
+            # Lock parents first. Concurrent inserts must also satisfy the scoped FKs.
+            async def locked(model, scope):
+                query = select(model).where(
+                    model.org_id == LEGACY_ORG_ID, scope.in_(kb_ids)
+                ).order_by(model.id).with_for_update()
+                return {row.id: row for row in await session.scalars(query)}
+
+            projects = await locked(KnowledgeBase, KnowledgeBase.id)
+            documents = await locked(Document, Document.kb_id)
+            stored = await locked(DocumentVersion, DocumentVersion.kb_id)
+            if (projects.keys() != kb_ids or stored.keys() != versions.keys()
+                    or documents.keys() != {row["document_id"] for row in versions.values()}):
+                raise StagingConflict
+
+            # Check the exact chunk identities and text again inside the publication transaction.
+            query = (
+                select(Chunk.version_id, Chunk.id, Chunk.text, ChunkEmbedding.chunk_id)
+                .outerjoin(ChunkEmbedding, and_(
+                    ChunkEmbedding.org_id == Chunk.org_id, ChunkEmbedding.kb_id == Chunk.kb_id,
+                    ChunkEmbedding.chunk_id == Chunk.id, ChunkEmbedding.embedding_config_id == config_id,
+                    func.vector_norm(ChunkEmbedding.embedding) > 0,
+                ))
+                .where(Chunk.org_id == LEGACY_ORG_ID, Chunk.kb_id.in_(kb_ids))
+                .with_for_update(read=True, of=Chunk)
+            )
+            count = 0
+            async for version_id, key, text, embedded in await session.stream(query):
+                if embedded is None or chunks.get(version_id, {}).get(key) != sha256(text.encode()).digest():
+                    raise StagingConflict
+                count += 1
+            if count != sum(len(batch) for batch in chunks.values()):
+                raise StagingConflict
+
+            for key, version in stored.items():
+                document = documents[version.document_id]
+                if (any(getattr(version, field) != value for field, value in versions[key].items())
+                        or document.checksum != version.checksum or not chunks.get(key)):
+                    raise StagingConflict
+                state = (document.active_version_id, document.status, version.state)
+                current = projects[version.kb_id].active_embedding_config_id
+                if current == config_id and state == (key, "READY", "READY"):
+                    continue
+                if current is not None or state != (None, "UPLOADED", "UPLOADED"):
+                    raise StagingConflict
+                document.active_version_id = key
+                document.status = version.state = "READY"
+
+            activated = 0
+            for kb in projects.values():
+                if kb.active_embedding_config_id is None:
+                    kb.active_embedding_config_id = config_id
+                    kb.content_epoch += 1
+                    activated += 1
+            return activated
 
     async def has_active_config(self, kb_ids):
         async with self.sessions() as session:

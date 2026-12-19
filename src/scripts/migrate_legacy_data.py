@@ -17,6 +17,7 @@ from pymongo.errors import PyMongoError
 from sqlalchemy.exc import SQLAlchemyError
 
 from db.session import postgres_pool
+from helpers.config import get_settings
 from models.relational import LEGACY_ORG_ID
 from repositories.legacy_migration_repository import LegacyMigrationRepository
 from services.legacy_files import LegacyFiles
@@ -37,7 +38,7 @@ def arguments(argv, *, validate_only=False):
     parser = argparse.ArgumentParser(description=description, allow_abbrev=False)
     if validate_only:
         parser.set_defaults(mode="validate", resume=False, confirm_import=False, source_only=False,
-                            max_chunks=None)
+                            max_chunks=None, confirm_staging=False)
     else:
         modes = parser.add_mutually_exclusive_group(required=True)
         for mode, help_text in (
@@ -46,9 +47,11 @@ def arguments(argv, *, validate_only=False):
             ("import-files", "copy files for reconciled documents"),
             ("reembed", "stage missing vectors for verified chunks"),
             ("validate", "compare the source with imported metadata and files"),
+            ("stage-cutover", "activate verified copies on an isolated staging target"),
         ):
             modes.add_argument("--" + mode, action="store_const", const=mode, dest="mode", help=help_text)
         parser.add_argument("--max-chunks", type=int, help="cap attempted embedding inputs per run")
+        parser.add_argument("--confirm-staging", action="store_true", help="confirm isolated staging activation")
         parser.add_argument("--confirm-import", action="store_true", help="confirm the selected write operation")
         parser.add_argument("--resume", action="store_true", help="verify and skip matching rows or files")
         parser.add_argument("--source-only", action="store_true", help="preview without connecting to PostgreSQL")
@@ -65,8 +68,13 @@ def arguments(argv, *, validate_only=False):
             parser.error("--reembed requires --embedding-config-id and a positive --max-chunks")
     elif args.max_chunks is not None:
         parser.error("--max-chunks requires --reembed")
-    if args.embedding_config_id and (args.source_only or args.mode not in ("dry-run", "validate", "reembed")):
-        parser.error("vector checks require a target and --dry-run, --validate or --reembed")
+    if args.mode == "stage-cutover":
+        if not args.confirm_staging or not args.embedding_config_id:
+            parser.error("--stage-cutover requires --confirm-staging and --embedding-config-id")
+    elif args.confirm_staging:
+        parser.error("--confirm-staging requires --stage-cutover")
+    if args.embedding_config_id and (args.source_only or args.mode in ("import-metadata", "import-files")):
+        parser.error("vector checks require a target and a vector migration mode")
     if writing and not args.confirm_import:
         parser.error("writes require --confirm-import")
     if not writing and (args.resume or args.confirm_import):
@@ -110,6 +118,14 @@ async def migrate(args, settings, files):
                 report = await migration.run()
                 if args.embedding_config_id:
                     await VectorBackfill(migration, args.embedding_config_id, args.max_chunks).run()
+                if args.mode == "stage-cutover" and not report["errors"]:
+                    try:
+                        staging = get_settings()
+                    except ValueError:
+                        # Preserve the validation run and never echo settings or credentials.
+                        migration.error("staging", None, "staging_config_mismatch")
+                    else:
+                        await migration.stage_cutover(staging, args.embedding_config_id)
                 return report
             except (PyMongoError, SQLAlchemyError, asyncpg.PostgresError, OSError, asyncio.TimeoutError) as exc:
                 # Preserve the committed batches in a partial report so a retry is auditable.

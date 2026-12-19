@@ -21,9 +21,11 @@ def _file(document: Document, version: DocumentVersion) -> FileRef:
 class PostgresCatalog:
     """Bind the organization on the server. Each operation owns a short session."""
 
-    def __init__(self, sessions: async_sessionmaker[AsyncSession], org_id: UUID):
+    def __init__(self, sessions: async_sessionmaker[AsyncSession], org_id: UUID,
+                 *, active_config_id: Optional[UUID] = None):
         self.sessions = sessions
         self.org_id = org_id
+        self.active_config_id = active_config_id
 
     async def check_organization(self) -> None:
         async with self.sessions() as session:
@@ -37,6 +39,8 @@ class PostgresCatalog:
     async def get_project(self, project_id: str) -> Optional[ProjectRef]:
         async with self.sessions() as session:
             kb = await ProjectRepository(session, self.org_id).find(project_id)
+            if kb and self.active_config_id and kb.active_embedding_config_id != self.active_config_id:
+                return None
             return _project(kb) if kb else None
 
     async def register_upload(self, project_id: str, *, file_id: str, original_name: str,

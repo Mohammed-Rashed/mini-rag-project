@@ -7,6 +7,7 @@ from uuid import uuid4
 from bson import ObjectId
 
 from models.enums.DataBaseEnum import DataBaseEnum
+from repositories.legacy_migration_repository import StagingConflict
 from .legacy_files import LegacyFileError
 from .legacy_records import InvalidRecord, asset_rows, chunk_row, legacy_id, project_row
 
@@ -179,6 +180,26 @@ class LegacyMigration:
         except LegacyFileError as exc:
             self.counts["files"]["failed"] += 1
             self.error("asset", first.legacy_id, str(exc))
+
+    async def stage_cutover(self, settings, config_id):
+        vectors = self.report["vectors"]
+        if (self.mode != "stage-cutover" or self.report["errors"]
+                or not isinstance(vectors, dict) or not vectors.get("complete")
+                or vectors["embedding_config_id"] != str(config_id)
+                or settings.MIGRATION_EMBEDDING_CONFIG_ID != config_id
+                or settings.EMBEDDING_BACKEND != vectors["provider"]
+                or settings.EMBEDDING_MODEL_ID != vectors["model"]):
+            self.error("staging", None, "staging_config_mismatch")
+            return
+        try:
+            activated = await self.repo.stage_cutover(
+                config_id, {p.target_id for p in self.projects.values()},
+                {v.target_id: v.values for v in self.assets.values()}, self.verified_chunks,
+            )
+        except StagingConflict:
+            self.error("staging", None, "staging_conflict")
+            return
+        self.report["staging"] = {"activated": activated, "projects": len(self.projects)}
 
     async def run(self):
         self.remaining = await self.repo.inventory() if self.repo else set()

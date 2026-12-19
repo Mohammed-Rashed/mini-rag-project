@@ -7,8 +7,11 @@ class BaseController:
        self.base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # src/
        self.database_dir = os.path.join(self.base_dir, "assets", "database")
 
-    def get_database_path(self, db_name: str) -> str:
-        """Folder for a local database (e.g. an embedded vector DB), created if missing."""
+    def get_database_path(self, db_name: str, *, create: bool = True) -> str:
+        """A rollback must open an existing index copy, never initialize a new one."""
         database_path = os.path.join(self.database_dir, db_name)
-        os.makedirs(database_path, exist_ok=True)
+        if create:
+            os.makedirs(database_path, exist_ok=True)
+        elif not os.path.isdir(database_path) or not os.listdir(database_path):
+            raise ValueError("Read-only migration requires an existing vector database")
         return database_path

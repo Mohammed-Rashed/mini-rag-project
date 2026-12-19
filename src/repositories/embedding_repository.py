@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Tuple
 from uuid import UUID
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +13,40 @@ from models.relational import (
 from stores.vectordb.schemes import VectorScope
 
 DIMENSION = ChunkEmbedding.embedding.type.dim
+
+
+async def staged_counts(session, org_id, config_id, provider, model, preprocessing_version, kb_id=None):
+    """Count only a fully covered active generation. Outer joins retain missing rows."""
+    ready = and_(Document.status == "READY", DocumentVersion.state == "READY",
+                 ChunkEmbedding.chunk_id.is_not(None), func.vector_norm(ChunkEmbedding.embedding) > 0)
+    query = (
+        select(KnowledgeBase.id, func.count(), func.count().filter(ready))
+        .select_from(KnowledgeBase)
+        .join(Organization, Organization.id == KnowledgeBase.org_id)
+        .join(EmbeddingConfig, EmbeddingConfig.id == KnowledgeBase.active_embedding_config_id)
+        .outerjoin(Document, and_(Document.org_id == KnowledgeBase.org_id,
+                                  Document.kb_id == KnowledgeBase.id))
+        .outerjoin(DocumentVersion, and_(DocumentVersion.org_id == Document.org_id,
+                                        DocumentVersion.kb_id == Document.kb_id,
+                                        DocumentVersion.document_id == Document.id,
+                                        DocumentVersion.id == Document.active_version_id))
+        .outerjoin(Chunk, and_(Chunk.org_id == DocumentVersion.org_id,
+                               Chunk.kb_id == DocumentVersion.kb_id,
+                               Chunk.version_id == DocumentVersion.id))
+        .outerjoin(ChunkEmbedding, and_(ChunkEmbedding.org_id == Chunk.org_id,
+                                        ChunkEmbedding.kb_id == Chunk.kb_id,
+                                        ChunkEmbedding.chunk_id == Chunk.id,
+                                        ChunkEmbedding.embedding_config_id == EmbeddingConfig.id))
+        .where(Organization.status == "ACTIVE", KnowledgeBase.org_id == org_id,
+               EmbeddingConfig.id == config_id, EmbeddingConfig.provider == provider,
+               EmbeddingConfig.model == model, EmbeddingConfig.dimension == DIMENSION,
+               EmbeddingConfig.distance == "cosine", EmbeddingConfig.preprocessing_version == preprocessing_version)
+        .group_by(KnowledgeBase.id)
+    )
+    if kb_id is not None:
+        query = query.where(KnowledgeBase.id == kb_id)
+    rows = await session.execute(query)
+    return {key: valid if total == valid else 0 for key, total, valid in rows}
 
 
 @dataclass(frozen=True)

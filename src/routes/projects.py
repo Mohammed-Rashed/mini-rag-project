@@ -7,6 +7,11 @@ from models import ResponseSignal
 from services.catalog import Catalog, ProjectRef
 
 
+def require_writable(request: Request) -> None:
+    if getattr(request.app.state, "migration_read_only", False):
+        raise HTTPException(status_code=503, detail="Writes paused for migration")
+
+
 def validate_project_id(project_id: str) -> None:
     if not project_id.isalnum():
         raise HTTPException(

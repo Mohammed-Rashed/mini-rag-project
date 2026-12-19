@@ -38,7 +38,9 @@ class VectorDBProviderFactory:
             if not self.config.VECTOR_DB_URL:
                 # Imported here to avoid a circular import (controller -> stores.vectordb).
                 from controller.BaseController import BaseController
-                db_path = BaseController().get_database_path(db_name=self.config.VECTOR_DB_PATH)
+                db_path = BaseController().get_database_path(
+                    db_name=self.config.VECTOR_DB_PATH, create=not getattr(self.config, "MIGRATION_READ_ONLY", False),
+                )
 
             return QdrantDBProvider(
                 db_path=db_path,

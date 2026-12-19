@@ -49,7 +49,8 @@ class MongoCatalog:
         return _project(project), _file(asset)
 
     async def files(self, project: ProjectRef, file_id: Optional[str] = None) -> List[FileRef]:
-        assets = await AssetModel.create_instance(self.db_client)
+        # A citation lookup must not create indexes, including during rollback.
+        assets = AssetModel(self.db_client)
         project_id = ObjectId(project.id)
         if file_id:
             asset = await assets.get_asset_record(project_id, file_id)

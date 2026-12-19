@@ -1,17 +1,17 @@
 import logging
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from itertools import count
 from pathlib import PureWindowsPath
 from time import perf_counter
 
-from fastapi import APIRouter, Request, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from controller.NLPController import NLPController
 from models import ResponseSignal
-from .projects import get_catalog, get_project as _get_project, project_not_found
+from .projects import get_catalog, get_project as _get_project, project_not_found, require_writable
 from .schemes.nlp import AnswerRequest, AnswerResponse, AnswerSource, PushRequest, SearchRequest
 
 logger = logging.getLogger("uvicorn.error")
@@ -25,13 +25,13 @@ nlp_router = APIRouter(
 
 def _get_nlp_controller(request: Request) -> NLPController:
     return NLPController(
-        vectordb_client=request.app.vectordb_client,
+        vectordb_client=getattr(request.app, "vectordb_client", None),
         generation_client=request.app.generation_client,
         embedding_client=request.app.embedding_client,
     )
 
 
-@nlp_router.post("/index/push/{project_id}")
+@nlp_router.post("/index/push/{project_id}", dependencies=[Depends(require_writable)])
 async def index_project(request: Request, project_id: str, push_request: PushRequest):
     project = await _get_project(request, project_id)
     if project is None:
@@ -87,9 +87,12 @@ async def get_project_index_info(request: Request, project_id: str):
     project = await _get_project(request, project_id)
     if project is None:
         return project_not_found()
-    nlp_controller = _get_nlp_controller(request)
-
-    collection_info = await run_in_threadpool(nlp_controller.get_vector_db_collection_info, project=project)
+    index = getattr(request.app.state, "staging_index", None)
+    if index is not None:
+        collection_info = await index.info(project)
+    else:
+        nlp_controller = _get_nlp_controller(request)
+        collection_info = await run_in_threadpool(nlp_controller.get_vector_db_collection_info, project=project)
     if collection_info is None:
         return JSONResponse(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -104,6 +107,15 @@ async def get_project_index_info(request: Request, project_id: str):
     )
 
 
+async def _search(request, controller, project, text, limit, measure=nullcontext):
+    index = getattr(request.app.state, "staging_index", None)
+    if index is not None:
+        return await index.search(project, controller.embedding_client, text, limit or 5)
+    return await run_in_threadpool(
+        controller.search_vector_db_collection, project=project, text=text, limit=limit, measure=measure,
+    )
+
+
 @nlp_router.post("/index/search/{project_id}")
 async def search_project_index(request: Request, project_id: str, search_request: SearchRequest):
     project = await _get_project(request, project_id)
@@ -111,12 +123,7 @@ async def search_project_index(request: Request, project_id: str, search_request
         return project_not_found()
     nlp_controller = _get_nlp_controller(request)
 
-    results = await run_in_threadpool(
-        nlp_controller.search_vector_db_collection,
-        project=project,
-        text=search_request.text,
-        limit=search_request.limit,
-    )
+    results = await _search(request, nlp_controller, project, search_request.text, search_request.limit)
     if results is None:
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -170,11 +177,7 @@ async def _answer(request, response, project_id, answer_request, measure, tag):
                  else settings.RAG_SCORE_THRESHOLD)
     retrieval_start = perf_counter()
     with measure("retrieval"):
-        documents = await run_in_threadpool(
-            nlp_controller.search_vector_db_collection,
-            project=project, text=question, limit=top_k,
-            measure=measure,
-        )
+        documents = await _search(request, nlp_controller, project, question, top_k, measure)
     timing = f"retrieval;dur={(perf_counter() - retrieval_start) * 1000:.1f}"
     templates = nlp_controller.templates_for_question(question)
     headers = {"X-Prompt-Version": templates.get("rag", "PROMPT_VERSION")}
@@ -197,8 +200,10 @@ async def _answer(request, response, project_id, answer_request, measure, tag):
     answer = None
     sources = []
     if documents:
-        with measure("source_metadata"):
-            documents = await _resolve_sources(request, project, documents)
+        # The scoped SQL query already resolves names and pages for the active version.
+        if getattr(request.app.state, "staging_index", None) is None:
+            with measure("source_metadata"):
+                documents = await _resolve_sources(request, project, documents)
         usage = {}
         generation_start = perf_counter()
         with measure("generation"):
@@ -274,7 +279,7 @@ def _build_citations(sources):
             chunk_id=str(document.metadata.get("chunk_id") or document.id),
             text=document.text,
             file_name=document.metadata["file_name"],
-            page=document.metadata["display_page"],
+            page=document.metadata.get("display_page"),
         )
         for document in sources
     ]
