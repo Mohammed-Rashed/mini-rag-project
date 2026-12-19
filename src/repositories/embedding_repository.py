@@ -45,15 +45,22 @@ class EmbeddingRepository:
         )
         return await session.scalar(query) is not None
 
-    async def insert_many(self, session: AsyncSession, records: Dict[UUID, Tuple[str, List[float]]]) -> int:
+    async def insert_many(self, session: AsyncSession, records: Dict[UUID, Tuple[str, List[float]]],
+                          *, require_unpublished: bool = False) -> int:
         # Staging a generation must not publish it. Verify chunk ownership and text
         # before inserting anything, including IDs that might already have a vector.
         query = (
             self._scoped(Chunk.id, Chunk.text)
             .join(Chunk, and_(Chunk.org_id == KnowledgeBase.org_id, Chunk.kb_id == KnowledgeBase.id))
             .where(Chunk.id.in_(records.keys()))
-            .with_for_update(read=True, of=Chunk)
         )
+        locked = [Chunk]
+        if require_unpublished:
+            # A legacy backfill must not extend a live generation. Recheck after
+            # the provider call and block publication until this batch commits.
+            query = query.where(KnowledgeBase.active_embedding_config_id.is_(None))
+            locked.append(KnowledgeBase)
+        query = query.with_for_update(read=True, of=locked)
         stored = dict((await session.execute(query)).all())
         if stored != {key: text for key, (text, _) in records.items()}:
             raise ValueError("Chunk batch does not match its scope, configuration or text")

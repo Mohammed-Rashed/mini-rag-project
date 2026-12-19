@@ -20,8 +20,7 @@ from repositories.legacy_migration_repository import LegacyMigrationRepository
 from scripts.migrate_legacy_data import main
 
 
-@unittest.skipUnless(os.getenv("MR08_INTEGRATION") == "1", "requires local Docker images")
-class LegacyMigrationTests(PostgresFixture, unittest.TestCase):
+class MigrationFixture(PostgresFixture):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -48,6 +47,7 @@ class LegacyMigrationTests(PostgresFixture, unittest.TestCase):
         self.source = self.root / "source"
         self.source.mkdir()
         self.target = self.root / "target"
+        self.env = {}
 
     def seed(self, project, *, pdf=False):
         owner = self.db.projects.insert_one({"project_id": project}).inserted_id
@@ -91,7 +91,7 @@ class LegacyMigrationTests(PostgresFixture, unittest.TestCase):
         before = self.source_snapshot()
         with patch.dict(os.environ, {
             "MONGO_URL": self.mongo_url, "MONGO_DB_NAME": self.db.name,
-            "DATABASE_URL": self.app_url,
+            "DATABASE_URL": self.app_url, **self.env,
         }, clear=True), patch("sys.stderr", new_callable=io.StringIO):
             try:
                 code = main(args)
@@ -115,6 +115,9 @@ class LegacyMigrationTests(PostgresFixture, unittest.TestCase):
                    (SELECT count(*) FROM legacy_id_map), (SELECT count(*) FROM chunk_embeddings)
         """)
 
+
+@unittest.skipUnless(os.getenv("MR08_INTEGRATION") == "1", "requires local Docker images")
+class LegacyMigrationTests(MigrationFixture, unittest.TestCase):
     def test_preview_confirmed_import_resume_and_validation(self):
         files = [self.seed("Alpha"), self.seed("Beta", pdf=True)]
         preview = self.invoke("--dry-run")

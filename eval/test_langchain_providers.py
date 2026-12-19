@@ -54,6 +54,24 @@ class LangChainProviderTests(unittest.IsolatedAsyncioTestCase):
         self.factory = LLMProviderFactory(self.config)
 
     @patch(OPENAI)
+    @patch(COHERE)
+    async def test_backfill_can_disable_sdk_retries_without_changing_defaults(self, cohere_sdk, openai_sdk):
+        self.factory.create("OPENAI")
+        self.assertNotIn("max_retries", openai_sdk.call_args.kwargs)
+        factory = LLMProviderFactory(self.config, max_retries=0)
+        factory.create("OPENAI")
+        self.assertEqual(openai_sdk.call_args.kwargs["max_retries"], 0)
+
+        self.config.EMBEDDING_MODEL_ID = "embed-v4.0"
+        self.config.EMBEDDING_MODEL_SIZE = 2
+        embed = cohere_sdk.return_value.embed
+        embed.return_value.embeddings.float_ = [[0.5, 0.5]]
+        await factory.create("COHERE").aembed_documents(["document"])
+        self.assertEqual(embed.call_args.kwargs["request_options"], {
+            "additional_body_parameters": {"output_dimension": 2}, "max_retries": 0,
+        })
+
+    @patch(OPENAI)
     async def test_chat_messages_token_usage_and_model_binding(self, sdk):
         chat = self.factory.create("OPENAI", for_generation=True)
         self.assertIsInstance(chat, BaseChatModel)
@@ -158,6 +176,22 @@ class LangChainProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(create.call_args.kwargs["input"], ["سؤال"])
         self.assertEqual(await model.aembed_documents([]), [])
         self.assertEqual(create.call_count, 2)
+
+    def test_backfill_sdk_does_not_retry_rate_limits(self):
+        factory = LLMProviderFactory(self.config, max_retries=0)
+        cohere_client = cohere.ClientV2
+        for backend, sdk in (("OPENAI", OPENAI), ("COHERE", COHERE)):
+            respond = Mock(side_effect=lambda _: httpx.Response(429, json={"message": "limited"}))
+            with self.subTest(backend=backend), httpx.Client(transport=httpx.MockTransport(respond)) as client:
+                def create_client(**kwargs):
+                    if backend == "OPENAI":
+                        return OpenAI(http_client=client, **kwargs)
+                    return cohere_client(httpx_client=client, **kwargs)
+
+                with patch(sdk, side_effect=create_client), self.assertLogs(level="ERROR"):
+                    with self.assertRaises(ProviderError):
+                        factory.create(backend).embed_documents(["document"])
+                self.assertEqual(respond.call_count, 1)
 
     def test_cohere_sdk_query_document_types_and_output_dimension(self):
         requests = []

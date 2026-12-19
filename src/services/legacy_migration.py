@@ -1,5 +1,6 @@
 """Read MongoDB in dependency order and checkpoint complete SQL batches."""
-from collections import Counter
+from collections import Counter, defaultdict
+from hashlib import sha256
 from itertools import islice
 from uuid import uuid4
 
@@ -18,7 +19,8 @@ COLLECTIONS = {
 
 
 class LegacyMigration:
-    def __init__(self, db, files, repository, *, mode, batch_size, resume=False, project_ids=()):
+    def __init__(self, db, files, repository, *, mode, batch_size, resume=False, project_ids=(),
+                 check_vectors=False):
         self.db = db
         self.source = "mongodb:" + db.name
         self.files = files
@@ -29,6 +31,9 @@ class LegacyMigration:
         self.project_ids = set(project_ids)
         self.projects = {}
         self.assets = {}
+        # Vector work requires an exact match, even for a read-only vector preview.
+        self.check_vectors = check_vectors
+        self.verified_chunks = defaultdict(dict)
         self.counts = {key: Counter() for key in ("source", "planned", "matched", "inserted", "files")}
         self.report = {
             "run_id": str(uuid4()), "mode": mode, "source_system": self.source,
@@ -126,13 +131,13 @@ class LegacyMigration:
                 raise LegacyFileError("resume_required")
             copied = self.files.copy(project_id, file_id, checksum)
             return "copied" if copied else "matched"
-        if existing is None and self.mode == "validate":
+        if existing is None and (self.mode == "validate" or self.check_vectors):
             raise LegacyFileError("missing_target_file")
         return "matched" if existing else "planned"
 
     def _record(self, group, state):
         first = group[0]
-        if state == "planned" and self.mode in ("import-files", "validate"):
+        if state == "planned" and (self.mode in ("import-files", "validate") or self.check_vectors):
             state = "missing_metadata"
         if state == "matched" and self.mode == "import-metadata" and not self.resume:
             state = "resume_required"
@@ -160,6 +165,10 @@ class LegacyMigration:
         stats = self.report["projects"][str(kb)]
         if first.entity == "chunk":
             stats["chunks"] += 1
+            if self.check_vectors:
+                # Keep only verified identities and digests, never the full corpus in memory.
+                chunks = self.verified_chunks[first.values["version_id"]]
+                chunks[first.target_id] = sha256(first.values["text"].encode()).digest()
             return
         stats["assets"] += 1
         version = group[-1]

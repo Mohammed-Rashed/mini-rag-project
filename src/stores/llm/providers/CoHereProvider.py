@@ -12,8 +12,10 @@ class CoHereProvider(LLMInterface):
                  default_generation_max_output_tokens: int = 1000,
                  default_generation_temperature: float = 0.1,
                  timeout: float = 60,
+                 max_retries: int = None,
                  ):
         self.api_key = api_key
+        self.max_retries = max_retries
 
         self.default_input_max_characters = default_input_max_characters
         self.default_generation_max_output_tokens = default_generation_max_output_tokens
@@ -145,6 +147,8 @@ class CoHereProvider(LLMInterface):
             request["request_options"] = {
                 "additional_body_parameters": {"output_dimension": self.embedding_size}
             }
+        if self.max_retries is not None:
+            request.setdefault("request_options", {})["max_retries"] = self.max_retries
         try:
             response = self.client.embed(**request)
         except (ApiError, httpx.HTTPError):

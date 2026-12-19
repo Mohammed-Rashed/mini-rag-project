@@ -10,8 +10,9 @@ from .providers import OpenAIProvider, CoHereProvider
 
 
 class LLMProviderFactory:
-    def __init__(self, config):
+    def __init__(self, config, *, max_retries: Optional[int] = None):
         self.config = config
+        self.max_retries = max_retries
         self.logger = logging.getLogger(__name__)
 
     def create(self, provider: str, *, for_generation: bool = False) -> Optional[Union[BaseChatModel, Embeddings]]:
@@ -54,6 +55,7 @@ class LLMProviderFactory:
 
             return CoHereProvider(
                 api_key=self.config.COHERE_API_KEY,
+                max_retries=self.max_retries,
                 timeout=self.config.LLM_TIMEOUT_SECONDS,
                 default_input_max_characters=self.config.INPUT_DEFAULT_MAX_CHARACTERS,
                 default_generation_max_output_tokens=self.config.GENERATION_DEFAULT_MAX_TOKENS,
@@ -67,6 +69,7 @@ class LLMProviderFactory:
         return OpenAIProvider(
             api_key=api_key,
             api_url=api_url,
+            max_retries=self.max_retries,
             timeout=self.config.LLM_TIMEOUT_SECONDS,
             default_input_max_characters=self.config.INPUT_DEFAULT_MAX_CHARACTERS,
             default_generation_max_output_tokens=self.config.GENERATION_DEFAULT_MAX_TOKENS,

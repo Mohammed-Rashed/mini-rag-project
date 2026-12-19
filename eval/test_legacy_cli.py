@@ -30,6 +30,28 @@ class MigrationCliTests(unittest.TestCase):
             self.assertFalse((root / "out.json").exists())
             connect.assert_not_called()
 
+    def test_backfill_requires_confirmation_budget_and_pinned_target(self):
+        config = ["--embedding-config-id", "f7da0d07-54a3-4354-bf00-f1ed4798e66f"]
+        confirmed = ["--reembed", "--confirm-import"]
+        with patch.object(cli, "MongoClient") as connect:
+            for options in (
+                ["--reembed", *config, "--max-chunks", "1"],
+                [*confirmed, "--max-chunks", "1"], [*confirmed, *config],
+                [*confirmed, *config, "--max-chunks", "0"],
+                ["--dry-run", *config, "--source-only"],
+                ["--import-files", "--confirm-import", *config],
+                ["--validate", *config, "--max-chunks", "1"],
+                ["--validate", "--embedding-config-id", "invalid"],
+            ):
+                with self.subTest(options=options), patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                    cli.main(options)
+            connect.assert_not_called()
+        args = cli.arguments([*confirmed, *config, "--max-chunks", "3", "--resume"])
+        self.assertEqual((args.mode, args.max_chunks, str(args.embedding_config_id)), ("reembed", 3, config[1]))
+        self.assertEqual(cli.arguments(config, validate_only=True).mode, "validate")
+        with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            validate_migration.main([*confirmed, *config, "--max-chunks", "1"])
+
     def test_validation_entry_point_is_read_only(self):
         with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
             validate_migration.main(["--import-files", "--confirm-import"])

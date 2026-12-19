@@ -40,7 +40,7 @@ class PgVectorProvider(ScopedVectorDBInterface):
         async with self.sessions() as session:
             return await self.repository.is_active(session)
 
-    async def insert_many(self, records: List[VectorRecord]) -> int:
+    async def insert_many(self, records: List[VectorRecord], *, require_unpublished: bool = False) -> int:
         if not records:
             return 0
         batch = {}
@@ -51,7 +51,7 @@ class PgVectorProvider(ScopedVectorDBInterface):
             _validate_vector(record.vector)
             batch[chunk_id] = (record.text, record.vector)
         async with self.sessions.begin() as session:
-            return await self.repository.insert_many(session, batch)
+            return await self.repository.insert_many(session, batch, require_unpublished=require_unpublished)
 
     async def search_by_vector(self, vector: List[float], limit: int = 5) -> List[RetrievedDocument]:
         if type(limit) is not int or not 1 <= limit <= 100:

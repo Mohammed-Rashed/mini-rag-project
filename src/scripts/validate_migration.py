@@ -1,4 +1,4 @@
-"""Read-only reconciliation of the MR-08 metadata and files."""
+"""Read-only reconciliation of metadata, files and optionally staged embeddings."""
 from .migrate_legacy_data import main as run_migration
 
 

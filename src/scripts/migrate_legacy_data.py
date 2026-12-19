@@ -1,4 +1,4 @@
-"""Preview, import or reconcile legacy metadata and files. Run from src/."""
+"""Preview, import or reconcile legacy metadata, files and vectors. Run from src/."""
 import argparse
 import asyncio
 import json
@@ -7,6 +7,7 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Optional
+from uuid import UUID
 
 import asyncpg
 from pydantic import SecretStr
@@ -20,6 +21,7 @@ from models.relational import LEGACY_ORG_ID
 from repositories.legacy_migration_repository import LegacyMigrationRepository
 from services.legacy_files import LegacyFiles
 from services.legacy_migration import LegacyMigration
+from services.vector_backfill import VectorBackfill
 
 
 class MigrationSettings(BaseSettings):
@@ -31,29 +33,40 @@ class MigrationSettings(BaseSettings):
 
 
 def arguments(argv, *, validate_only=False):
-    description = "Check imported metadata and files without modifying them." if validate_only else __doc__
+    description = "Check imported metadata, files and optionally vectors." if validate_only else __doc__
     parser = argparse.ArgumentParser(description=description, allow_abbrev=False)
     if validate_only:
-        parser.set_defaults(mode="validate", resume=False, confirm_import=False, source_only=False)
+        parser.set_defaults(mode="validate", resume=False, confirm_import=False, source_only=False,
+                            max_chunks=None)
     else:
         modes = parser.add_mutually_exclusive_group(required=True)
         for mode, help_text in (
             ("dry-run", "preview mappings and checksums without writing data"),
             ("import-metadata", "insert metadata and ID mappings in PostgreSQL"),
             ("import-files", "copy files for reconciled documents"),
+            ("reembed", "stage missing vectors for verified chunks"),
             ("validate", "compare the source with imported metadata and files"),
         ):
             modes.add_argument("--" + mode, action="store_const", const=mode, dest="mode", help=help_text)
+        parser.add_argument("--max-chunks", type=int, help="cap attempted embedding inputs per run")
         parser.add_argument("--confirm-import", action="store_true", help="confirm the selected write operation")
         parser.add_argument("--resume", action="store_true", help="verify and skip matching rows or files")
         parser.add_argument("--source-only", action="store_true", help="preview without connecting to PostgreSQL")
+    parser.add_argument("--embedding-config-id", type=UUID, help="pin the PostgreSQL embedding generation")
     parser.add_argument("--project-id", action="append", default=[], help="limit to a public project ID, repeatable")
     parser.add_argument("--files-root", type=Path, default=Path("assets/files/projects"))
     parser.add_argument("--target-root", type=Path)
     parser.add_argument("--batch-size", type=int, default=100)
     parser.add_argument("--report", type=Path, help="JSON report path, defaults to stdout")
     args = parser.parse_args(argv)
-    writing = args.mode in ("import-metadata", "import-files")
+    writing = args.mode in ("import-metadata", "import-files", "reembed")
+    if args.mode == "reembed":
+        if not args.embedding_config_id or args.max_chunks is None or args.max_chunks < 1:
+            parser.error("--reembed requires --embedding-config-id and a positive --max-chunks")
+    elif args.max_chunks is not None:
+        parser.error("--max-chunks requires --reembed")
+    if args.embedding_config_id and (args.source_only or args.mode not in ("dry-run", "validate", "reembed")):
+        parser.error("vector checks require a target and --dry-run, --validate or --reembed")
     if writing and not args.confirm_import:
         parser.error("writes require --confirm-import")
     if not writing and (args.resume or args.confirm_import):
@@ -81,7 +94,7 @@ def arguments(argv, *, validate_only=False):
 
 async def migrate(args, settings, files):
     target = None if args.source_only else settings.DATABASE_URL
-    if not target and args.mode != "dry-run":
+    if not target and (args.mode != "dry-run" or args.embedding_config_id):
         raise ValueError("missing_database_url")
     # Read the raw collections. The application model initializers can create indexes.
     with MongoClient(settings.MONGO_URL.get_secret_value(), tz_aware=True,
@@ -91,10 +104,13 @@ async def migrate(args, settings, files):
             repo = LegacyMigrationRepository(sessions, "mongodb:" + db.name) if sessions else None
             migration = LegacyMigration(
                 db, files, repo, mode=args.mode, batch_size=args.batch_size,
-                project_ids=args.project_id, resume=args.resume,
+                project_ids=args.project_id, resume=args.resume, check_vectors=bool(args.embedding_config_id),
             )
             try:
-                return await migration.run()
+                report = await migration.run()
+                if args.embedding_config_id:
+                    await VectorBackfill(migration, args.embedding_config_id, args.max_chunks).run()
+                return report
             except (PyMongoError, SQLAlchemyError, asyncpg.PostgresError, OSError, asyncio.TimeoutError) as exc:
                 # Preserve the committed batches in a partial report so a retry is auditable.
                 migration.report["errors"].append({"code": "interrupted", "type": type(exc).__name__})

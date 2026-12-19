@@ -11,6 +11,7 @@ class OpenAIProvider(LLMInterface):
                  default_generation_temperature:float = 0.1,
                  reasoning_effort: str = None,
                  timeout: float = 60,
+                 max_retries: int = None,
                  ):
         self.api_key = api_key
         self.api_url = api_url
@@ -31,6 +32,7 @@ class OpenAIProvider(LLMInterface):
             api_key=self.api_key,
             base_url=self.api_url,
             timeout=timeout,
+            **({"max_retries": max_retries} if max_retries is not None else {}),
         )
 
         self.logger = logging.getLogger(__name__)

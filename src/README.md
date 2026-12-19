@@ -372,8 +372,8 @@ backup if data must be recovered.
 MR-08 runs separately from FastAPI. It reads the MongoDB `projects`, `assets`
 and `chunks` collections and verifies the original TXT and PDF uploads. It
 leaves the source intact. New documents and versions remain inactive.
-The command never calls a model, changes Qdrant, writes embeddings or switches
-the running application to PostgreSQL.
+Only the separate MR-09 `--reembed` mode can call an embedding model and
+write vectors. All stages leave Qdrant and the running API unchanged.
 
 ### Preview
 
@@ -432,6 +432,56 @@ python -m scripts.validate_migration --report validation-report.json
   1 indicates discrepancies or an operational failure, and 2 indicates invalid
   arguments. `vectors: not_checked` leaves vector backfill and cutover pending.
 
+### Stage and validate vectors (MR-09)
+
+After the metadata and file imports, select a trusted `embedding_configs` row
+by UUID. The restricted migration login can read these rows. If needed, have
+the database owner provision a new, immutable configuration separately. For
+the Qwen baseline, the following example uses the OpenAI-compatible endpoint
+and `v1` preprocessing, which passes original chunk text unchanged.
+
+```sql
+WITH spec(provider, model, dimension, distance, preprocessing_version) AS (
+    VALUES ('OPENAI', 'qwen3-embedding:0.6b', 1024, 'cosine', 'v1')
+)
+INSERT INTO embedding_configs (provider, model, dimension, distance, preprocessing_version, config_hash)
+SELECT spec.*, encode(sha256(convert_to(row_to_json(spec)::text, 'UTF8')), 'hex') FROM spec
+ON CONFLICT (config_hash) DO NOTHING RETURNING id;
+
+SELECT id, provider, model, dimension, distance, preprocessing_version, config_hash
+FROM embedding_configs;
+```
+
+Set `CONFIG_ID` to the verified UUID in your shell. Keep the same project and
+file options across stages. Preview and validation use only the databases and
+files. A vector preview requires the metadata and file copies to match.
+
+```bash
+python -m scripts.migrate_legacy_data --dry-run --embedding-config-id "$CONFIG_ID" --report vector-preview.json
+python -m scripts.migrate_legacy_data --reembed --embedding-config-id "$CONFIG_ID" --confirm-import --resume --max-chunks 100 --report vector-backfill.json
+python -m scripts.validate_migration --embedding-config-id "$CONFIG_ID" --report vector-validation.json
+```
+
+- Review the preview and approve the provider, endpoint and cost before a real
+  write. Re-embedding loads the application's settings and sends chunk text to
+  the configured OpenAI-compatible or Cohere service. Match `EMBEDDING_BACKEND`
+  and `EMBEDDING_MODEL_ID` to the selected row. Use cosine distance and 1,024
+  dimensions. Leave `EMBEDDING_MODEL_SIZE` unset for a native 1,024-dimensional
+  model. Existing Qdrant vectors are never copied.
+- `--max-chunks` caps inputs attempted per invocation, including failed batches.
+  Token charges depend on document lengths and provider rates. SDK retries are
+  disabled. Each call handles at most 50 inputs, further limited by `--batch-size`
+  and the remaining budget. Use one writer per selected scope.
+- Each committed batch is a checkpoint. A failed or capped run exits with 1
+  when incomplete. Save its report, then rerun with `--resume` and a new budget.
+  Retries skip committed vectors for the pinned configuration. A request that
+  failed before commit may incur another charge on retry.
+- Check `vectors.complete` and the per-version counts, including missing and
+  invalid rows. A preview can succeed with missing vectors. Validation requires
+  complete coverage and fails on empty versions, unexpected rows or mismatches.
+  Omitting the UUID checks metadata and files only. Backfill rejects KBs with
+  an active configuration and never publishes versions or switches the API.
+
 ### Test with synthetic data
 
 The tests use temporary files and disposable MongoDB and pgvector containers
@@ -439,7 +489,13 @@ on random loopback ports. Have both pinned Compose images available locally.
 
 ```bash
 MR08_INTEGRATION=1 python -m unittest discover -s ../eval -p 'test_legacy*.py' -v
+MR09_INTEGRATION=1 python -m unittest discover -s ../eval -p 'test_vector*.py' -v
 ```
+
+The MR-09 tests use deterministic model responses. They compare English and
+Arabic answers, citations and missing-answer behavior between temporary
+Qdrant and the backfilled PostgreSQL fixture. Only test setup publishes the
+disposable versions for retrieval.
 
 ## Scoped pgvector retrieval
 

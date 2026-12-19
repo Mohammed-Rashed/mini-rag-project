@@ -1,10 +1,11 @@
 """Insert-only import of a verified batch and its checkpoint in one transaction."""
 from collections import Counter
 
-from sqlalchemy import func, or_, select, tuple_
+from sqlalchemy import and_, func, or_, select, tuple_
 
 from models.relational import (
-    LEGACY_ORG_ID, Chunk, Document, DocumentVersion, KnowledgeBase, LegacyIdMap, Organization,
+    LEGACY_ORG_ID, Chunk, ChunkEmbedding, Document, DocumentVersion, EmbeddingConfig,
+    KnowledgeBase, LegacyIdMap, Organization,
 )
 
 
@@ -103,6 +104,42 @@ class LegacyMigrationRepository:
                     target_uuid=r.target_id, checksum=r.checksum,
                 ) for r in rows)
             return outcomes
+
+    async def has_active_config(self, kb_ids):
+        async with self.sessions() as session:
+            active = select(KnowledgeBase.id).where(
+                KnowledgeBase.org_id == LEGACY_ORG_ID, KnowledgeBase.id.in_(kb_ids),
+                KnowledgeBase.active_embedding_config_id.is_not(None),
+            )
+            return await session.scalar(select(active.exists()))
+
+    async def embedding_config(self, config_id):
+        async with self.sessions() as session:
+            return await session.get(EmbeddingConfig, config_id)
+
+    async def vector_inventory(self, config_id, kb_ids):
+        # Start from the vectors so an unexpected row cannot disappear in an inner join.
+        # Compute validity in PostgreSQL without loading 1024 floats per chunk.
+        query = (
+            select(Chunk.version_id, ChunkEmbedding.chunk_id, func.vector_norm(ChunkEmbedding.embedding) > 0)
+            .select_from(ChunkEmbedding)
+            .outerjoin(Chunk, and_(
+                Chunk.org_id == ChunkEmbedding.org_id, Chunk.kb_id == ChunkEmbedding.kb_id,
+                Chunk.id == ChunkEmbedding.chunk_id,
+            ))
+            .where(ChunkEmbedding.org_id == LEGACY_ORG_ID, ChunkEmbedding.kb_id.in_(kb_ids),
+                   ChunkEmbedding.embedding_config_id == config_id)
+        )
+        async with self.sessions() as session:
+            return (await session.execute(query)).all()
+
+    async def chunk_texts(self, kb_id, version_id, chunk_ids):
+        async with self.sessions() as session:
+            rows = await session.execute(select(Chunk.id, Chunk.text).where(
+                Chunk.org_id == LEGACY_ORG_ID, Chunk.kb_id == kb_id,
+                Chunk.version_id == version_id, Chunk.id.in_(chunk_ids),
+            ))
+            return dict(rows.all())
 
     async def target_counts(self, kb_ids):
         counts = Counter()
