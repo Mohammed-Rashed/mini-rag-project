@@ -11,6 +11,8 @@ class CacheOptions(BaseModel):
     CACHE_REDIS_URL: Optional[SecretStr] = Field(default=None, repr=False)
     CACHE_HMAC_KEY: Optional[SecretStr] = Field(default=None, repr=False)
     CACHE_EMBEDDING_TTL_SECONDS: int = Field(default=86400, ge=1, le=604800)
+    CACHE_RETRIEVAL_ENABLED: bool = False
+    CACHE_RETRIEVAL_TTL_SECONDS: int = Field(default=300, ge=1, le=604800)
     CACHE_CONNECT_TIMEOUT_SECONDS: float = Field(default=1, gt=0, le=5, allow_inf_nan=False)
     CACHE_OPERATION_TIMEOUT_SECONDS: float = Field(default=.5, gt=0, le=5, allow_inf_nan=False)
     CACHE_MAX_CONNECTIONS: int = Field(default=16, ge=1, le=128)

@@ -18,6 +18,47 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(os.getenv("MR18_INTEGRATION") == "1", "requires disposable Redis/Docker")
 class RedisEmbeddingCacheTests(unittest.TestCase):
+    def test_retrieval_references_expire_and_outage_retrieves_fresh(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from uuid import uuid4
+        from langchain_core.documents import Document
+        from repositories.rag_repository import KnowledgeSnapshot
+        from services.retrieval_cache import RetrievalCache
+        from stores.vectordb.schemes import RetrievedDocument
+        async def exercise():
+            cache = CacheService(RedisCacheProvider(self.options))
+            subject = RetrievalCache(cache, SECRET, 1)
+            snapshot = KnowledgeSnapshot(uuid4(), uuid4(), 1, uuid4(), "OPENAI", "test", 1024, "cosine", "v1", "config")
+            key = str(uuid4())
+            doc = Document(page_content="Synthetic SQL text", metadata={"chunk_id": key, "score": .8})
+            retriever = SimpleNamespace(ainvoke=AsyncMock(return_value=[doc]))
+            access = SimpleNamespace(validate=AsyncMock())
+            store = SimpleNamespace(load_active=AsyncMock(return_value=[
+                RetrievedDocument(id=key, text=doc.page_content, score=.8, metadata={})]))
+            async def retrieve():
+                return await subject.retrieve("Synthetic query", snapshot=snapshot, access=access,
+                                              store=store, retriever=retriever, top_k=5)
+            try:
+                first, second = await retrieve(), await retrieve()
+                self.assertEqual(first[0].page_content, second[0].page_content)
+                self.assertEqual(retriever.ainvoke.await_count, 1)
+                redis_key = subject.key("Synthetic query", snapshot, 5, None)
+                self.assertGreater(cache.provider.sync_client.pttl(redis_key), 0)
+                self.assertNotIn(b"Synthetic SQL text", cache.provider.sync_client.get(redis_key))
+                await asyncio.sleep(1.1)
+                await retrieve()
+                self.assertEqual(retriever.ainvoke.await_count, 2)
+                subprocess.check_output(["docker", "stop", self.container], text=True)
+                start = time.monotonic()
+                await retrieve()
+                self.assertLess(time.monotonic() - start, 2)
+                self.assertEqual(retriever.ainvoke.await_count, 3)
+                self.assertGreaterEqual(cache.metrics()["fallbacks"], 2)
+            finally:
+                await cache.close()
+        asyncio.run(exercise())
+
     def setUp(self):
         super().setUp()
         cls = self

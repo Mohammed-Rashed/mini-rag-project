@@ -217,3 +217,18 @@ for focused offline, disposable Redis and authenticated PostgreSQL/API checks.
 These use deterministic providers and make no live model calls. MR-18 caching is
 limited to authenticated API query embeddings; the optional MR-17 retrieval probe
 continues to measure its own uncached embedding call.
+
+## MR-19 retrieval cache
+
+See [focused tests and measured results](../docs/MR-19-retrieval-cache.md) for
+epoch/config invalidation, SQL hydration, real Redis expiry/outage and API races.
+The standalone benchmark uses disposable PostgreSQL and Redis plus deterministic
+providers, comparing NOOP, embedding-only and retrieval-cache modes:
+
+```bash
+python eval/benchmark_retrieval_cache.py --rows 16 --queries 4 --repeats 5 --warmup 1
+```
+
+Warmup is excluded from latency/call counts. Reports check response/citation
+consistency, record cache memory and distinguish avoided vector searches from
+actual latency improvement. No model calls or existing project databases are used.

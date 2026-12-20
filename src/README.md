@@ -1464,3 +1464,10 @@ Authenticated KB answers can optionally reuse tenant-scoped query embeddings thr
 Redis. Default `CACHE_BACKEND=NOOP` preserves uncached behavior. See
 [configuration, behavior and tests](../docs/MR-18-query-embedding-cache.md).
 Search results and generated answers are not cached by this step.
+
+## MR-19 retrieval cache
+
+Set `CACHE_RETRIEVAL_ENABLED=true` with the configured MR-18 Redis cache to opt into
+scoped retrieval-reference caching (default false, TTL 300 seconds). Active text is
+always reloaded from PostgreSQL; answers are still generated per request. See
+[invalidation, measured benchmark and tests](../docs/MR-19-retrieval-cache.md).

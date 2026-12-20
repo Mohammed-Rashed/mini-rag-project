@@ -6,12 +6,14 @@ from time import perf_counter
 import logging
 
 from fastapi.concurrency import run_in_threadpool
+from fastapi import HTTPException
 from langsmith.run_helpers import tracing_context
 from sqlalchemy.exc import SQLAlchemyError
 
 from services.grounded_answer import GroundedGenerator
 from services.scoped_retriever import ScopedRetriever
 from services.cache_service import CacheService
+from services.retrieval_cache import RetrievalCache
 from stores.cache import NoOpCacheProvider
 from stores.llm import LLMProviderFactory
 from stores.llm.cached_embeddings import CachedQueryEmbeddings, EmbeddingCacheScope
@@ -105,8 +107,13 @@ class RAGService:
         start = perf_counter()
         try:
             with tracing_context(enabled=False):
-                documents = await retriever.ainvoke(question)
-        except SQLAlchemyError:
+                if self.cache.enabled and getattr(settings, "CACHE_RETRIEVAL_ENABLED", False):
+                    documents = await RetrievalCache(self.cache, settings.CACHE_HMAC_KEY,
+                        settings.CACHE_RETRIEVAL_TTL_SECONDS).retrieve(question, snapshot=snapshot,
+                            access=self.access, store=store, retriever=retriever, top_k=top_k, threshold=threshold)
+                else:
+                    documents = await retriever.ainvoke(question)
+        except (SQLAlchemyError, HTTPException):
             raise
         except Exception:
             raise RAGError("retrieval") from None

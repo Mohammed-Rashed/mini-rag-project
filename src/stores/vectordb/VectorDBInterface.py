@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from .schemes import VectorRecord, RetrievedDocument, CollectionInfo, VectorScope
 
@@ -11,6 +11,10 @@ class ScopedVectorDBInterface(ABC):
     provider: str
     model: str
     dimensions: int
+
+    async def load_active(self, records: List[Tuple[str, float]]) -> Optional[List[RetrievedDocument]]:
+        """Rehydrate every ID in current scope/order; None means a cache miss/unsupported."""
+        return None
 
     @abstractmethod
     async def is_active(self) -> bool:

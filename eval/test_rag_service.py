@@ -122,6 +122,164 @@ class QueryEmbeddings(Embeddings):
 
 @unittest.skipUnless(os.getenv("MR16_INTEGRATION") == "1", "requires disposable PostgreSQL/pgvector")
 class RAGApiTests(DocumentFixture, unittest.TestCase):
+    def enable_retrieval_cache(self):
+        self.enable_embedding_cache()
+        self.settings.CACHE_RETRIEVAL_ENABLED = True
+        self.settings.CACHE_RETRIEVAL_TTL_SECONDS = 300
+
+    def test_retrieval_cache_hit_and_foreign_chunk_poisoning(self):
+        import json
+        from stores.vectordb.providers.PgVectorProvider import PgVectorProvider
+        self.enable_retrieval_cache()
+        self.seed("Own Friday policy")
+        _, _, other_org, other_kb = self.account("foreign-cache")
+        _, _, foreign = self.seed("Foreign confidential policy", org=other_org, kb=other_kb)
+        sibling = self.client.post(f"/api/v1/organizations/{self.org}/knowledge-bases", headers=self.headers,
+            json={"name":"Sibling", "public_id":"SiblingCache"})
+        self.assertEqual(sibling.status_code, 201, sibling.text)
+        _, _, sibling_chunk = self.seed("Sibling confidential policy", kb=sibling.json()["id"])
+        original, searches = PgVectorProvider.search_by_vector, []
+        async def search(store, *args, **kwargs):
+            searches.append(1)
+            return await original(store, *args, **kwargs)
+        with patch.object(PgVectorProvider, "search_by_vector", search):
+            first, second = self.post(), self.post()
+            self.assertEqual(first.status_code, 200, first.text)
+            self.assertEqual(first.json(), second.json())
+            self.assertEqual(len(searches), 1)
+            self.assertEqual(len(self.embeddings.calls), 1)
+            self.assertEqual(self.chat.ainvoke.await_count, 2)
+            provider = self.client.app.state.embedding_cache.provider
+            key = next(k for k in provider.values if k.startswith("mr:v1:retrieve:"))
+            payload = provider.get_sync(key)
+            self.assertNotIn(b"Own Friday policy", payload)
+            provider.set_sync(key, json.dumps({"schema":"retrieval-refs-v1", "hits":[
+                {"id":str(foreign),"score":1}]}).encode(), 60)
+            response = self.post()
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(len(searches), 2)
+            self.assertNotIn("Foreign confidential", self.chat.ainvoke.call_args.args[0][-1].content)
+            self.assertEqual(self.client.app.state.embedding_cache.metrics()["retrieval_stale_entries"], 1)
+            provider.set_sync(key, json.dumps({"schema":"retrieval-refs-v1", "hits":[
+                {"id":str(sibling_chunk),"score":1}]}).encode(), 60)
+            self.assertEqual(self.post().status_code, 200)
+            self.assertEqual(len(searches), 3)
+            self.assertNotIn("Sibling confidential", self.chat.ainvoke.call_args.args[0][-1].content)
+
+    def test_retrieval_cache_real_publication_replacement_reindex_and_delete(self):
+        from repositories.ingestion_repository import IngestionRepository
+        from services.ingestion_worker import JobWorker
+        from services.versioned_ingestion import VersionedIngestion
+        self.enable_retrieval_cache()
+        for key, value in dict(File_ALLOWED_TYPES=["text/plain"], File_MAX_SIZE=1,
+            INGESTION_CHUNK_SIZE=800, INGESTION_CHUNK_OVERLAP=0, INGESTION_BATCH_SIZE=2,
+            INGESTION_MAX_CHUNKS=1000, INGESTION_EMBEDDING_CONFIG_ID=self.config,
+            MIGRATED_FILES_ROOT=self.root / "migrated").items():
+            setattr(self.settings, key, value)
+        jobs = IngestionRepository(self.sessions, lease_seconds=3, max_attempts=3, retry_seconds=1)
+        processor = VersionedIngestion(jobs, self.storage, self.settings,
+            SimpleNamespace(aembed_documents=AsyncMock(side_effect=lambda texts: [VECTOR.copy() for _ in texts])))
+        def process(job):
+            self.assertEqual(self.client.portal.call(JobWorker(jobs, processor).run, str(job)), "finished")
+        def epoch():
+            return int(self.sql(f"SELECT content_epoch FROM knowledge_bases WHERE id='{self.kb}'"))
+        uploaded = self.client.post(self.path, headers=self.headers,
+            files={"file":("original.txt", b"Original Friday policy.", "text/plain")})
+        self.assertEqual(uploaded.status_code, 202, uploaded.text)
+        old = uploaded.json()
+        process(old["job_id"])
+        self.assertEqual(epoch(), 1)
+        first = self.post()
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(self.post().json(), first.json())
+        replacement = self.client.post(self.path, headers=self.headers, data={"document_id":old["document_id"]},
+            files={"file":("updated.txt", b"Updated Friday policy.", "text/plain")})
+        self.assertEqual(replacement.status_code, 202, replacement.text)
+        self.assertEqual(epoch(), 1)
+        self.assertEqual(self.post().json(), first.json())  # Still the published version.
+        process(replacement.json()["job_id"])
+        self.assertEqual(epoch(), 2)
+        updated = self.post()
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()["sources"][0]["text"], "Updated Friday policy.")
+        self.assertNotEqual(updated.json()["sources"][0]["chunk_id"], first.json()["sources"][0]["chunk_id"])
+        retry = self.client.post(f"/api/v1/organizations/{self.org}/documents/{old['document_id']}/retry",
+                                 headers=self.headers, json={})
+        self.assertEqual(retry.status_code, 202, retry.text)
+        self.assertEqual(self.post().json(), updated.json())
+        process(retry.json()["job_id"])
+        self.assertEqual(epoch(), 3)
+        reindexed = self.post()
+        self.assertEqual(reindexed.status_code, 200, reindexed.text)
+        self.assertNotEqual(reindexed.json()["sources"][0]["chunk_id"], updated.json()["sources"][0]["chunk_id"])
+        import json
+        provider = self.client.app.state.embedding_cache.provider
+        key = next(k for k in provider.values if k.startswith(f"mr:v1:retrieve:{self.org}:{self.kb}:3:"))
+        provider.set_sync(key, json.dumps({"schema":"retrieval-refs-v1", "hits":[
+            {"id":first.json()["sources"][0]["chunk_id"],"score":1}]}).encode(), 60)
+        self.assertEqual(self.post().json(), reindexed.json())  # Inactive cached IDs force a full miss.
+        deleted = self.client.delete(f"/api/v1/organizations/{self.org}/documents/{old['document_id']}", headers=self.headers)
+        self.assertEqual(deleted.status_code, 202, deleted.text)
+        self.assertEqual(epoch(), 4)
+        self.assertEqual(self.post().json()["sources"], [])
+        self.assertEqual(self.client.app.state.embedding_cache.metrics()["retrieval_misses"], 5)
+
+    def test_retrieval_cache_configuration_revision_invalidates(self):
+        self.enable_retrieval_cache()
+        self.seed()
+        self.assertEqual(self.post().status_code, 200)
+        self.assertEqual(self.post().status_code, 200)
+        self.sql(f"UPDATE embedding_configs SET config_hash='new-revision' WHERE id='{self.config}'")
+        response = self.post()
+        self.assertEqual(response.status_code, 200, response.text)
+        metrics = self.client.app.state.embedding_cache.metrics()
+        self.assertEqual(metrics["retrieval_misses"], 2)
+        self.assertEqual(metrics["retrieval_hits"], 1)
+        new_config = self.sql(f"""
+            INSERT INTO embedding_configs(provider,model,dimension,distance,preprocessing_version,config_hash)
+            VALUES ('OPENAI','fixture',1024,'cosine','v1','{uuid4().hex}') RETURNING id
+        """)
+        self.sql(f"""INSERT INTO chunk_embeddings(org_id,kb_id,chunk_id,embedding_config_id,embedding)
+            SELECT org_id,kb_id,chunk_id,'{new_config}',embedding FROM chunk_embeddings
+            WHERE embedding_config_id='{self.config}'""")
+        self.sql(f"UPDATE knowledge_bases SET active_embedding_config_id='{new_config}',content_epoch=content_epoch+1 WHERE id='{self.kb}'")
+        response = self.post()
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.client.app.state.embedding_cache.metrics()["retrieval_misses"], 3)
+
+    def test_retrieval_cache_delete_race_blocks_generation(self):
+        from stores.vectordb.providers.PgVectorProvider import PgVectorProvider
+        self.enable_retrieval_cache()
+        document, _, _ = self.seed()
+        self.assertEqual(self.post().status_code, 200)
+        original = PgVectorProvider.load_active
+        async def load(store, records):
+            hits = await original(store, records)
+            response = await asyncio.to_thread(self.client.delete,
+                f"/api/v1/organizations/{self.org}/documents/{document}", headers=self.headers)
+            self.assertEqual(response.status_code, 202, response.text)
+            return hits
+        with patch.object(PgVectorProvider, "load_active", load):
+            response = self.post()
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(self.chat.ainvoke.await_count, 1)
+
+    def test_retrieval_cache_session_revocation_during_hit_is_rejected(self):
+        self.enable_retrieval_cache()
+        self.seed()
+        self.assertEqual(self.post().status_code, 200)
+        provider = self.client.app.state.embedding_cache.provider
+        original = provider.get
+        async def read(key):
+            value = await original(key)
+            if key.startswith("mr:v1:retrieve:"):
+                await asyncio.to_thread(self.sql, f"UPDATE auth_sessions SET revoked_at=now() WHERE user_id='{self.user}'")
+            return value
+        with patch.object(provider, "get", read):
+            response = self.post()
+        self.assertEqual(response.status_code, 401, response.text)
+        self.assertEqual(self.chat.ainvoke.await_count, 1)
+
     def enable_embedding_cache(self):
         from pydantic import SecretStr
         from services.cache_service import CacheService

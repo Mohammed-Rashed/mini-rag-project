@@ -60,6 +60,25 @@ class PgVectorProvider(ScopedVectorDBInterface):
         async with self.sessions() as session:
             rows = await self.repository.nearest(session, vector, limit)
 
+        return self._results(rows)
+
+    async def load_active(self, records):
+        if not records:
+            return []
+        if len(records) > 100:
+            raise ValueError("Too many cached chunk references")
+        ids = [UUID(key) for key, _ in records]
+        if len(set(ids)) != len(ids) or any(type(score) not in (int, float) or not isfinite(score)
+                                          or not -1 <= score <= 1 for _, score in records):
+            raise ValueError("Invalid cached chunk references")
+        async with self.sessions() as session:
+            rows = await self.repository.active_by_ids(session, ids)
+        by_id = {chunk.id: (chunk, name, storage) for chunk, name, storage in rows}
+        if set(by_id) != set(ids):
+            return None
+        return self._results([(*by_id[key], 1 - score) for key, (_, score) in zip(ids, records)])
+
+    def _results(self, rows):
         results = []
         for chunk, file_name, storage_key, distance in rows:
             # Only the parser's zero-based page number comes from JSON metadata.

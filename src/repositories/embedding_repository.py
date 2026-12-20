@@ -113,12 +113,11 @@ class EmbeddingRepository:
         ]
         return len((await session.scalars(statement, rows)).all())
 
-    def nearest_statement(self, vector: List[float], limit: int):
-        distance = ChunkEmbedding.embedding.cosine_distance(vector).label("distance")
+    def visible_statement(self, *columns):
         # Repeat the scope and active-config check here. Publication may have changed
         # while the caller was waiting for the embedding provider.
         statement = (
-            self._scoped(Chunk, Document.name, DocumentVersion.storage_key, distance)
+            self._scoped(*columns)
             .join(ChunkEmbedding, and_(
                 ChunkEmbedding.org_id == KnowledgeBase.org_id,
                 ChunkEmbedding.kb_id == KnowledgeBase.id,
@@ -145,13 +144,19 @@ class EmbeddingRepository:
                 KnowledgeBase.active_embedding_config_id == EmbeddingConfig.id,
                 Document.status.not_in(("DELETING", "DELETED")),
                 DocumentVersion.state == "READY",
-                # Zero vectors from an external import have undefined cosine distance.
-                distance.between(0.0, 2.0),
             )
-            .order_by(distance, Chunk.id)
-            .limit(limit)
         )
         return statement
+
+    def nearest_statement(self, vector: List[float], limit: int):
+        distance = ChunkEmbedding.embedding.cosine_distance(vector).label("distance")
+        return (self.visible_statement(Chunk, Document.name, DocumentVersion.storage_key, distance)
+                .where(distance.between(0.0, 2.0)).order_by(distance, Chunk.id).limit(limit))
+
+    async def active_by_ids(self, session: AsyncSession, ids):
+        query = self.visible_statement(Chunk, Document.name, DocumentVersion.storage_key).where(
+            Chunk.id.in_(ids), func.vector_norm(ChunkEmbedding.embedding) > 0)
+        return (await session.execute(query)).all()
 
     async def nearest(self, session: AsyncSession, vector: List[float], limit: int):
         return (await session.execute(self.nearest_statement(vector, limit))).all()
