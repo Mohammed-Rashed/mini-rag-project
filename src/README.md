@@ -1516,3 +1516,20 @@ upload PDF/TXT documents, monitor processing and retry/delete according to your
 role. Status polling uses the existing scoped APIs and cancels on scope changes.
 See [dashboard flow](../frontend/README.md#knowledge-bases-and-documents--mr-26)
 and [MR-26 review/tests](../docs/MR-26-knowledge-base-documents-ui.md).
+
+## MR-27 assistants and playground
+
+Open **Assistants** to create, configure and (owner/admin) publish assistants, then
+**Playground** to test saved draft/published settings as the signed-in user via
+`POST /api/v1/organizations/{org_id}/playground/chat` (`assistant_id`, optional
+`conversation_id`, `message`, required `Idempotency-Key`). It shares ChatService and
+MR-23 usage admission with `/api/v1/chat`, returns source excerpts and timings, and
+requires usage enforcement to be enabled. See [dashboard flow](../frontend/README.md#assistants-and-playground--mr-27)
+and [MR-27 review/tests](../docs/MR-27-assistants-playground.md).
+
+## MR-28 API integration
+
+Dashboard **Integration** manages MR-22 API keys (create with assistant grants,
+one-time secret, revoke) and shows copyable cURL/Laravel/Node.js snippets. A Laravel
+demo lives in `docs/examples/laravel/` and a framework-free client in
+`docs/examples/sanad-chat.php`. See [MR-28 report](../docs/MR-28-api-integration.md).

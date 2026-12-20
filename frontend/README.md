@@ -1,17 +1,24 @@
-# Mini RAG dashboard — MR-25 / MR-26
+# Sanad dashboard — MR-25 to MR-28
+
+**Sanad (سَنَد)** is the product name for the dashboard: in Arabic scholarship an
+*isnad* is the chain of sources behind a statement, matching an assistant that cites
+its sources. The UI uses a dark aurora sidebar/sign-in panel, gradient accents,
+inline SVG icons and system fonts only (no remote assets, CSP-safe), English/Arabic
+RTL, and honors `prefers-reduced-motion`. A reload shows a short "Restoring your
+session…" splash, never the sign-in form, until the refresh cookie is checked.
 
 React + TypeScript + Vite, backed by the existing MR-11 FastAPI authentication and
 membership APIs. MR-25 provides sign-in, explicit organization selection, logout,
 refreshable access/roles, empty/error/loading states and a responsive English/Arabic
 shell. MR-26 adds KB creation/selection and document upload/status/retry/delete.
-Assistants and Playground remain disabled until MR-27. There are no fake metrics
-or customer API keys in this frontend.
+MR-27 adds assistant configuration/publishing and an authenticated Playground.
+There are no fake metrics or customer API keys in this frontend.
 
 ## Run locally
 
 Use Node **22.12+** (verified here with Node 26.13.1), and run your existing FastAPI
 API on `http://127.0.0.1:5000` with its PostgreSQL configuration/migrations ready.
-No new migration or Python dependency is introduced by MR-25 or MR-26.
+No new migration or Python dependency is introduced by MR-25, MR-26 or MR-27.
 
 From the repository root:
 
@@ -45,20 +52,32 @@ unchanged. See the [Vite guide](https://vite.dev/guide/) for build-tool setup.
 
 - Login, rotating refresh, logout and membership reads reuse `/auth/login`,
   `/auth/refresh`, `/auth/logout` and `/me` under `/api/v1`.
-- Access and refresh tokens stay in a private in-memory client. Password input is
-  cleared on submit. Tokens never enter local/session storage, cookies, URLs,
-  React state or logs. **Reloading the page requires signing in again**; no
-  persistent or silent cross-tab login is provided.
+- The access token (15 minutes) stays in a private in-memory client. The refresh
+  token (7-day absolute session) is an `HttpOnly; Secure; SameSite=Strict` cookie
+  `mr_refresh` scoped to `Path=/api/v1/auth`, which JavaScript cannot read. **A
+  reload keeps you signed in**: on load the client calls `/auth/refresh` with the
+  cookie and receives a fresh in-memory access token. Tokens never enter local/
+  session storage, URLs, React state or logs; password input is cleared on submit.
+- The browser flow is opt-in per request with `X-Auth-Mode: cookie`; in that mode
+  login/refresh omit `refresh_token` from the JSON body. CSRF defenses: the custom
+  header (forces a CORS preflight the API never grants), SameSite=Strict, and
+  rejecting a mismatched `Origin`/`Host` or cross-site `Sec-Fetch-Site` with 403.
+  The reverse proxy must preserve the `Host` header. API clients that send
+  `{"refresh_token": ...}` in the body keep the previous behavior.
+- Rotation is single-use: two tabs reloading at the same instant can race, and the
+  loser shows sign-in. Browsers accept `Secure` cookies on `http://127.0.0.1` and
+  `localhost`; for another plain-HTTP dev host set `AUTH_COOKIE_SECURE=false`.
 - An expired access token triggers one serialized refresh and one read retry.
   Concurrent expired reads share rotation. Failed refresh does not loop. Auth
   requests have a 15-second deadline, omit cookies, refuse redirects and disable
-  browser caching. Writes are not automatically retried.
+  browser caching. Only `/auth/*` requests send cookies; all other API calls omit
+  them and use the bearer access token. Writes are not automatically retried.
 - Logout immediately clears the UI and local credentials, then requests server
   revocation. Late login/refresh results cannot restore a logged-out session;
   late returned credentials receive a best-effort logout. If server logout fails,
-  the UI explicitly warns that server revocation was not confirmed. Reloading or
-  closing a tab drops memory but is not a server revocation; existing backend
-  session expiry still applies.
+  the UI explicitly warns that server revocation was not confirmed. Logout revokes
+  the server session and clears the cookie; closing the tab without signing out
+  leaves the session valid until its 7-day expiry.
 - The organization picker uses only server-returned memberships. Refresh clears
   the visible workspace while loading and drops a selection whose membership was
   removed. A switch replaces the workspace subtree. Names render as React text,
@@ -98,6 +117,43 @@ Ingestion still needs the configured dispatcher/worker, embedding model and MR-2
 policy when enforcement is enabled; the dashboard does not bypass/provision them.
 See [MR-26 implementation and checks](../docs/MR-26-knowledge-base-documents-ui.md).
 
+## Assistants and Playground — MR-27
+
+Select an organization, then **Assistants**. Owners/admins/editors can create an
+assistant (name, alphanumeric public ID, authorized KB, answer language, tone,
+fallback answer, retrieved chunks and optional minimum score) and edit saved
+settings. Every save sends `expected_revision`; a revision conflict keeps your
+edits and asks you to reload. Saving a published assistant returns it to draft.
+Only owners/admins see **Publish / Unpublish**; the playground never publishes.
+Viewers can read configuration but cannot open the Playground.
+
+**Playground** (sidebar, or the tab inside an assistant) tests the *saved*
+configuration — draft or published — with the signed-in user's own conversation,
+through `POST /api/v1/organizations/{org}/playground/chat`. It uses the same
+ChatService, retrieval, prompt, history and usage admission as the public chat API,
+but authenticates with the dashboard session, not an integration key. Answers show
+source chips (document/page) with expandable excerpts (authorized users only),
+total tokens (or "Unknown") and retrieval/generation latency. "No supported answer
+found" is shown when the fallback is returned, with no invented sources.
+
+Each message gets one `Idempotency-Key`. On a failed/uncertain request, **Retry
+request** resends the identical key and payload, so a completed turn is replayed
+rather than generated or charged twice. **New conversation** starts a fresh
+server-owned conversation; history is loaded by the server, never sent by the
+browser. Playground requires `USAGE_ENFORCEMENT_ENABLED=true`, an active MR-23
+organization policy, control Redis and a configured generation model; otherwise it
+returns 503/429 and the UI shows operator guidance. Org/role switches cancel pending
+chat and discard the previous conversation from the screen.
+See [MR-27 implementation and checks](../docs/MR-27-assistants-playground.md).
+
+## Integration — MR-28
+
+Owners/admins open **Integration** to create server API keys limited to chosen
+assistants, copy the secret once, revoke keys, and copy ready cURL / Laravel /
+Node.js code filled with the API URL and assistant ID. Snippets never contain the
+secret. The Laravel files match `docs/examples/laravel` (checked by `npm test`).
+See [MR-28 report](../docs/MR-28-api-integration.md).
+
 ## Build and hosting contract
 
 ```bash
@@ -115,14 +171,15 @@ Configure host response headers: a CSP allowing only same-origin scripts/styles,
 `connect-src 'self'`, `object-src 'none'`, `base-uri 'self'`,
 `frame-ancestors 'none'`; `X-Content-Type-Options: nosniff`; and an appropriate
 HTTPS/HSTS policy. This app uses no remote fonts, scripts, images or telemetry.
-Memory-only tokens reduce persistent exposure but do not protect against an
-active same-origin script compromise; maintain CSP and dependency controls.
+The HttpOnly refresh cookie and memory-only access token reduce token theft but do
+not protect against an active same-origin script compromise; maintain CSP and
+dependency controls.
 
 `npm run preview` is a local static build check on port 4173, not a production
 server, and intentionally has no API proxy. Production frontend container/Compose
 integration remains a later deployment step; MR-25 does not alter private runtime
-files or deploy anything. Future cookie-based persistent login would require
-server changes and explicit CSRF/refresh design; do not add localStorage tokens.
+files or deploy anything. Persistent login uses the HttpOnly refresh cookie
+described above; do not add localStorage/sessionStorage tokens.
 
 ## Focused tests
 
@@ -135,10 +192,12 @@ npm run build
 
 Playwright owns a temporary loopback Vite server on port 5177 and uses mocked API
 responses in a real Chromium browser. It checks sign-in/errors, org switching and
-revocation refresh, empty state, expiry rotation, reload/logout, RTL/mobile layout,
+revocation refresh, empty state, expiry rotation, reload restore/logout, RTL/mobile layout,
 escaped names, and disabled future features. MR-26 adds KB/document creation,
 multipart upload, polling, retry/delete, role controls, pagination, scope-switch
-races and expired-session checks. The test server uses its own Vite cache and an
+races and expired-session checks. MR-27 adds assistant create/edit/publish,
+revision conflicts, role controls, playground citations/excerpts, answer-not-found,
+idempotent retry, org switch during chat and Arabic mobile chat. The test server uses its own Vite cache and an
 explicit multi-server flag to coexist with a port-5173 dev server. Unit tests check
 session races, scoped contracts and failure handling. These do not claim a browser-to-live-API end-to-end deployment
 test. Existing real PostgreSQL auth/tenant tests are run separately; see the

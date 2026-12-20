@@ -88,6 +88,46 @@ class AuthTests(PostgresFixture, unittest.TestCase):
         self.request("GET", "/me", 401, token=rotated["access_token"])
         self.request("POST", "/auth/refresh", 401, json={"refresh_token": rotated["refresh_token"]})
 
+    def test_browser_cookie_session_survives_reload_and_resists_csrf(self):
+        from types import SimpleNamespace
+        from helpers.config import get_settings
+        # TestClient speaks plain HTTP to "testserver"; Secure cookies would not be resent.
+        self.client.app.dependency_overrides[get_settings] = lambda: SimpleNamespace(AUTH_COOKIE_SECURE=False)
+        self.request("POST", "/auth/register", 201, json={"email": "browser@example.test", "password": PASSWORD})
+        mode = {"X-Auth-Mode": "cookie"}
+        login = self.client.post("/api/v1/auth/login", headers=mode,
+                                 json={"email": "browser@example.test", "password": PASSWORD})
+        self.assertEqual(login.status_code, 200, login.text)
+        self.assertNotIn("refresh_token", login.json())
+        header = login.headers["set-cookie"].lower()
+        for part in ("mr_refresh=", "httponly", "samesite=strict", "path=/api/v1/auth"):
+            self.assertIn(part, header)
+        first = self.client.cookies.get("mr_refresh")
+        # A "reload": no access token in memory, only the cookie.
+        for headers in ({}, {**mode, "Origin": "https://evil.example"}, {**mode, "Sec-Fetch-Site": "cross-site"}):
+            rejected = self.client.post("/api/v1/auth/refresh", headers=headers)
+            self.assertIn(rejected.status_code, (401, 403), rejected.text)
+        self.assertEqual(self.client.cookies.get("mr_refresh"), first)
+        restored = self.client.post("/api/v1/auth/refresh", headers={**mode, "Origin": "http://testserver"})
+        self.assertEqual(restored.status_code, 200, restored.text)
+        self.assertNotIn("refresh_token", restored.json())
+        self.assertNotEqual(self.client.cookies.get("mr_refresh"), first)
+        self.request("GET", "/me", token=restored.json()["access_token"])
+        current = self.client.cookies.get("mr_refresh")
+        # The rotated-away cookie value cannot be replayed, and failure clears the cookie.
+        self.client.cookies.clear()
+        self.client.cookies.set("mr_refresh", first)
+        replay = self.client.post("/api/v1/auth/refresh", headers=mode)
+        self.assertEqual(replay.status_code, 401, replay.text)
+        self.assertIn("mr_refresh=", replay.headers.get("set-cookie", ""))
+        self.client.cookies.clear()
+        self.client.cookies.set("mr_refresh", current)
+        logout = self.client.post("/api/v1/auth/logout", headers=mode)
+        self.assertEqual(logout.status_code, 204, logout.text)
+        self.assertIsNone(self.client.cookies.get("mr_refresh"))
+        self.request("GET", "/me", 401, token=restored.json()["access_token"])
+        self.assertEqual(self.client.post("/api/v1/auth/refresh", headers=mode).status_code, 401)
+
     def test_expired_and_disabled_accounts_fail_closed(self):
         user, session = self.account("expired")
         self.sql("UPDATE auth_sessions SET access_expires_at = now() - interval '1 second'")

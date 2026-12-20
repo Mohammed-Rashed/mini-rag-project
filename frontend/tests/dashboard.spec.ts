@@ -8,18 +8,28 @@ const pair = (letter = 'a') => ({ access_token: letter.repeat(43), refresh_token
 
 async function mockApi(page: Page, options: { empty?: boolean; invalid?: boolean; expired?: boolean } = {}) {
   let rotated = false
+  // Models the server's HttpOnly refresh cookie; it survives page reloads like the real one.
+  let cookie = false
   const calls: string[] = []
   await page.route('**/api/v1/**', async route => {
     const path = new URL(route.request().url()).pathname
     calls.push(path)
-    if (path.endsWith('/auth/login')) return route.fulfill({ status: options.invalid ? 401 : 200,
-      json: options.invalid ? { detail: 'private diagnostic' } : pair() })
-    if (path.endsWith('/auth/refresh')) { rotated = true; return route.fulfill({ json: pair('b') }) }
+    if (path.startsWith('/api/v1/auth/')) expect(route.request().headers()['x-auth-mode']).toBe('cookie')
+    if (path.endsWith('/auth/login')) {
+      cookie = !options.invalid
+      return route.fulfill({ status: options.invalid ? 401 : 200,
+        json: options.invalid ? { detail: 'private diagnostic' } : { ...pair(), refresh_token: undefined } })
+    }
+    if (path.endsWith('/auth/refresh')) {
+      expect(route.request().postData()).toBeNull()
+      if (!cookie) return route.fulfill({ status: 401, json: {} })
+      rotated = true; return route.fulfill({ json: { ...pair('b'), refresh_token: undefined } })
+    }
     if (path.endsWith('/me')) {
       if (options.expired && !rotated) return route.fulfill({ status: 401, json: {} })
       return route.fulfill({ json: { ...user, memberships: options.empty ? [] : user.memberships } })
     }
-    if (path.endsWith('/auth/logout')) return route.fulfill({ status: 204 })
+    if (path.endsWith('/auth/logout')) { cookie = false; return route.fulfill({ status: 204 }) }
     return route.fulfill({ status: 404, json: {} })
   })
   return calls
@@ -67,13 +77,22 @@ test('empty memberships have a useful empty state and refresh', async ({ page })
   await expect(page.getByRole('heading', { name: 'No organizations yet' })).toBeVisible()
 })
 
-test('refresh rotates credentials and reload deliberately requires sign in', async ({ page }) => {
+test('refresh rotates credentials, reload keeps the session and sign-out ends it', async ({ page }) => {
   const calls = await mockApi(page, { expired: true })
   await login(page)
   await expect(page.getByLabel('Organization', { exact: true })).toBeVisible()
-  expect(calls.filter(path => path.endsWith('/auth/refresh'))).toHaveLength(1)
+  // One rejected restore on first load (no cookie yet), then one rotation for the expired read.
+  expect(calls.filter(path => path.endsWith('/auth/refresh'))).toHaveLength(2)
+  await page.reload()
+  await expect(page.getByLabel('Organization', { exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toHaveCount(0)
+  expect(await page.evaluate(() => ({ local: localStorage.length, session: sessionStorage.length, cookies: document.cookie })))
+    .toEqual({ local: 0, session: 0, cookies: '' })
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeEnabled()
 })
 
 test('Arabic RTL and narrow layout remain usable', async ({ page }) => {
@@ -123,4 +142,23 @@ test('organization names render as text; later-stage pages are disabled', async 
   await expect(page.getByRole('heading', { name: '<img src=x onerror=alert(1)>' })).toBeVisible()
   await expect(page.locator('img')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Assistants', exact: true })).toBeEnabled()
+})
+
+test('reload shows a splash, never the sign-in form, while the session restores', async ({ page }) => {
+  await mockApi(page)
+  await login(page)
+  await expect(page.getByLabel('Organization', { exact: true })).toBeVisible()
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/v1/auth/refresh', async route => {
+    await gate
+    await route.fulfill({ json: { access_token: 'c'.repeat(43), token_type: 'bearer', expires_in: 900 } })
+  })
+  await page.reload()
+  await expect(page.getByRole('status')).toHaveText('Restoring your session…')
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toHaveCount(0)
+  await expect(page.getByLabel('Email address')).toHaveCount(0)
+  release()
+  await expect(page.getByLabel('Organization', { exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toHaveCount(0)
 })

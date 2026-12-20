@@ -22,6 +22,9 @@ class Settings(BaseSettings, QueueOptions, CacheOptions, UsageOptions):
     S3_REGION: str = "us-east-1"
     MIGRATION_READ_ONLY: bool = False
     MIGRATION_LEGACY_ROUTES: bool = False
+    # Dashboard refresh cookie. Browsers accept Secure cookies on http://localhost/127.0.0.1;
+    # set false only for a plain-HTTP non-loopback development host.
+    AUTH_COOKIE_SECURE: bool = True
     MIGRATION_EMBEDDING_CONFIG_ID: Optional[UUID] = None
     DB_BACKEND: Literal["MONGODB", "POSTGRES"] = "MONGODB"
     MONGO_URL: Optional[str] = None

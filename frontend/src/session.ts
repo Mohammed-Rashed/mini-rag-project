@@ -1,6 +1,6 @@
 export type Organization = { id: string; name: string; slug: string; role: 'OWNER' | 'ADMIN' | 'EDITOR' | 'VIEWER' }
 export type Identity = { id: string; email: string; memberships: Organization[] }
-type Tokens = { access_token: string; refresh_token: string; token_type: string; expires_in: number }
+type Tokens = { access_token: string; token_type: string; expires_in: number }
 export class ApiError extends Error {
   constructor(public status: number, public code = '') { super(`Request failed (${status})`) }
 }
@@ -8,11 +8,11 @@ export class StaleSession extends Error {}
 
 function tokens(value: unknown): Tokens {
   const data = value as Tokens
-  if (!data || typeof data.access_token !== 'string' || typeof data.refresh_token !== 'string' ||
-      !/^[A-Za-z0-9_-]{43}$/.test(data.access_token) ||
-      !/^[A-Za-z0-9_-]{43}$/.test(data.refresh_token) || data.token_type !== 'bearer' ||
+  if (!data || typeof data.access_token !== 'string' ||
+      !/^[A-Za-z0-9_-]{43}$/.test(data.access_token) || data.token_type !== 'bearer' ||
       !Number.isFinite(data.expires_in) || data.expires_in <= 0) throw new ApiError(502)
-  return data
+  // The refresh token lives only in the server's HttpOnly cookie; never keep one in JS.
+  return { access_token: data.access_token, token_type: data.token_type, expires_in: data.expires_in }
 }
 
 function identity(value: unknown): Identity {
@@ -25,21 +25,27 @@ function identity(value: unknown): Identity {
   return data
 }
 
-// Tokens never enter URLs, browser storage, analytics or React state.
+// The access token stays in memory only; it never enters URLs, browser storage,
+// analytics or React state. The refresh token is an HttpOnly, SameSite=Strict cookie
+// scoped to /api/v1/auth, so JavaScript cannot read it and a reload can restore access.
 export class DashboardSession {
   #tokens: Tokens | null = null
   #epoch = 0
   #rotation: Promise<void> | null = null
+  #restoring: Promise<boolean> | null = null
   constructor(private transport: typeof fetch = (...args) => fetch(...args)) {}
 
   private async send(path: string, method = 'GET', body?: unknown, access?: string, signal?: AbortSignal, operationKey?: string) {
     const multipart = body instanceof FormData
+    // Only the auth endpoints carry the refresh cookie; every other call omits cookies.
+    const auth = path.startsWith('/auth/')
     let response: Response
     try {
       response = await this.transport(`/api/v1${path}`, {
-        method, credentials: 'omit', cache: 'no-store', redirect: 'error',
+        method, credentials: auth ? 'same-origin' : 'omit', cache: 'no-store', redirect: 'error',
         signal: AbortSignal.any([AbortSignal.timeout(operationKey || multipart ? 120000 : 15000), ...(signal ? [signal] : [])]),
-        headers: { Accept: 'application/json', ...(body && !multipart ? { 'Content-Type': 'application/json' } : {}),
+        headers: { Accept: 'application/json', ...(auth ? { 'X-Auth-Mode': 'cookie' } : {}),
+          ...(body && !multipart ? { 'Content-Type': 'application/json' } : {}),
           ...(access ? { Authorization: `Bearer ${access}` } : {}), ...(operationKey ? { 'Idempotency-Key': operationKey } : {}) },
         ...(body ? { body: multipart ? body : JSON.stringify(body) } : {}),
       })
@@ -54,26 +60,39 @@ export class DashboardSession {
   }
 
   async signIn(email: string, password: string) {
+    // Let a pending reload restore settle first, so its rotated cookie cannot race the login's.
+    if (this.#restoring) await this.#restoring
     const epoch = ++this.#epoch
     this.#tokens = null
     this.#rotation = null
     const result = tokens(await this.send('/auth/login', 'POST', { email, password }))
     if (epoch !== this.#epoch) {
-      await this.send('/auth/logout', 'POST', { refresh_token: result.refresh_token }).catch(() => {})
+      await this.send('/auth/logout', 'POST').catch(() => {})
       throw new StaleSession()
     }
     this.#tokens = result
   }
 
+  /** After a reload: exchange the HttpOnly refresh cookie for a new in-memory access token. */
+  restore(): Promise<boolean> {
+    if (this.#tokens) return Promise.resolve(true)
+    if (!this.#restoring) {
+      const epoch = this.#epoch
+      const restoring = this.rotate(epoch).then(() => epoch === this.#epoch && !!this.#tokens, () => false)
+        .finally(() => { if (this.#restoring === restoring) this.#restoring = null })
+      this.#restoring = restoring
+    }
+    return this.#restoring
+  }
+
   private async rotate(epoch: number) {
     if (!this.#rotation) {
-      const refresh = this.#tokens?.refresh_token
       const rotation = (async () => {
         try {
-          if (!refresh) throw new ApiError(401)
-          const result = tokens(await this.send('/auth/refresh', 'POST', { refresh_token: refresh }))
+          const result = tokens(await this.send('/auth/refresh', 'POST'))
           if (epoch !== this.#epoch) {
-            await this.send('/auth/logout', 'POST', { refresh_token: result.refresh_token }).catch(() => {})
+            // Signed out meanwhile: revoke the session this rotation just extended.
+            await this.send('/auth/logout', 'POST').catch(() => {})
             throw new StaleSession()
           }
           this.#tokens = result
@@ -116,13 +135,13 @@ export class DashboardSession {
   async me(): Promise<Identity> { return identity(await this.request('/me')) }
 
   async signOut(): Promise<boolean> {
-    const refresh = this.#tokens?.refresh_token
     ++this.#epoch
     this.#tokens = null
     this.#rotation = null
-    // A rotation in progress revokes its own returned token after the epoch changes.
-    if (!refresh) return true
-    try { await this.send('/auth/logout', 'POST', { refresh_token: refresh }); return true }
+    this.#restoring = null
+    // Always ask the server to revoke and clear the cookie; JS cannot see whether one exists.
+    // A rotation in progress revokes its own returned session after the epoch changes.
+    try { await this.send('/auth/logout', 'POST'); return true }
     catch { return false }
   }
 }

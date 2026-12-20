@@ -7,7 +7,7 @@ const user = { id: '00000000-0000-4000-8000-000000000001', email: 'user@example.
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
 const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r }); return { promise, resolve } }
 
-describe('in-memory dashboard session', () => {
+describe('dashboard session (memory access token, HttpOnly refresh cookie)', () => {
   it('uses only same-origin API paths, no cookies/cache/redirects and bounded requests', async () => {
     const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(json(pair())).mockResolvedValueOnce(json(user))
     const session = new DashboardSession(transport)
@@ -17,6 +17,51 @@ describe('in-memory dashboard session', () => {
     expect(transport.mock.calls[1][1]).toMatchObject({ credentials: 'omit', cache: 'no-store', redirect: 'error',
       headers: { Authorization: `Bearer ${token('a')}` } })
     expect(transport.mock.calls[1][1]?.signal).toBeInstanceOf(AbortSignal)
+    expect(transport.mock.calls[1][1]?.headers).not.toHaveProperty('X-Auth-Mode')
+    // Only auth endpoints send the refresh cookie, and only with the CSRF opt-in header.
+    expect(transport.mock.calls[0][1]).toMatchObject({ credentials: 'same-origin', headers: { 'X-Auth-Mode': 'cookie' } })
+  })
+
+  it('never keeps or sends a refresh token from JavaScript', async () => {
+    const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(json(pair()))
+      .mockResolvedValueOnce(json({}, 401)).mockResolvedValueOnce(json(pair('b'))).mockResolvedValueOnce(json(user))
+    const session = new DashboardSession(transport)
+    await session.signIn('x', 'x')
+    expect(await session.me()).toEqual(user)
+    const refresh = transport.mock.calls.find(c => String(c[0]).endsWith('/auth/refresh'))
+    expect(refresh?.[1]).toMatchObject({ method: 'POST', credentials: 'same-origin' })
+    expect(refresh?.[1]?.body).toBeUndefined()
+    expect(JSON.stringify(transport.mock.calls.map(c => c[1]?.body))).not.toContain(token('A'))
+  })
+
+  it('restores access after a reload from the cookie, once for concurrent callers', async () => {
+    const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(json(pair('b'))).mockResolvedValueOnce(json(user))
+    const session = new DashboardSession(transport)
+    expect(await Promise.all([session.restore(), session.restore()])).toEqual([true, true])
+    expect(await session.me()).toEqual(user)
+    expect(transport.mock.calls.filter(c => String(c[0]).endsWith('/auth/refresh'))).toHaveLength(1)
+    expect(transport.mock.calls[1][1]?.headers).toMatchObject({ Authorization: `Bearer ${token('b')}` })
+  })
+
+  it('shows sign-in when there is no valid cookie or the server is unreachable', async () => {
+    const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(json({}, 401)).mockRejectedValueOnce(new Error('offline'))
+    const session = new DashboardSession(transport)
+    expect(await session.restore()).toBe(false)
+    expect(await session.restore()).toBe(false)
+    await expect(session.me()).rejects.toMatchObject({ status: 401 })
+  })
+
+  it('a restore that finishes after sign-out revokes its new session', async () => {
+    const gate = deferred<Response>()
+    const transport = vi.fn<typeof fetch>().mockImplementation(async path =>
+      String(path).endsWith('/refresh') ? gate.promise : new Response(null, { status: 204 }))
+    const session = new DashboardSession(transport)
+    const restoring = session.restore()
+    await session.signOut()
+    gate.resolve(json(pair('b')))
+    expect(await restoring).toBe(false)
+    expect(transport.mock.calls.filter(c => String(c[0]).endsWith('/logout'))).toHaveLength(2)
+    await expect(session.me()).rejects.toMatchObject({ status: 401 })
   })
 
   it('rotates once for concurrent expired reads and retries with the new access token', async () => {
@@ -57,7 +102,7 @@ describe('in-memory dashboard session', () => {
     expect(transport).toHaveBeenCalledTimes(3)
   })
 
-  it('never persists a session between client instances', async () => {
+  it('never persists an access token in JavaScript between client instances', async () => {
     const transport = vi.fn<typeof fetch>().mockResolvedValue(json(pair()))
     await new DashboardSession(transport).signIn('x', 'x')
     await expect(new DashboardSession(transport).me()).rejects.toMatchObject({ status: 401 })
@@ -101,8 +146,8 @@ describe('in-memory dashboard session', () => {
     await session.signOut()
     gate.resolve(json(pair('b')))
     await rejected
-    expect(transport.mock.calls.filter(c => String(c[0]).endsWith('/logout')).map(c => c[1]?.body))
-      .toContain(JSON.stringify({ refresh_token: token('B') }))
+    // signOut's logout, then the late rotation revokes the session it just extended.
+    expect(transport.mock.calls.filter(c => String(c[0]).endsWith('/logout'))).toHaveLength(2)
     await expect(session.me()).rejects.toMatchObject({ status: 401 })
   })
 
