@@ -86,3 +86,134 @@ Run the offline checks from src with the app environment active.
 ```bash
 python -m unittest discover -s ../eval -v
 ```
+
+## MR-17: authenticated knowledge-base evaluation
+
+Use `run_scoped_eval.py` for the MR-16 organization/KB answer endpoint. The older
+`run_eval.py` remains available for legacy project endpoints.
+`datasets/support/` contains four fictional TXT documents and 36 labelled
+questions: 18 English, 18 Arabic, including six unanswerable questions,
+cross-language evidence, fee conflicts, multi-file answers and instruction
+injection. Every answerable question names exact evidence spans and alternative
+phrases for required concepts. Dataset changes change its SHA-256 fingerprint.
+
+From the repository root, using the application Python environment:
+
+```bash
+# Offline: validates all labels and files; no API or model calls.
+python eval/run_scoped_eval.py --dry-run
+
+# Live: use an existing authorized account and organization with a published
+# compatible embedding configuration. Run API, dispatcher and worker first.
+export RAG_EVAL_ACCESS_TOKEN='<access token>'
+python eval/run_scoped_eval.py --allow-provider-calls \
+  --config-label 'model-and-prompt-settings' --org-id '<organization UUID>' \
+  --seed --state eval/results/support-state.json
+
+# Repeat on the same corpus; change one setting per run.
+python eval/run_scoped_eval.py --allow-provider-calls \
+  --config-label 'same-model-top5' --top-k 5 \
+  --state eval/results/support-state.json
+```
+
+The default API is `http://127.0.0.1:5000`; set `--base-url` for another server.
+Remote URLs require HTTPS. `--seed` creates a fresh synthetic KB, uploads the
+files and waits for READY/COMPLETED publication. It saves state after each
+upload. After interrupted ingestion, use `--resume-seed --org-id '<UUID>'`
+with the same state file; successful uploads are reused. Use a new state path
+for a new corpus/configuration experiment. State and result files are local
+under ignored `eval/results/`; they contain synthetic excerpts but no access
+token. No automatic KB/document deletion occurs.
+
+The runner checks document checksums, versions and the complete KB document set
+before and after evaluation. It stops on access/configuration conflict responses
+or unexpected source filenames. `--limit 4` interleaves languages for a small
+smoke test; the report records coverage, so partial runs cannot be mistaken for
+full evaluation. Seeding and answering can incur provider usage, hence the
+explicit `--allow-provider-calls`. `--config-label` is operator-declared and is
+not proof of the remote model identity.
+
+Reports contain per-question answers/citations, p50/p95 client/retrieval/generation
+latency, reported generation tokens, per-language/type scores and a manual review
+template. Missing timings/tokens remain null, with sample counts. Generation token
+usage excludes embeddings and ingestion. Mixed prompt revisions, missing prompt
+headers and HTTP/format failures produce a nonzero exit. An optional
+`--min-success-proxy 0.8` also gates the lexical success rate.
+
+Metric definitions:
+
+- `source_file_recall`: fraction of labelled files among API citations.
+- `citation_file_precision`: fraction of distinct cited files that are labelled.
+- `evidence_span_recall`: fraction of labelled verbatim spans covered by citations.
+- `citation_span_precision_proxy`: fraction of cited chunks covering a labelled span.
+- `concept_match_proxy`: all required concept groups have a matching alternative.
+- `success_proxy`: valid generated response, matching concepts and full evidence-span
+  coverage; unanswerable cases instead require `answer_not_found` and no sources.
+- Correct/false abstention rates use unanswerable/answerable cases respectively.
+  Invalid responses count as failures rather than disappearing from denominators.
+
+These are lexical diagnostics, sensitive to chunk boundaries and paraphrasing.
+They do not establish semantic correctness or faithfulness. Fill in
+`manual-review.json` against the supplied rubric; no automated judge model is called.
+API citations are selected evidence, not the full retrieval result set.
+
+For true pre-generation retrieval recall@k, additionally set
+`RAG_EVAL_DATABASE_URL` explicitly to the **same server's application-role async
+database URL** and add `--measure-retrieval`. Run with that server's embedding
+settings available to `get_settings()` (including its usual `.env` location).
+The probe authenticates the access token in that database, checks organization
+membership and uses the existing scoped retriever/configuration. It revalidates
+access/content around retrieval and reports raw and threshold-filtered evidence
+coverage separately. This makes one additional embedding call per question and
+requires compatible provider dependencies. It never falls back to a generic
+`DATABASE_URL`. It is a separate measurement, not the API request's retrieval trace.
+
+## MR-17: disposable pgvector benchmark
+
+```bash
+python eval/benchmark_pgvector.py --rows 128 --queries 8 --repeats 2 \
+  --warmup 1 --indexes hnsw ivfflat --output eval/results/mr17-pgvector.json
+```
+
+Docker and the pinned PostgreSQL/pgvector image from the integration fixture are
+required. The benchmark creates and removes its own tmpfs container, migrates it,
+and queries through the restricted application role. It accepts no database URL
+and does not touch existing Compose databases, document volumes or live indexes.
+Vectors are deterministic normalized 1024-dimensional Gaussian samples; no LLM or
+embedding provider is used. Defaults bound corpus/query/repeat sizes.
+
+The exact baseline and candidates execute the production repository Select, with
+the same scope, corpus, vectors, k and default planner settings. No ANN index exists
+for the exact baseline. HNSW/IVFFlat indexes are created one at a time in the
+disposable database only. Distractors include another tenant, sibling KB, inactive
+version, deleting document and wrong embedding configuration. Known self-neighbors
+and allowed IDs check baseline completeness and isolation independently of recall.
+
+The report records warmup-excluded p50/p95, recall@k versus exact, returned counts,
+scope checks, build time, index/database bytes and EXPLAIN ANALYZE/BUFFERS. Inspect
+`candidate_index_used`: an available ANN index that the planner ignores provides
+no ANN performance/recall evidence. Container memory is a post-query Docker sample,
+not a process or index-build peak. Timings are local sequential measurements and
+can reflect cache/order effects. Keep production exact retrieval unless a larger,
+representative workload demonstrates quality, isolation and latency improvement.
+See [MR-17 results and decision](../docs/MR-17-evaluation.md).
+
+Focused verification, from `src` with the application environment active:
+
+```bash
+PYTHONPATH=../eval python -m unittest test_scoped_eval test_datasets test_rag test_retrieval_tuning
+MR07_INTEGRATION=1 PYTHONPATH=../eval python -m unittest test_pgvector
+MR16_INTEGRATION=1 PYTHONPATH=../eval python -m unittest test_rag_service
+```
+
+The evaluation tests use mock HTTP responses, including an oracle response for
+each labelled case, resume/corpus drift and secret-free failures. This verifies
+the evaluation protocol, not live model answer quality.
+
+## MR-18 cache verification
+
+See [query embedding cache verification](../docs/MR-18-query-embedding-cache.md#verification)
+for focused offline, disposable Redis and authenticated PostgreSQL/API checks.
+These use deterministic providers and make no live model calls. MR-18 caching is
+limited to authenticated API query embeddings; the optional MR-17 retrieval probe
+continues to measure its own uncached embedding call.

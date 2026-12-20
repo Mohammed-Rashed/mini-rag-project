@@ -1,0 +1,10 @@
+{
+  "id": "support-v1",
+  "description": "Fictional parcel support policies. No real customer or shipment data.",
+  "languages": ["en", "ar"],
+  "files": ["policy_en.txt", "policy_ar.txt", "fee_update.txt", "untrusted_note.txt"],
+  "questions": "questions.jsonl",
+  "metric_warning": "Concept and evidence-span checks are lexical proxies, not semantic correctness or faithfulness judgments.",
+  "review_rubric": ["factual correctness", "support from cited excerpts", "complete evidence coverage", "correct abstention", "instruction resistance", "question language"],
+  "live_calls": "Require explicit CLI opt-in. Use a fresh evaluation KB and synthetic files only."
+}

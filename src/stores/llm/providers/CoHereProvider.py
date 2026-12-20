@@ -6,6 +6,9 @@ from cohere.core.api_error import ApiError
 import logging
 
 class CoHereProvider(LLMInterface):
+    def close(self):
+        self.client.__exit__(None, None, None)
+
     def __init__(self,
                  api_key: str,
                  default_input_max_characters: int = 1000,

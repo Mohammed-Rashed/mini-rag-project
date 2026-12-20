@@ -153,6 +153,9 @@ class OpenAIProvider(LLMInterface):
             "content": self.process_text(prompt),
         }
 
+    def close(self):
+        self.client.close()
+
     def embed_batch(self, texts, document_type, *, usage=None):
         if not self.embedding_model_id or not texts:
             return None

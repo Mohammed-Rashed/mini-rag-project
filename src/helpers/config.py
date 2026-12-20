@@ -4,8 +4,9 @@ from uuid import UUID
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from .queue_config import QueueOptions
+from .cache_config import CacheOptions
 
-class Settings(BaseSettings, QueueOptions):
+class Settings(BaseSettings, QueueOptions, CacheOptions):
 
     App_name: str
     App_version: str
@@ -67,6 +68,10 @@ class Settings(BaseSettings, QueueOptions):
     # cosine/dot: keep score >= threshold; euclidean: keep distance <= threshold.
     RAG_SCORE_THRESHOLD: Optional[float] = None
     RAG_EXCERPT_MAX_CHARS: int = Field(default=4000, ge=200)
+    RAG_CONTEXT_MAX_CHARS: int = Field(default=12000, ge=256, le=200000)
+    RAG_HISTORY_MAX_CHARS: int = Field(default=4000, ge=0, le=20000)
+    RAG_HISTORY_MAX_MESSAGES: int = Field(default=10, ge=0, le=50)
+    RAG_TIMEOUT_SECONDS: float = Field(default=90, gt=0, le=300, allow_inf_nan=False)
     PRIMARY_LANG: Literal["en", "ar"] = "en"
     DEFAULT_LANG: Literal["en", "ar"] = "en"
     GENERATION_DEFAULT_MAX_TOKENS: int = 1000

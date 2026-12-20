@@ -191,6 +191,12 @@ class ComposeRuntimeTests(unittest.TestCase):
                     self.fail("Runtime document did not reach " + expected)
                 ready = wait_document("READY")
                 self.assertEqual(ready["active_version_id"], uploaded["version_id"])
+                answer_path = prefix + "/knowledge-bases/" + kb["id"] + "/answer"
+                status, answer = request(api, answer_path, "POST", {"question":"How long does delivery take?"}, auth)
+                self.assertEqual(status, 200)
+                self.assertEqual(answer["signal"], "answer_generated")
+                self.assertEqual(answer["answer"], "Delivery takes two days.")
+                self.assertEqual(answer["sources"][0]["file_name"], "runtime.txt")
                 auth_value = (target / "secrets/flower_basic_auth").read_text().strip()
                 flower_auth = {"Authorization": "Basic " + base64.b64encode(auth_value.encode()).decode()}
                 for _ in range(40):
@@ -229,7 +235,10 @@ class ComposeRuntimeTests(unittest.TestCase):
                 remaining = compose("exec", "-T", "postgres", "psql", "-U", "mini_rag_admin", "-d", "mini_rag", "-Atqc",
                                     "SELECT (SELECT count(*) FROM chunks)+(SELECT count(*) FROM chunk_embeddings)")
                 self.assertEqual(remaining, "0")
-                print("Runtime smoke: upload/READY, Flower, automatic worker restart, persisted stack restart, retry and delete passed.")
+                _, answer = request(api, answer_path, "POST", {"question":"How long does delivery take?"}, auth)
+                self.assertEqual(answer["signal"], "answer_not_found")
+                self.assertEqual(answer["sources"], [])
+                print("Runtime smoke: upload/READY, native-SDK RAG answer, Flower, worker/stack restart, retry and delete/fallback passed.")
             except Exception:
                 print(compose("logs", "--tail", "30", "migrate", "api", "worker", "dispatcher", "flower"))
                 raise

@@ -5,10 +5,12 @@ from motor.motor_asyncio import AsyncIOMotorClient
 
 from db.session import postgres_lifespan
 from helpers.config import Settings, get_settings
-from routes import auth, base, data, documents, health, knowledge_bases, nlp
+from routes import answers, auth, base, data, documents, health, knowledge_bases, nlp
 from services.mongo_catalog import MongoCatalog
 from services.staging_index import StagingIndex
 from services.postgres_catalog import LEGACY_ORG_ID, PostgresCatalog
+from services.cache_service import CacheService
+from stores.cache import CacheProviderFactory
 from stores.llm import LLMProviderFactory
 from stores.vectordb import VectorDBProviderFactory
 
@@ -40,6 +42,12 @@ async def lifespan(app: FastAPI):
         cleanup.callback(delattr, app.state, "migration_legacy_routes")
         app.state.migration_read_only = settings.MIGRATION_READ_ONLY
         cleanup.callback(delattr, app.state, "migration_read_only")
+        app.state.embedding_cache = CacheService(
+            CacheProviderFactory(settings).create(),
+            wait_seconds=getattr(settings, "CACHE_SINGLEFLIGHT_WAIT_SECONDS", 1),
+        )
+        cleanup.callback(delattr, app.state, "embedding_cache")
+        cleanup.push_async_callback(app.state.embedding_cache.close)
         if settings.DB_BACKEND == "POSTGRES":
             catalog = PostgresCatalog(app.state.postgres_sessions, LEGACY_ORG_ID,
                                       active_config_id=settings.MIGRATION_EMBEDDING_CONFIG_ID)
@@ -80,3 +88,4 @@ app.include_router(nlp.nlp_router)
 app.include_router(auth.router)
 app.include_router(knowledge_bases.router)
 app.include_router(documents.router)
+app.include_router(answers.router)

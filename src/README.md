@@ -951,7 +951,7 @@ Use `{}` to retain that source version's chunking. The response is 202 with the
 new version/job IDs. The latest version and its job appear in document status;
 `active_version_id` identifies the version currently serving retrieval.
 Older versions and source objects are retained until document deletion.
-The authenticated answer API is MR-16. Retrieval in this task is verified
+The authenticated answer API is documented in MR-16 below. MR-15 retrieval is verified
 through the existing scoped pgvector adapter.
 
 ### Delete and clean up
@@ -989,6 +989,142 @@ pgvector and Redis with deterministic embedding responses.
 ```bash
 MR15_INTEGRATION=1 python -m unittest discover -s ../eval -p test_versioned_ingestion.py -v
 ```
+
+## Authenticated grounded answers (MR-16)
+
+Apply migrations through `0011` and ingest at least one document to READY. This
+task adds no database migration. Use an active login session belonging to the
+organization; OWNER, ADMIN, EDITOR and VIEWER may ask questions about an active KB.
+Legacy `/api/v1/nlp/answer/{project_id}` remains behind its existing rehearsal gate.
+
+```bash
+curl -X POST "http://localhost:5000/api/v1/organizations/$ORG_ID/knowledge-bases/$KB_ID/answer" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" -H "Content-Type: application/json" \
+  -d '{"question":"What are the working hours?","top_k":3}'
+```
+
+Arabic example:
+
+```json
+{"question":"ما هي مواعيد العمل؟","top_k":3}
+```
+
+The optional `score_threshold` is a finite cosine similarity in [-1, 1]; higher
+is more similar. Omitted/null overrides use the server's RAG settings. Questions
+are stripped and limited to 1,000 characters. `top_k` is an integer from 1 to 100.
+The request rejects extra fields, including caller-supplied organization filters,
+embedding configurations, models and history. Assistant configuration, persisted
+conversation ownership/history, public API keys and usage quotas follow their
+separate roadmap tasks; this endpoint accepts authenticated KB questions only.
+
+The response preserves the existing answer contract:
+
+```json
+{
+  "signal": "answer_generated",
+  "answer": "Working hours are Sunday to Thursday, 9 AM to 5 PM.",
+  "sources": [
+    {
+      "chunk_id": "11111111-1111-4111-8111-111111111111",
+      "text": "Working hours: Sunday to Thursday, 9 AM to 5 PM.",
+      "file_name": "support-test.txt",
+      "page": null
+    }
+  ]
+}
+```
+
+If no supporting answer exists, HTTP 200 returns `answer_not_found`, the existing
+localized fallback and empty sources. No chat generation is performed when
+retrieval/threshold/context packing yields no excerpts. A KB without an active
+embedding configuration also avoids query embedding calls.
+
+`RAGService` is instantiated per authorized request. It resolves the KB's active
+immutable embedding configuration and content epoch, constructs the existing
+`ScopedRetriever`/pgvector adapter and uses only active READY versions. Query
+embedding provider/model, 1024 dimensions, cosine metric and v1 preprocessing
+must match that stored generation. The legacy embedded index selected during
+application startup does not determine retrieval for this new endpoint.
+
+Generation uses the shared `ChatPromptTemplate` -> model Runnable -> validated
+parser pipeline. The old controller delegates to that same generator while
+retaining its v2 prompts and HTTP behavior. New scoped answers use `rag-en-v3` or
+`rag-ar-v3`: conversation history is context only; numbered excerpts are evidence.
+The reusable service accepts bounded, trusted user/assistant history internally;
+the current HTTP endpoint does not load or accept conversation history.
+
+Excerpts are deduplicated, capped individually and packed under an aggregate
+rendered-character budget, including escaped text and source metadata. Returned
+source text is the exact clipped excerpt seen by the model. Filenames and PDF
+page numbers come from scoped SQL/parser metadata, not model-generated IDs or
+uploaded metadata labels. Citation numbers must be strict integers within the
+actual packed excerpts. Invalid JSON, unsupported citation numbers, contradictory
+answer/source shapes and extra generated fields are generation errors. These
+checks validate reference identity; semantic factual quality still needs MR-17
+evaluation with the selected model.
+
+Provider-supported JSON schema is requested when enabled. The established
+provider fallback retries once without schema if that format is unsupported;
+plain JSON still passes the same parser. There is no model-driven JSON repair
+loop. Request-owned SDK clients are closed on success, failure and cancellation;
+injected service factories retain caller ownership. LangSmith tracing is disabled
+in request-local contexts around retrieval and generation without changing global
+environment variables or enabling external telemetry.
+
+Authorization/session membership, KB status, active config and content epoch are
+checked again before chat generation and before returning an answer. No SQL
+transaction remains open during model calls. Publication/deletion during a
+question invalidates the response with 409; revoked sessions return 401 and lost
+membership/archived KBs return 404. Old excerpts/citations are not returned after
+that invalidation. Retry the question against the current authorized state.
+
+| Outcome | HTTP |
+| --- | --- |
+| Answer or localized abstention | 200 |
+| Invalid question/options | 422 |
+| Missing/expired/revoked login | 401 |
+| Inaccessible organization/KB | 404 |
+| Active content changed while answering | 409 |
+| Query embedding/retrieval provider failure | 502, `vectordb_search_error` |
+| Generation/refusal transport/malformed output failure | 502, `answer_generation_error` |
+| Database/model configuration unavailable or migration read-only mode | 503 |
+| Overall answer deadline exceeded | 504, `X-Answer-Error: timeout` |
+
+Server settings (also available in private Docker `app.env`):
+
+```dotenv
+RAG_CONTEXT_MAX_CHARS=12000
+RAG_HISTORY_MAX_CHARS=4000
+RAG_HISTORY_MAX_MESSAGES=10
+RAG_TIMEOUT_SECONDS=90
+```
+
+Existing `RAG_TOP_K`, `RAG_SCORE_THRESHOLD`, `RAG_EXCERPT_MAX_CHARS` and
+`GENERATION_STRUCTURED_OUTPUT` remain effective. Character budgets bound prompt
+data, rather than claiming a model-specific token count; choose budgets compatible
+with the deployed model's context window. The whole-request deadline bounds the
+response; an already dispatched synchronous SDK call may finish under its own
+configured provider timeout after cancellation.
+
+Successful responses include `Cache-Control: no-store`, `X-Prompt-Version`,
+`X-Retrieval` and `Server-Timing`. When the provider reports generation token
+counts, `X-Total-Tokens` contains their total; it is not a durable usage/billing
+ledger and does not include unreported query-embedding tokens. Structured-output
+support is reported as `X-Structured-Output: schema/off`; malformed output uses
+`X-Answer-Error: parse` on its 502 response. No raw provider errors are returned.
+
+Run focused tests from `src/`:
+
+```bash
+MR16_INTEGRATION=1 python -m unittest discover -s ../eval -p 'test_rag_service.py' -v
+```
+
+They use real disposable PostgreSQL/pgvector with deterministic model responses,
+including tenant/KB/version isolation, concurrent organizations, citation/page
+validation, bilingual fallback, bounded history/context, revocation/deletion races,
+timeouts and absence of idle SQL transactions during providers. The Docker smoke
+test additionally exercises the real SDK against an internal HTTP model fixture,
+from queued ingestion through authenticated answers and deletion fallback.
 
 ## Staging cutover and rollback (MR-10)
 
@@ -1314,3 +1450,17 @@ Collections and their indexes are created automatically the first time they are 
 - [ ] Support more document formats
 - [ ] Dockerize the API service alongside MongoDB
 - [ ] Tests, logging and deployment
+
+## MR-17 evaluation
+
+For authenticated KB evaluation, the 36-question Arabic/English support corpus,
+and disposable pgvector benchmarks, see [evaluation instructions](../eval/README.md#mr-17-authenticated-knowledge-base-evaluation)
+and [measured results and retrieval decision](../docs/MR-17-evaluation.md).
+Production retrieval remains exact; MR-17 adds no migration or runtime configuration.
+
+## MR-18 query embedding cache
+
+Authenticated KB answers can optionally reuse tenant-scoped query embeddings through
+Redis. Default `CACHE_BACKEND=NOOP` preserves uncached behavior. See
+[configuration, behavior and tests](../docs/MR-18-query-embedding-cache.md).
+Search results and generated answers are not cached by this step.

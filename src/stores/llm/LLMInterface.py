@@ -51,3 +51,6 @@ class LLMInterface(ABC):
     @abstractmethod
     def construct_prompt(self, prompt: str, role:str):
         pass
+
+    def close(self):
+        """Release owned network resources; stateless/custom providers may do nothing."""

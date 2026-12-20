@@ -42,6 +42,9 @@ class ProviderChatModel(BaseChatModel):
     def _identifying_params(self) -> dict:
         return {"model_name": self.model_name}
 
+    def close(self):
+        self._provider.close()
+
     def _generate(
         self, messages: List[BaseMessage], stop=None, run_manager=None, *,
         json_schema=None, temperature=None, max_tokens=None,
@@ -84,6 +87,9 @@ class ProviderEmbeddings(Embeddings):
 
     def __post_init__(self):
         self._provider.set_embedding_model(self.model_name, self.dimensions)
+
+    def close(self):
+        self._provider.close()
 
     def embed_documents(self, texts: List[str], *, usage: Optional[dict] = None) -> List[List[float]]:
         return self._embed(texts, DocumentTypeEnum.DOCUMENT, usage)

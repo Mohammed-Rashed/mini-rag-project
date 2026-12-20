@@ -113,7 +113,7 @@ class EmbeddingRepository:
         ]
         return len((await session.scalars(statement, rows)).all())
 
-    async def nearest(self, session: AsyncSession, vector: List[float], limit: int):
+    def nearest_statement(self, vector: List[float], limit: int):
         distance = ChunkEmbedding.embedding.cosine_distance(vector).label("distance")
         # Repeat the scope and active-config check here. Publication may have changed
         # while the caller was waiting for the embedding provider.
@@ -151,4 +151,7 @@ class EmbeddingRepository:
             .order_by(distance, Chunk.id)
             .limit(limit)
         )
-        return (await session.execute(statement)).all()
+        return statement
+
+    async def nearest(self, session: AsyncSession, vector: List[float], limit: int):
+        return (await session.execute(self.nearest_statement(vector, limit))).all()

@@ -1,40 +1,16 @@
-from html import escape
-import re
 from contextlib import nullcontext
 from typing import List, Optional, Tuple
 
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import BaseModel, StrictInt, ValidationError
 
 from .BaseController import BaseController
 from services.catalog import ProjectRef, StoredChunk
+from services.grounded_answer import ANSWER_JSON_SCHEMA, GeneratedAnswer, GroundedGenerator, parse_answer
 from stores.llm.langchain_adapters import ProviderError
 from stores.llm.templates import TemplateParser, detect_language
 # Import submodules directly (not the package) to avoid a circular import.
 from stores.vectordb.schemes import VectorRecord, RetrievedDocument, CollectionInfo
-
-
-class GeneratedAnswer(BaseModel):
-    answer: Optional[str]
-    source_numbers: List[StrictInt]
-
-
-# Same shape as GeneratedAnswer, written out because strict structured output
-# needs every key required and additionalProperties false.
-ANSWER_JSON_SCHEMA = {
-    "name": "grounded_answer",
-    "schema": {
-        "type": "object",
-        "properties": {
-            "answer": {"type": ["string", "null"]},
-            "source_numbers": {"type": "array", "items": {"type": "integer"}},
-        },
-        "required": ["answer", "source_numbers"],
-        "additionalProperties": False,
-    },
-}
 
 
 class NLPController(BaseController):
@@ -143,62 +119,10 @@ class NLPController(BaseController):
         self, question: str, documents: List[RetrievedDocument], *, measure=nullcontext,
         usage=None, templates: Optional[TemplateParser] = None
     ) -> Optional[Tuple[Optional[str], List[RetrievedDocument]]]:
-        # Cap each excerpt while preserving the question and excerpt boundaries.
-        max_chars = self.app_settings.RAG_EXCERPT_MAX_CHARS
-        excerpts = [
-            document.model_copy(update={"text": document.text[:max_chars]})
-            for document in documents
-        ]
         templates = templates or self.templates_for_question(question)
-        instructions = templates.get("rag", "system_prompt")
-        parts = [
-            templates.get("rag", "document_prompt", {
-                "doc_num": number,
-                "file_name": escape(document.metadata.get("file_name") or ""),
-                "page": document.metadata.get("display_page") or "",
-                "doc_text": escape(document.text, quote=False),
-            })
-            for number, document in enumerate(excerpts, start=1)
-        ]
-        parts.append(templates.get("rag", "footer_prompt", {"question": question}))
         with measure("llm"):
-            try:
-                reply = self.generation_client.invoke(
-                    [SystemMessage(content=instructions), HumanMessage(content="\n\n".join(parts))],
-                    json_schema=ANSWER_JSON_SCHEMA if self.app_settings.GENERATION_STRUCTURED_OUTPUT else None,
-                )
-            except ProviderError as error:
-                if usage is not None:
-                    usage.update(error.usage)
-                return None
-        if usage is not None:
-            metadata = reply.response_metadata
-            usage.update(metadata.get("token_usage", {}))
-            if "structured_output" in metadata:
-                usage["structured_output"] = metadata["structured_output"]
-        if not isinstance(reply.content, str) or not reply.content:
-            return None
+            return GroundedGenerator(self.generation_client, self.app_settings).generate(
+                question, documents, templates=templates, usage=usage,
+            )
 
-        result = self._parse_answer(reply.content, excerpts)
-        if result is None and usage is not None:
-            usage["parse_failed"] = True
-        return result
-
-    @staticmethod
-    def _parse_answer(generated, excerpts):
-        output = generated.strip()
-        fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", output, re.DOTALL | re.IGNORECASE)
-        try:
-            result = GeneratedAnswer.model_validate_json(fenced.group(1) if fenced else output)
-        except ValidationError:
-            return None
-
-        if result.answer is None and not result.source_numbers:
-            return None, []
-        if not result.answer or not result.answer.strip() or not result.source_numbers:
-            return None
-        if any(number < 1 or number > len(excerpts) for number in result.source_numbers):
-            return None
-
-        sources = [excerpts[number - 1] for number in dict.fromkeys(result.source_numbers)]
-        return result.answer.strip(), sources
+    _parse_answer = staticmethod(parse_answer)
