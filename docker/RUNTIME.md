@@ -39,18 +39,25 @@ Review these files before startup:
   referenced with their absolute host path; regenerate/review paths on a new host.
 - `secrets/flower_basic_auth`: the private `operator:password` login for Flower.
 
-Stop host processes occupying API port 5000 or Flower port 5555, or choose other
-ports in `compose.env`. Start the runtime:
+Stop host processes occupying API port 5000, Flower port 5555 or web port 8090,
+or choose other ports in `compose.env`. Build the dashboard bundle first, because
+the `web` image only copies `frontend/dist` (MR-33):
 
-Only `api` owns the local build definition. Dispatcher, worker, Flower and the
-migration job use the same resulting image, avoiding concurrent image exports.
+```bash
+(cd frontend && npm ci && npm run build)
+```
+
+Then start the runtime. Only `api` owns the local Python build definition.
+Dispatcher, worker, Flower and the migration job use the same resulting image,
+avoiding concurrent image exports. `web` builds from `frontend/Dockerfile`.
 
 ```bash
 docker compose --env-file docker/.runtime/compose.env -f docker/compose.runtime.yml -f docker/compose.local.yml up -d --build --wait --wait-timeout 180
 ```
 
-Open the API at `http://127.0.0.1:5000/docs` and Flower at
-`http://127.0.0.1:5555`. Local-only database ports default to PostgreSQL 55433,
+Open the dashboard at `http://127.0.0.1:8090` (the widget loader is at
+`/widget/v1/widget.js` and its iframe at `/embed.html`). The API is at
+`http://127.0.0.1:5000/docs` and Flower at `http://127.0.0.1:5555`. Local-only database ports default to PostgreSQL 55433,
 control Redis 56381 and cache Redis 56382. Their defaults avoid the earlier
 infrastructure-only stack's database ports. Use Compose service names and
 container ports for all container-to-container connections.
@@ -94,8 +101,13 @@ docker compose --env-file docker/.runtime-production/compose.env -f docker/compo
 docker compose --env-file docker/.runtime-production/compose.env -f docker/compose.runtime.yml -f docker/compose.production.yml up -d --no-build --wait --wait-timeout 180
 ```
 
-API and Flower publish only on host loopback. Put the API behind your host's TLS
-reverse proxy. Access Flower through a trusted tunnel or protected TLS endpoint;
+API, web and Flower publish only on host loopback. Point your host's TLS reverse
+proxy at **web** (`WEB_PORT`, default 8090). It serves the dashboard and widget
+with their security headers and proxies `/api/` to the API on the same origin.
+The proxy must pass the original `Host` header and append `X-Forwarded-For`.
+Add `MINI_RAG_WEB_RELEASE_IMAGE` (built from `frontend/Dockerfile` after
+`npm run build`) to `compose.env`; the production override requires it. Set
+`WIDGET_EMBED_ORIGINS` in `app.env` to the dashboard's public origin. Access Flower through a trusted tunnel or protected TLS endpoint;
 it is an operator view across organizations. PostgreSQL and Redis have no host
 ports in production. Enable Docker startup on the host so restart policies also
 take effect after a reboot.
@@ -111,6 +123,17 @@ on a private API volume. Keep one API replica until that initialization is
 retired/scoped in the application roadmap. Multi-host workers need shared object
 storage such as the existing S3 adapter rather than a host-local named volume;
 this stack deliberately selects local shared-volume storage.
+
+### Web host and visitor addresses (MR-33)
+
+`web` and `api` share a private `edge` network (`EDGE_SUBNET`, default
+`172.29.153.0/24`; change it in `compose.env` if it overlaps a local network).
+Compose sets the API's `WIDGET_TRUSTED_PROXIES` to that subnet. The widget's per-IP
+limits then use the nearest untrusted address in `X-Forwarded-For`, not the proxy's
+address. Keep other services off `edge`. Only publish `web` on loopback behind your
+TLS proxy: a client reaching it through the subnet's gateway would be trusted.
+Outside Compose, `WIDGET_TRUSTED_PROXIES` is empty by default. Every visitor is then
+seen at the proxy address; set it to your proxy's IP/CIDR as a JSON list.
 
 ## Operations
 

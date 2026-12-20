@@ -111,6 +111,11 @@ services:
   api:
     <<: *app
     command: [api]
+    networks: [backend, edge]
+    environment:
+      <<: *environment
+      # Only the web proxy and the edge gateway (a host TLS proxy) live on edge (MR-33).
+      WIDGET_TRUSTED_PROXIES: '["${EDGE_SUBNET:-172.29.153.0/24}"]'
     secrets: [postgres_app_password, redis_control_password, usage_hmac_key, app_settings, queue_settings]
     volumes:
       - documents:/app/assets/files
@@ -157,6 +162,28 @@ services:
       timeout: 5s
       retries: 12
 
+  # MR-33: dashboard, widget loader and embed page; same-origin /api/ proxy to api.
+  web:
+    image: ${MINI_RAG_WEB_IMAGE:-mini-rag-web:local}
+    pull_policy: never
+    restart: unless-stopped
+    read_only: true
+    user: "101:101"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    tmpfs: ["/tmp:rw,nosuid,size=64m,mode=1777"]
+    networks: [edge]
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
 volumes:
   postgres_data:
   redis_control_data:
@@ -184,3 +211,8 @@ secrets:
 
 networks:
   backend:
+  # Keep only web and api here: api trusts X-Forwarded-For from this whole subnet.
+  edge:
+    ipam:
+      config:
+        - subnet: ${EDGE_SUBNET:-172.29.153.0/24}

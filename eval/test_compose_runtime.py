@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
@@ -76,6 +77,7 @@ class RuntimeConfigurationTests(unittest.TestCase):
                     env = dict(os.environ)
                     if mode == "production":
                         env.pop("MINI_RAG_RELEASE_IMAGE", None)
+                        env["MINI_RAG_WEB_RELEASE_IMAGE"] = "registry.example.test/team/mini-rag-web:reviewed"
                         missing = subprocess.run(command, env=env, capture_output=True, text=True)
                         self.assertNotEqual(missing.returncode, 0)
                         self.assertIn("MINI_RAG_RELEASE_IMAGE", missing.stderr)
@@ -83,10 +85,23 @@ class RuntimeConfigurationTests(unittest.TestCase):
                     result = subprocess.check_output(command, text=True, env=env)
                     model = json.loads(result)
                     services = model["services"]
-                    self.assertEqual(set(services), {"api", "worker", "dispatcher", "flower", "migrate",
+                    self.assertEqual(set(services), {"api", "worker", "dispatcher", "flower", "migrate", "web",
                                                      "postgres", "redis-control", "redis-cache"})
                     build_services = {name for name, service in services.items() if service.get("build")}
-                    self.assertEqual(build_services, {"api"} if mode == "local" else set())
+                    self.assertEqual(build_services, {"api", "web"} if mode == "local" else set())
+                    # MR-33: web reaches only api; api believes forwarded addresses from edge alone.
+                    self.assertEqual(set(services["web"]["networks"]), {"edge"})
+                    self.assertEqual(set(services["api"]["networks"]), {"backend", "edge"})
+                    edge_members = {name for name, service in services.items() if "edge" in service.get("networks", {})}
+                    self.assertEqual(edge_members, {"api", "web"})
+                    subnet = model["networks"]["edge"]["ipam"]["config"][0]["subnet"]
+                    self.assertEqual(json.loads(services["api"]["environment"]["WIDGET_TRUSTED_PROXIES"]), [subnet])
+                    web = services["web"]
+                    self.assertTrue(web["read_only"])
+                    self.assertEqual(web["user"], "101:101")
+                    self.assertEqual(web["cap_drop"], ["ALL"])
+                    self.assertEqual(web["pull_policy"], "never" if mode == "local" else "always")
+                    self.assertFalse(web.get("secrets"))
                     app_services = ("api", "worker", "dispatcher", "flower", "migrate")
                     self.assertEqual(len({services[name]["image"] for name in app_services}), 1)
                     for name in app_services:
@@ -113,6 +128,35 @@ class RuntimeConfigurationTests(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv("RUNTIME_INTEGRATION") == "1", "requires a built runtime image and Docker")
 class ComposeRuntimeTests(unittest.TestCase):
+    def check_web(self, web):
+        """MR-33 static host: dashboard unframable, embed framable, widget cacheable, SPA fallback."""
+        def get(path):
+            try:
+                with urlopen(web + path, timeout=10) as response:
+                    return response.status, response.headers, response.read()
+            except HTTPError as error:
+                return error.code, error.headers, error.read()
+        status, headers, body = get("/")
+        self.assertEqual(status, 200)
+        self.assertIn(b'id="root"', body)
+        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+        self.assertEqual(headers["X-Frame-Options"], "DENY")
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+        self.assertNotIn("nginx/", headers.get("Server") or "")  # no version banner
+        status, headers, _ = get("/conversations")
+        self.assertEqual((status, headers["X-Frame-Options"]), (200, "DENY"))
+        status, headers, _ = get("/embed.html")
+        self.assertEqual(status, 200)
+        self.assertNotIn("frame-ancestors", headers["Content-Security-Policy"])
+        self.assertIsNone(headers["X-Frame-Options"])
+        self.assertEqual(headers["Referrer-Policy"], "no-referrer")
+        status, headers, _ = get("/widget/v1/widget.js")
+        self.assertEqual(status, 200)
+        self.assertTrue(headers["Content-Type"].startswith("text/javascript"))
+        self.assertEqual(headers["Cache-Control"], "public, max-age=300")
+        self.assertEqual(get("/assets/missing-file.js")[0], 404)
+        self.assertEqual(get("/healthz")[0], 200)
+
     def test_local_compose_build_exports_shared_image_once(self):
         image = "mini-rag:compose-build-" + uuid4().hex[:12]
         with tempfile.TemporaryDirectory(prefix="mini-rag-build-") as folder:
@@ -143,7 +187,10 @@ class ComposeRuntimeTests(unittest.TestCase):
                 "volumes": [str(ROOT / "eval/runtime_embedding_fixture.py") + ":/fixture/server.py:ro"],
                 "networks": ["backend"], "read_only": True,
             }}}), encoding="utf-8")
-            env = dict(os.environ, MINI_RAG_IMAGE=image, API_PORT="0", FLOWER_HOST_PORT="0",
+            # A distinct edge subnet so the test stack can run beside a local one (MR-33).
+            env = dict(os.environ, MINI_RAG_IMAGE=image, API_PORT="0", FLOWER_HOST_PORT="0", WEB_PORT="0",
+                       MINI_RAG_WEB_IMAGE=os.getenv("RUNTIME_WEB_IMAGE", "mini-rag-web:local"),
+                       EDGE_SUBNET=f"172.30.{100 + int(uuid4().hex[:2], 16) % 150}.0/24",
                        POSTGRES_LOCAL_PORT="0", REDIS_CONTROL_LOCAL_PORT="0", REDIS_CACHE_LOCAL_PORT="0")
             base = ["docker", "compose", "-p", project, "--env-file", str(target / "compose.env"),
                     "-f", str(ROOT / "docker/compose.runtime.yml"),
@@ -162,9 +209,11 @@ class ComposeRuntimeTests(unittest.TestCase):
             try:
                 compose("up", "-d", "--no-build", "--wait", "--wait-timeout", "180")
                 api, flower = url("api", 5000), url("flower", 5555)
+                web = url("web", 8080)
+                self.check_web(web)
                 credentials = {"email": "runtime-" + uuid4().hex + "@example.test", "password": "Runtime-Password-123!"}
                 self.assertEqual(request(api, "/api/v1/auth/register", "POST", credentials)[0], 201)
-                _, login = request(api, "/api/v1/auth/login", "POST", credentials)
+                _, login = request(web, "/api/v1/auth/login", "POST", credentials)  # through the web proxy
                 auth = {"Authorization": "Bearer " + login["access_token"]}
                 _, org = request(api, "/api/v1/organizations", "POST",
                                  {"name": "Runtime", "slug": "runtime-" + uuid4().hex}, auth)
@@ -212,9 +261,13 @@ class ComposeRuntimeTests(unittest.TestCase):
                     return int(subprocess.check_output(["docker", "inspect", "--format", "{{.RestartCount}}", worker_id], text=True))
                 before = restarts()
                 compose("exec", "-T", "worker", "python", "-c",
+                        # Pick the worker by command line: health-check processes can also be
+                        # children of init, and killing one of those is not a worker crash.
                         "import os,signal; from pathlib import Path; "
                         "children=Path('/proc/1/task/1/children').read_text().split(); "
-                        "os.kill(int(children[0]),signal.SIGKILL)")
+                        "worker=[int(c) for c in children if b'scripts.ingestion_worker' in "
+                        "Path(f'/proc/{c}/cmdline').read_bytes()]; "
+                        "os.kill(worker[0],signal.SIGKILL)")
                 for _ in range(60):
                     if restarts() > before:
                         break
@@ -240,7 +293,7 @@ class ComposeRuntimeTests(unittest.TestCase):
                 self.assertEqual(answer["sources"], [])
                 print("Runtime smoke: upload/READY, native-SDK RAG answer, Flower, worker/stack restart, retry and delete/fallback passed.")
             except Exception:
-                print(compose("logs", "--tail", "30", "migrate", "api", "worker", "dispatcher", "flower"))
+                print(compose("logs", "--tail", "30", "migrate", "api", "worker", "dispatcher", "flower", "web"))
                 raise
             finally:
                 if not project.startswith("mr-runtime-test-"):

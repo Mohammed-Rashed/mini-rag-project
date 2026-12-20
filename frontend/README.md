@@ -214,9 +214,14 @@ Embed security does not rely on `frame-ancestors`: a page not on the allowlist g
 Set `WIDGET_EMBED_ORIGINS` on the API to this host's public origin.
 
 `npm run preview` is a local static build check on port 4173, not a production
-server, and intentionally has no API proxy. Production frontend container/Compose
-integration remains a later deployment step; MR-25 does not alter private runtime
-files or deploy anything. Persistent login uses the HttpOnly refresh cookie
+server, and intentionally has no API proxy.
+
+**Compose host (MR-33).** `frontend/Dockerfile` packages `dist/` into an
+unprivileged, read-only nginx image. Its config is in `deploy/nginx.conf` and
+`deploy/snippets/`, and implements the header table above plus the same-origin
+`/api/` proxy. Missing assets return 404, deep links fall back to `index.html`,
+and logs contain no query strings or bodies. Run `npm run build` before
+`docker compose ... up --build`; see `docker/RUNTIME.md`. Persistent login uses the HttpOnly refresh cookie
 described above; do not add localStorage/sessionStorage tokens.
 
 ## Focused tests

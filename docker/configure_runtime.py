@@ -75,7 +75,7 @@ def configure(directory, *, app_env=None, project="mini-rag-local"):
     if not compose.exists():
         compose.write_text("COMPOSE_PROJECT_NAME=" + project + "\nMINI_RAG_IMAGE=mini-rag:local\n"
                            "RUNTIME_FILES_DIR=" + directory.as_posix() + "\n"
-                           "API_PORT=5000\nFLOWER_HOST_PORT=5555\n", encoding="utf-8")
+                           "API_PORT=5000\nFLOWER_HOST_PORT=5555\nWEB_PORT=8090\n", encoding="utf-8")
         os.chmod(compose, 0o600)
     return directory
 

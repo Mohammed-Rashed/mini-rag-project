@@ -1,0 +1,147 @@
+# MR-33 CI: static checks, unit + real PostgreSQL/pgvector/Redis integration tests,
+# dashboard/widget build + browser tests, and a full Compose runtime smoke with image scans.
+# No secrets are needed: every model and embedding call uses deterministic local fixtures.
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONPATH: ${{ github.workspace }}/src:${{ github.workspace }}/eval
+
+jobs:
+  backend:
+    name: backend (unit + integration)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: src/requirements.txt
+      - name: Install pinned dependencies
+        run: python -m pip install -r src/requirements.txt && python -m pip check
+      - name: Lint (byte-compile every module)
+        run: python -m compileall -q src eval
+      - name: Unit and schema tests
+        working-directory: src
+        run: python -m unittest discover -s ../eval -t ../eval -p "test_*.py"
+      - name: Integration tests (disposable PostgreSQL+pgvector, Redis, MongoDB containers)
+        working-directory: src
+        # Each suite starts its own throwaway containers; migrations run from an empty
+        # database (Alembic upgrade/downgrade fixtures included).
+        env:
+          MR01_INTEGRATION: "1"
+          MR03_INTEGRATION: "1"
+          MR04_INTEGRATION: "1"
+          MR05_INTEGRATION: "1"
+          MR07_INTEGRATION: "1"
+          MR08_INTEGRATION: "1"
+          MR09_INTEGRATION: "1"
+          MR10_INTEGRATION: "1"
+          MR11_INTEGRATION: "1"
+          MR12_INTEGRATION: "1"
+          MR13_INTEGRATION: "1"
+          MR14_INTEGRATION: "1"
+          MR15_INTEGRATION: "1"
+          MR16_INTEGRATION: "1"
+          MR18_INTEGRATION: "1"
+          MR20_INTEGRATION: "1"
+          MR21_INTEGRATION: "1"
+          MR22_INTEGRATION: "1"
+          MR23_INTEGRATION: "1"
+          MR27_INTEGRATION: "1"
+          MR29_INTEGRATION: "1"
+          MR31_INTEGRATION: "1"
+          MR32_INTEGRATION: "1"
+        run: python -m unittest discover -s ../eval -t ../eval -p "test_*.py"
+
+  frontend:
+    name: dashboard + widget
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: Type check and build
+        run: npm run build
+      - name: Unit tests
+        run: npm test
+      - name: Browser tests (mocked API)
+        run: npx playwright install --with-deps chromium && npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-results
+          path: frontend/test-results
+          retention-days: 7
+
+  runtime:
+    name: compose runtime + image scan
+    runs-on: ubuntu-24.04
+    needs: [frontend]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: src/requirements.txt
+      - name: Install test dependencies
+        run: python -m pip install -r src/requirements.txt
+      - name: Build release images
+        run: |
+          docker build -t mini-rag:ci src
+          docker build -t mini-rag-web:ci frontend
+      - name: Full runtime smoke (migrate, api, worker, dispatcher, flower, web)
+        working-directory: src
+        env:
+          RUNTIME_INTEGRATION: "1"
+          RUNTIME_TEST_IMAGE: mini-rag:ci
+          RUNTIME_WEB_IMAGE: mini-rag-web:ci
+        run: python -m unittest test_compose_runtime.ComposeRuntimeTests.test_full_runtime_ingestion_monitoring_restart_and_deletion
+      - name: Scan API image
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: mini-rag:ci
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Scan web image
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: mini-rag-web:ci
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"

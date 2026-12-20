@@ -1573,3 +1573,13 @@ answer and chunk IDs; excerpts are reloaded and a deleted chunk forces a new ans
 Follow-ups, the Playground and not-found replies are never cached. See
 [MR-32 report](../docs/MR-32-static-answer-cache.md).
 
+
+## MR-33 runtime/CI hardening
+
+CI (`.github/workflows/ci.yml`) runs lint, unit tests and every integration suite
+against disposable PostgreSQL+pgvector, Redis and MongoDB. It also runs the frontend
+build with Vitest and Playwright, and a full Compose smoke test with Trivy image scans.
+Compose gains a `web` service (dashboard, widget, same-origin `/api/` proxy).
+`WIDGET_TRUSTED_PROXIES` (IPs/CIDRs, default empty) lets widget per-IP limits use
+`X-Forwarded-For` from trusted proxies only. See
+[MR-33 report](../docs/MR-33-runtime-ci-hardening.md).

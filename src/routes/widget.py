@@ -3,6 +3,7 @@ import asyncio
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from helpers.client_address import client_address as forwarded_client, trusted_networks
 from helpers.config import get_settings
 from helpers.origins import normalize_origin
 from routes.auth import bearer
@@ -53,9 +54,9 @@ async def guest_token(credentials=Depends(bearer)):
     return SecretStr(credentials.credentials)
 
 
-def client_address(request):
-    # Behind a proxy this is the proxy address; trusted forwarding is configured at deployment.
-    return request.client.host if request.client else "unknown"
+def client_address(request, settings):
+    # X-Forwarded-For counts only when the peer is a configured trusted proxy (MR-33).
+    return forwarded_client(request, trusted_networks(getattr(settings, "WIDGET_TRUSTED_PROXIES", [])))
 
 
 async def throttle(quota, buckets):
@@ -79,7 +80,7 @@ async def create_session(body: SessionRequest, request: Request, settings=Depend
     require_enforcement(settings)
     quota = QuotaService(request.app.state.postgres_sessions, settings)
     try:
-        await throttle(quota, (("ip", client_address(request), settings.WIDGET_SESSION_RATE_PER_IP),
+        await throttle(quota, (("ip", client_address(request, settings), settings.WIDGET_SESSION_RATE_PER_IP),
                                ("widget", body.widget_id, settings.WIDGET_SESSION_RATE_PER_WIDGET)))
         result = await open_session(quota.sessions, settings, body.widget_id, origin)
     finally:
@@ -92,7 +93,7 @@ async def renew_session(request: Request, token=Depends(guest_token), settings=D
     require_enforcement(settings)
     quota = QuotaService(request.app.state.postgres_sessions, settings)
     try:
-        await throttle(quota, (("ip", client_address(request), settings.WIDGET_SESSION_RATE_PER_IP),
+        await throttle(quota, (("ip", client_address(request, settings), settings.WIDGET_SESSION_RATE_PER_IP),
             ("refresh", digest(token.get_secret_value()), settings.WIDGET_REFRESH_RATE_PER_SESSION)))
         result = await refresh_session(quota.sessions, settings, token)
     finally:

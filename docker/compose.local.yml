@@ -15,3 +15,8 @@ services:
     ports: ["127.0.0.1:${REDIS_CONTROL_LOCAL_PORT:-56381}:6379"]
   redis-cache:
     ports: ["127.0.0.1:${REDIS_CACHE_LOCAL_PORT:-56382}:6379"]
+  web:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    ports: ["127.0.0.1:${WEB_PORT:-8090}:8080"]
