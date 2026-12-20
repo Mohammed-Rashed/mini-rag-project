@@ -7,9 +7,14 @@ def public_usage(usage):
     return values
 
 
-def chat_reply(request_id,conversation_id,message_id,answer):
-    return {"status":200,"headers":{"Cache-Control":"no-store","X-Prompt-Version":answer.prompt_version},"body":{
+def chat_reply(request_id,conversation_id,message_id,answer,*,include_excerpts=False):
+    reply={"status":200,"headers":{"Cache-Control":"no-store","X-Prompt-Version":answer.prompt_version},"body":{
         "request_id":str(request_id),"conversation_id":str(conversation_id),"message_id":str(message_id),
         "status":"answered" if answer.found else "answer_not_found","answer":answer.answer,
         "sources":[{"document_name":s.metadata.get("file_name"),"page":s.metadata.get("display_page")} for s in answer.sources],
         "usage":public_usage(answer.usage)}}
+    if include_excerpts:
+        reply["body"]["sources"]=[{"chunk_id":str(s.id),"text":s.text,"document_name":s.metadata.get("file_name"),
+                                    "page":s.metadata.get("display_page")} for s in answer.sources]
+        reply["body"]["timing"]={"retrieval_ms":answer.retrieval_ms,"generation_ms":answer.generation_ms}
+    return reply

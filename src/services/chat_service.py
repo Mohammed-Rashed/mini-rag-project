@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 from fastapi import HTTPException
 from sqlalchemy import select, text, update
-from models.relational import ApiKey, Assistant, KnowledgeBase
+from models.relational import ApiKey, Assistant, KnowledgeBase, AuthSession, User, Membership, Organization
 from db.tenant import bind_tenant
 from repositories.assistant_repository import AssistantRepository
 from repositories.rag_repository import RAGRepository
@@ -16,6 +16,8 @@ from services.rag_service import RAGService
 from services.usage_meter import UsageMeter
 from services.quota_service import QuotaError
 from services.chat_contract import chat_reply
+from services.auth import authenticate, digest, Role
+from repositories.membership_repository import MembershipRepository
 
 
 @dataclass(frozen=True)
@@ -74,10 +76,58 @@ class AssistantAccess(RAGRepository):
                 or kb.active_embedding_config_id != self.knowledge.config_id):
             raise HTTPException(409, "Knowledge base changed")
         await session.execute(text("RESET ROLE"))
+        await self.mark_used(session,tenant)
+        # Membership and assistant/KB locks remain held until turn commit.
+        await bind_conversation(session, tenant, self.scope)
+
+    async def mark_used(self,session,tenant):
         await session.execute(update(ApiKey).where(ApiKey.id == self.principal.key_id,
             ApiKey.org_id == tenant.org_id).values(last_used_at=datetime.now(timezone.utc)))
-        # Key/membership and assistant/KB locks remain held until turn commit.
-        await bind_conversation(session, tenant, self.scope)
+
+
+async def resolve_dashboard(session, tenant, token, assistant_id, *, lock=False):
+    await session.execute(text("RESET ROLE"))
+    user = await authenticate(session,token)
+    if user.id != tenant.user_id:
+        raise HTTPException(401,"Invalid session")
+    current = await MembershipRepository(session).tenant(user.id,tenant.org_id)
+    if current is None:
+        raise HTTPException(404,"Organization not found")
+    current.require(Role.OWNER,Role.ADMIN,Role.EDITOR)
+    if lock:
+        now=datetime.now(timezone.utc)
+        locked=await session.scalar(select(AuthSession.id).join(User,User.id==AuthSession.user_id)
+            .join(Membership,Membership.user_id==User.id).join(Organization,Organization.id==Membership.org_id)
+            .where(AuthSession.access_digest==digest(token),AuthSession.revoked_at.is_(None),
+                AuthSession.access_expires_at>now,AuthSession.refresh_expires_at>now,User.status=="ACTIVE",
+                Membership.org_id==current.org_id,Membership.role.in_(["OWNER","ADMIN","EDITOR"]),Organization.status=="ACTIVE")
+            .with_for_update(read=True,of=[AuthSession,Membership]))
+        if locked is None:
+            raise HTTPException(409,"Access changed")
+    await bind_tenant(session,current)
+    query=AssistantRepository(session,current.org_id).visible().where(Assistant.id==assistant_id)
+    if lock:
+        query=query.with_for_update(read=True,of=[Assistant,KnowledgeBase])
+    assistant=await session.scalar(query)
+    if assistant is None:
+        raise HTTPException(404,"Assistant not found")
+    config=AssistantSettings.model_validate(assistant.settings)
+    return current,PublishedAssistant(assistant.id,assistant.kb_id,assistant.revision,config.model_dump())
+
+
+class DashboardAssistantAccess(AssistantAccess):
+    def __init__(self,sessions,tenant,assistant,token,scope,stamp=None):
+        RAGRepository.__init__(self,sessions,tenant,assistant.kb_id,token)
+        self.assistant,self.scope,self.stamp,self.knowledge=assistant,scope,stamp,None
+
+    async def check(self,session,*,lock=False):
+        tenant,assistant=await resolve_dashboard(session,self.tenant,self.token,self.assistant.id,lock=lock)
+        if assistant!=self.assistant:
+            raise HTTPException(409,"Assistant configuration changed")
+        return tenant
+
+    async def mark_used(self,session,tenant):
+        pass  # Dashboard uses an account session, never a customer integration key.
 
 
 class ChatService:
@@ -93,8 +143,21 @@ class ChatService:
         scope = ConversationScope(principal.tenant.org_id, "EXTERNAL", body.external_user_id,
                                   str(principal.key_id), "api")
         access = AssistantAccess(self.sessions, principal, assistant, secret, scope,stamp)
+        return await self._answer(principal.tenant,assistant,scope,access,body,usage_ticket)
+
+    async def answer_dashboard(self,tenant,token,body,*,usage_ticket):
         async with self.sessions() as session:
-            conversations = ConversationService(session, principal.tenant, scope, self.settings)
+            tenant,assistant=await resolve_dashboard(session,tenant,token,body.assistant_id)
+        stamp=usage_ticket.context["stamp"]
+        if stamp["assistant_revision"]!=assistant.revision or stamp["kb_id"]!=str(assistant.kb_id):
+            raise QuotaError(409,"replay_context_changed")
+        scope=ConversationScope.dashboard(tenant)
+        access=DashboardAssistantAccess(self.sessions,tenant,assistant,token,scope,stamp)
+        return await self._answer(tenant,assistant,scope,access,body,usage_ticket,playground=True)
+
+    async def _answer(self,tenant,assistant,scope,access,body,usage_ticket,*,playground=False):
+        async with self.sessions() as session:
+            conversations = ConversationService(session, tenant, scope, self.settings)
             conversation_id = body.conversation_id
             if conversation_id is None:
                 value = await conversations.create(assistant.id)
@@ -106,9 +169,9 @@ class ChatService:
         refs = [{"chunk_id":s.id, "text":s.text, "file_name":s.metadata["file_name"],
                  "page":s.metadata.get("display_page")} for s in result.sources]
         async with self.sessions() as session:
-            conversations = ConversationService(session, principal.tenant, scope, self.settings)
+            conversations = ConversationService(session, tenant, scope, self.settings)
             async def finalize(current, reply_id):
-                await usage_ticket.finish(chat_reply(usage_ticket.id,conversation_id,reply_id,result),session=current)
+                await usage_ticket.finish(chat_reply(usage_ticket.id,conversation_id,reply_id,result,include_excerpts=playground),session=current)
             message_id = await conversations.append_turn(conversation_id, assistant.id, body.message, result.answer,
                 sources=refs, expected_sequence=sequence, authorize=access.persist_guard,finalize=finalize if usage_ticket else None)
         if usage_ticket:

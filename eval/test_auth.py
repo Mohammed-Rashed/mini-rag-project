@@ -30,7 +30,9 @@ class PasswordTests(unittest.TestCase):
 @unittest.skipUnless(os.getenv("MR11_INTEGRATION") == "1", "requires disposable PostgreSQL")
 class AuthTests(PostgresFixture, unittest.TestCase):
     def setUp(self):
-        self.sql("TRUNCATE auth_sessions, memberships, users")
+        # Later migrations add user FKs (e.g. api_keys); these empty tables
+        # prevent TRUNCATE even in this class-owned disposable database.
+        self.sql("DELETE FROM auth_sessions; DELETE FROM memberships; DELETE FROM users")
         self.sql("DELETE FROM organizations WHERE slug != 'legacy'")
 
         @asynccontextmanager

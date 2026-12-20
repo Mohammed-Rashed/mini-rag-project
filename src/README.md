@@ -1500,3 +1500,19 @@ admission and idempotent replay. Chat can execute only after explicit enforcemen
 configuration and operator-provisioned policies. Enabled deployments also meter
 direct KB answering and ingestion embeddings. See [setup, policy template, recovery
 and tests](../docs/MR-23-usage-quotas-idempotency.md). Defaults remain disabled.
+
+## MR-25 dashboard shell
+
+The React/TypeScript/Vite dashboard supports existing-account sign-in, organization
+selection, logout and Arabic/English layout. Run `npm ci` and `npm run dev` from
+`frontend`, with the existing API running. See [startup, session behavior and
+hosting](../frontend/README.md) and [review/test results](../docs/MR-25-dashboard-auth-shell.md).
+Knowledge-base/documents screens are described in MR-26 below.
+
+## MR-26 knowledge-base and documents dashboard
+
+After selecting an organization, open **Knowledge bases** to create/select a KB,
+upload PDF/TXT documents, monitor processing and retry/delete according to your
+role. Status polling uses the existing scoped APIs and cancels on scope changes.
+See [dashboard flow](../frontend/README.md#knowledge-bases-and-documents--mr-26)
+and [MR-26 review/tests](../docs/MR-26-knowledge-base-documents-ui.md).

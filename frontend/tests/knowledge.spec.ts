@@ -1,0 +1,269 @@
+import { expect, test } from '@playwright/test'
+import type { Page } from '@playwright/test'
+
+const id = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, '0')}`
+const org = { id: id(1), name: 'Nour Logistics', slug: 'nour', role: 'OWNER' }
+const other = { id: id(2), name: 'Cedar Store', slug: 'cedar', role: 'OWNER' }
+const kb = { id: id(3), name: 'Support policies', public_id: 'Support', status: 'ACTIVE', content_epoch: 0 }
+const secondKb = { ...kb, id: id(4), name: 'Returns', public_id: 'Returns' }
+const record = { document_id: id(5), kb_id: kb.id, name: 'policy.txt', mime: 'text/plain', checksum: 'a'.repeat(64),
+  status: 'READY', active_version_id: id(6), version_id: id(6), version_no: 1, version_status: 'READY',
+  job_id: id(7), job_status: 'COMPLETED', job_attempts: 1, error_code: null as string | null }
+const pageOf = (items: unknown[], number = 1, pages = items.length ? 1 : 0) => ({ items, page: number, page_size: 20, total_pages: pages })
+
+async function setup(page: Page, role = 'OWNER') {
+  const calls: { path: string; method: string; body: string | null }[] = []
+  await page.route('**/api/v1/**', async route => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    calls.push({ path, method: req.method(), body: req.postData() })
+    if (path.endsWith('/auth/login')) return route.fulfill({ json: { access_token: 'a'.repeat(43), refresh_token: 'b'.repeat(43), token_type: 'bearer', expires_in: 900 } })
+    if (path.endsWith('/me')) return route.fulfill({ json: { id: id(8), email: 'owner@example.test', memberships: [{ ...org, role }, other] } })
+    if (path.endsWith('/knowledge-bases')) return route.fulfill({ json: pageOf([kb, secondKb]) })
+    if (path.endsWith('/documents')) return route.fulfill({ json: pageOf([record]) })
+    return route.fulfill({ status: 404, json: {} })
+  })
+  await page.goto('/')
+  await page.getByLabel('Email address').fill('owner@example.test')
+  await page.getByLabel('Password', { exact: true }).fill('synthetic-password')
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await page.getByLabel('Organization', { exact: true }).selectOption(org.id)
+  await page.getByRole('button', { name: 'Knowledge bases', exact: true }).click()
+  await expect(page.getByRole('heading', { name: kb.name })).toBeVisible()
+  return calls
+}
+
+async function open(page: Page, name = kb.name) {
+  await page.getByRole('listitem').filter({ has: page.getByRole('heading', { name, exact: true }) })
+    .getByRole('button', { name: 'Open documents' }).click()
+  await expect(page.getByRole('region', { name: 'Documents', exact: true })).toBeVisible()
+}
+
+test('create a KB, upload real multipart UTF-8, poll queued work to READY and stop', async ({ page }) => {
+  await setup(page)
+  const created = { ...kb, id: id(9), name: 'New policies', public_id: 'NewPolicies' }
+  let exists = false
+  await page.route(`**/organizations/${org.id}/knowledge-bases*`, async route => {
+    if (route.request().method() === 'POST') {
+      expect(route.request().postDataJSON()).toEqual({ name: created.name, public_id: created.public_id })
+      exists = true; return route.fulfill({ status: 201, json: created })
+    }
+    return route.fulfill({ json: pageOf(exists ? [created] : [kb]) })
+  })
+  await page.getByLabel('Knowledge base name').fill(created.name)
+  await page.getByLabel('Public ID', { exact: true }).fill(created.public_id)
+  await page.getByRole('button', { name: 'Create knowledge base', exact: true }).click()
+  await expect(page.getByRole('heading', { name: created.name })).toBeVisible()
+  let uploaded = false
+  let reads = 0
+  await page.route(`**/knowledge-bases/${created.id}/documents*`, async route => {
+    if (route.request().method() === 'POST') {
+      expect(route.request().headers()['content-type']).toContain('multipart/form-data; boundary=')
+      expect(route.request().postDataBuffer()?.toString('utf8')).toContain('سياسة التوصيل')
+      uploaded = true
+      return route.fulfill({ status: 202, json: { ...record, kb_id: created.id, status: 'QUEUED', active_version_id: null, version_status: 'QUEUED', job_status: 'QUEUED' } })
+    }
+    if (!uploaded) return route.fulfill({ json: pageOf([]) })
+    reads++
+    const item = { ...record, kb_id: created.id, ...(reads === 1 ? { status: 'QUEUED', active_version_id: null, version_status: 'QUEUED', job_status: 'QUEUED' } : {}) }
+    return route.fulfill({ json: pageOf([item]) })
+  })
+  await open(page, created.name)
+  await expect(page.getByRole('heading', { name: 'No documents yet' })).toBeVisible()
+  await page.getByLabel('Choose a document').setInputFiles({ name: 'policy.txt', mimeType: '', buffer: Buffer.from('سياسة التوصيل') })
+  await page.getByRole('button', { name: 'Upload document', exact: true }).click()
+  await expect(page.locator('.badge')).toHaveText('QUEUED')
+  await expect(page.locator('.badge')).toHaveText('READY', { timeout: 8000 })
+  await expect(page.locator('.poll-status')).toContainText('Status is up to date')
+  expect(reads).toBe(2)
+})
+
+test('failed latest version preserves active version, retry and confirmed background deletion', async ({ page }) => {
+  await setup(page)
+  let item: Omit<typeof record, 'active_version_id'> & { active_version_id: string | null } = {
+    ...record, version_id: id(10), version_no: 2, version_status: 'FAILED', job_status: 'FAILED', error_code: 'embedding_failed',
+  }
+  await page.route(`**/knowledge-bases/${kb.id}/documents*`, route => route.fulfill({ json: pageOf([item]) }))
+  let retries = 0
+  let deletes = 0
+  await page.route(`**/documents/${record.document_id}/retry`, route => {
+    retries++; expect(route.request().postDataJSON()).toEqual({})
+    item = { ...item, version_status: 'QUEUED', job_status: 'QUEUED', error_code: null }
+    return route.fulfill({ status: 202, json: { document_id: record.document_id, status: 'READY' } })
+  })
+  await page.route(`**/documents/${record.document_id}`, route => {
+    deletes++
+    item = { ...item, status: 'DELETING', active_version_id: null, job_status: 'QUEUED' }
+    return route.fulfill({ status: 202, json: { document_id: record.document_id, status: 'DELETING' } })
+  })
+  await open(page)
+  await expect(page.getByText('The latest version is not ready.', { exact: false })).toBeVisible()
+  await page.getByText('Details', { exact: true }).click()
+  await expect(page.getByText(record.job_id, { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Retry processing' }).click()
+  await expect(page.getByRole('button', { name: 'Retry processing' })).toHaveCount(0)
+  expect(retries).toBe(1)
+  await page.getByRole('button', { name: 'Delete document', exact: true }).click()
+  expect(deletes).toBe(0)
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  expect(deletes).toBe(0)
+  await page.getByRole('button', { name: 'Delete document', exact: true }).click()
+  await page.getByRole('button', { name: 'Confirm delete', exact: true }).click()
+  await expect(page.locator('.badge')).toHaveText('DELETING')
+  expect(deletes).toBe(1)
+  await expect(page.getByRole('button', { name: 'Delete document', exact: true })).toHaveCount(0)
+})
+
+for (const role of ['VIEWER', 'EDITOR', 'ADMIN']) {
+  test(`${role} sees only allowed upload/retry/delete controls`, async ({ page }) => {
+    await setup(page, role)
+    await page.route(`**/knowledge-bases/${kb.id}/documents*`, route => route.fulfill({ json: pageOf([
+      { ...record, job_status: 'FAILED', version_status: 'FAILED' },
+      { ...record, document_id: id(11), name: 'cleanup.txt', status: 'DELETING', job_status: 'FAILED' },
+    ]) }))
+    await expect(page.getByRole('button', { name: 'Create knowledge base', exact: true })).toHaveCount(role === 'VIEWER' ? 0 : 1)
+    await open(page)
+    await expect(page.getByRole('button', { name: 'Upload document', exact: true })).toHaveCount(role === 'VIEWER' ? 0 : 1)
+    await expect(page.getByRole('button', { name: 'Retry processing' })).toHaveCount(role === 'VIEWER' ? 0 : role === 'ADMIN' ? 2 : 1)
+    await expect(page.getByRole('button', { name: 'Delete document', exact: true })).toHaveCount(role === 'ADMIN' ? 1 : 0)
+  })
+}
+
+test('switching org discards late documents and cancels their poll owner', async ({ page }) => {
+  await setup(page)
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let entered!: () => void
+  const requested = new Promise<void>(resolve => { entered = resolve })
+  await page.route(`**/knowledge-bases/${kb.id}/documents*`, async route => {
+    entered(); await gate
+    await route.fulfill({ json: pageOf([{ ...record, name: 'private-old-org.txt', job_status: 'PROCESSING' }]) }).catch(() => {})
+  })
+  await open(page)
+  await requested
+  await page.route(`**/organizations/${other.id}/knowledge-bases*`, route => route.fulfill({ json: pageOf([{ ...secondKb, name: 'Other organization KB' }]) }))
+  await page.getByLabel('Organization', { exact: true }).selectOption(other.id)
+  release()
+  await expect(page.getByRole('heading', { name: 'Other organization KB' })).toBeVisible()
+  await expect(page.getByText('private-old-org.txt')).toHaveCount(0)
+  await expect(page.getByRole('region', { name: 'Documents', exact: true })).toHaveCount(0)
+})
+
+test('switching KB destroys the old upload selection and pending response', async ({ page }) => {
+  await setup(page)
+  await open(page)
+  await page.getByLabel('Choose a document').setInputFiles({ name: 'private-draft.txt', mimeType: 'text/plain', buffer: Buffer.from('text') })
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let entered!: () => void
+  const requested = new Promise<void>(resolve => { entered = resolve })
+  await page.route(`**/knowledge-bases/${kb.id}/documents*`, async route => {
+    entered(); await gate; await route.fulfill({ json: pageOf([record]) }).catch(() => {})
+  })
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await requested
+  await page.getByRole('button', { name: 'All knowledge bases' }).click()
+  await page.route(`**/knowledge-bases/${secondKb.id}/documents*`, route => route.fulfill({ json: pageOf([]) }))
+  await open(page, secondKb.name)
+  release()
+  await expect(page.getByRole('heading', { name: 'No documents yet' })).toBeVisible()
+  await expect(page.getByText('private-draft.txt', { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Upload document', exact: true })).toBeDisabled()
+})
+
+test('read errors clear document data; write failures show safe guidance without replay', async ({ page }) => {
+  await setup(page)
+  let attempts = 0
+  await page.route(`**/documents/${record.document_id}`, route => {
+    attempts++; return route.fulfill({ status: 503, json: { detail: 'secret-storage-credentials' } })
+  })
+  await open(page)
+  await page.getByRole('button', { name: 'Delete document', exact: true }).click()
+  await page.getByRole('button', { name: 'Confirm delete' }).click()
+  await expect(page.getByRole('alert')).toContainText('Refresh the list before repeating it')
+  expect(attempts).toBe(1)
+  await expect(page.getByText('secret-storage-credentials')).toHaveCount(0)
+  await page.route(`**/knowledge-bases/${kb.id}/documents*`, route => route.fulfill({ status: 403, json: {} }))
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(page.getByText(record.name, { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Upload document', exact: true })).toBeDisabled()
+})
+
+test('KB and document pagination use scoped bounded pages', async ({ page }) => {
+  await setup(page)
+  await page.route(`**/organizations/${org.id}/knowledge-bases*`, route => {
+    const number = Number(new URL(route.request().url()).searchParams.get('page'))
+    return route.fulfill({ json: pageOf(number === 1 ? [kb] : [secondKb], number, 2) })
+  })
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(page.getByRole('heading', { name: secondKb.name })).toBeVisible()
+  await expect(page.getByRole('heading', { name: kb.name })).toHaveCount(0)
+  await page.route(`**/knowledge-bases/${secondKb.id}/documents*`, route => {
+    const number = Number(new URL(route.request().url()).searchParams.get('page'))
+    return route.fulfill({ json: pageOf([{ ...record, kb_id: secondKb.id, name: `page-${number}.txt` }], number, 2) })
+  })
+  await open(page, secondKb.name)
+  await expect(page.getByRole('heading', { name: 'page-1.txt' })).toBeVisible()
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'page-2.txt' })).toBeVisible()
+})
+
+test('invalid files, upload content errors, and KB conflicts are visible and safe', async ({ page }) => {
+  await setup(page)
+  await page.route(`**/organizations/${org.id}/knowledge-bases`, async route => {
+    if (route.request().method() === 'POST') return route.fulfill({ status: 409, json: {} })
+    return route.fulfill({ json: pageOf([kb]) })
+  })
+  await page.getByLabel('Knowledge base name').fill('Support')
+  await page.getByLabel('Public ID', { exact: true }).fill('Support')
+  await page.getByRole('button', { name: 'Create knowledge base', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('identifier already exists')
+  await open(page)
+  await page.getByLabel('Choose a document').setInputFiles({ name: 'bad.exe', mimeType: 'application/octet-stream', buffer: Buffer.from('x') })
+  await expect(page.getByRole('alert')).toContainText('non-empty PDF or TXT')
+  await expect(page.getByRole('button', { name: 'Upload document', exact: true })).toBeDisabled()
+  await page.route(`**/knowledge-bases/${kb.id}/documents`, route => route.fulfill({ status: 422, json: { detail: 'ocr_required' } }))
+  await page.getByLabel('Choose a document').setInputFiles({ name: 'scan.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-test') })
+  await page.getByRole('button', { name: 'Upload document', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('needs OCR')
+})
+
+test('Arabic documents and narrow layout render safe names and job details', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await setup(page)
+  await page.route(`**/knowledge-bases/${kb.id}/documents*`, route => route.fulfill({ json: pageOf([
+    { ...record, name: '<img src=x onerror=alert(1)>.txt', job_status: 'FAILED', version_status: 'FAILED', error_code: 'embedding_failed' },
+  ]) }))
+  await open(page)
+  await page.getByRole('button', { name: 'العربية' }).click()
+  await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
+  await expect(page.getByRole('heading', { name: '<img src=x onerror=alert(1)>.txt' })).toBeVisible()
+  await page.getByText('التفاصيل', { exact: true }).click()
+  await expect(page.getByText(record.checksum, { exact: true })).toBeVisible()
+  await expect(page.locator('img')).toHaveCount(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.screenshot({ path: 'test-results/mr26-documents-ar-mobile.png', fullPage: true })
+})
+
+test('empty KB state supports creation, and expired polling clears private data', async ({ page }) => {
+  await setup(page)
+  await page.route(`**/organizations/${org.id}/knowledge-bases*`, route => route.fulfill({ json: pageOf([]) }))
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'No knowledge bases yet' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Create knowledge base', exact: true })).toBeEnabled()
+  await page.route(`**/organizations/${org.id}/knowledge-bases*`, route => route.fulfill({ json: pageOf([kb]) }))
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  let expired = false
+  await page.route(`**/knowledge-bases/${kb.id}/documents*`, route => {
+    return expired ? route.fulfill({ status: 401, json: {} }) :
+      route.fulfill({ json: pageOf([{ ...record, job_status: 'PROCESSING' }]) })
+  })
+  await page.route('**/api/v1/auth/refresh', route => route.fulfill({ status: 401, json: {} }))
+  await open(page)
+  await expect(page.getByRole('heading', { name: record.name })).toBeVisible()
+  expired = true
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible({ timeout: 8000 })
+  await expect(page.getByText(record.name, { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('alert')).toHaveText('Your session expired. Please sign in again.')
+})
