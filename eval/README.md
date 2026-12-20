@@ -232,3 +232,22 @@ python eval/benchmark_retrieval_cache.py --rows 16 --queries 4 --repeats 5 --war
 Warmup is excluded from latency/call counts. Reports check response/citation
 consistency, record cache memory and distinguish avoided vector searches from
 actual latency improvement. No model calls or existing project databases are used.
+
+## MR-24: optional retrieval quality diagnostics
+
+Run locally from the repository root using the application Python environment:
+
+```bash
+python eval/experiment_retrieval_quality.py --repeats 5 \
+  --output eval/results/mr24-quality.json
+```
+
+This reuses the MR-17 synthetic dataset and production text splitter to compare
+character sizes and paragraph boundaries using a diagnostic Python BM25 ranker.
+It makes no model/API/database calls and needs no credentials. `--dataset` accepts
+an MR-17 dataset directory, `--k` is 1–20 and `--repeats` is 1–20. Reports separate
+Arabic/English and question types, evidence recall, candidate rates on unanswerable
+questions, context characters and lexical latency. Unmeasured dense/hybrid/rerank/
+rewrite/token results stay null. This does not measure production search or answer
+quality. See the [MR-24 measurements and decision](../docs/MR-24-retrieval-quality-experiments.md)
+before interpreting or promoting any candidate. Production retrieval is unchanged.
