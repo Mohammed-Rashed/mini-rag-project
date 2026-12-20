@@ -53,7 +53,7 @@ class ConversationService:
         return value
 
     async def append_turn(self, conversation_id, assistant_id, question, answer, *, sources=(), failed=False,
-                          expected_sequence=None, authorize=None):
+                          expected_sequence=None, authorize=None, finalize=None):
         for value, limit in ((question, 1000), (answer, 200000)):
             if not isinstance(value, str) or not value.strip() or len(value) > limit or "\x00" in value:
                 raise ValueError("Invalid conversation text")
@@ -80,6 +80,9 @@ class ConversationService:
             self.session.add(message)
         value.next_sequence += 2
         value.updated_at = datetime.now(timezone.utc)
+        if finalize is not None:
+            await self.session.flush()
+            await finalize(self.session,message.id)
         await self.session.commit()
         return message.id
 

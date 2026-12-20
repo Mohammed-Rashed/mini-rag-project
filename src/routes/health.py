@@ -50,6 +50,18 @@ async def ready(request: Request):
                     healthy = await asyncio.wait_for(index.ready(session), READY_TIMEOUT_SECONDS)
                 except (asyncio.TimeoutError, SQLAlchemyError, OSError):
                     healthy = False
+    settings=getattr(request.app.state,"usage_settings",None)
+    if healthy and getattr(settings,"USAGE_ENFORCEMENT_ENABLED",False):
+        service=None
+        try:
+            from services.quota_service import QuotaService
+            service=QuotaService(request.app.state.postgres_sessions,settings)
+            await service.control.touch()
+        except Exception:
+            raise HTTPException(status_code=503,detail="Quota control unavailable") from None
+        finally:
+            if service is not None:
+                await service.close()
     if not healthy:
         raise HTTPException(status_code=503, detail="Database unavailable")
     return {"status": "ready"}

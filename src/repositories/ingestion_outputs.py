@@ -116,7 +116,7 @@ class IngestionOutputs:
                 raise IngestionFailure("invalid_embedding")
             return {key for key,_ in rows}
 
-    async def vectors(self, lease, config, records):
+    async def vectors(self, lease, config, records, *, finalize=None):
         async with self.sessions.begin() as session:
             scope = await self.scope(session, lease)
             if scope is None:
@@ -126,6 +126,8 @@ class IngestionOutputs:
             repository = EmbeddingRepository(VectorScope(lease.org_id,lease.kb_id,config.id),
                                               config.provider,config.model,config.preprocessing_version)
             await repository.insert_many(session, records)
+            if finalize is not None:
+                await finalize(session)
             return True
 
     async def publish(self, lease, config, expected):

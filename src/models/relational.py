@@ -17,6 +17,71 @@ from db.base import Base, Entity
 LEGACY_ORG_ID = UUID("00000000-0000-4000-8000-000000000001")
 
 
+class UsagePolicy(Base):
+    __tablename__ = "usage_policies"
+    org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"), primary_key=True)
+    revision: Mapped[int] = mapped_column(server_default="1")
+    limits: Mapped[dict] = mapped_column(JSONB)
+    hmac_binding: Mapped[Optional[str]] = mapped_column(sa.String(64))
+
+
+class UsageBucket(Base):
+    __tablename__ = "usage_buckets"
+    org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"), primary_key=True)
+    period_start: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), primary_key=True)
+    requests: Mapped[int] = mapped_column(sa.BigInteger(), server_default="0")
+    tokens: Mapped[int] = mapped_column(sa.BigInteger(), server_default="0")
+    cost_micro: Mapped[int] = mapped_column(sa.BigInteger(), server_default="0")
+
+
+class IdempotencyRecord(Entity):
+    __tablename__ = "idempotency_records"
+    __table_args__ = (
+        sa.UniqueConstraint("org_id", "actor_scope", "route", "key_digest"),
+        sa.UniqueConstraint("org_id", "id"),
+        sa.CheckConstraint("state IN ('PENDING','COMPLETED','FAILED')", name="ck_idempotency_state"),
+        sa.Index("ix_idempotency_org_state_lease", "org_id", "state", "lease_until"),
+        sa.Index("ix_idempotency_org_actor_created", "org_id", "actor_scope", "created_at"),
+        sa.Index("ix_idempotency_org_created", "org_id", "created_at"),
+    )
+    org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"))
+    actor_scope: Mapped[str] = mapped_column(sa.String(64))
+    route: Mapped[str] = mapped_column(sa.String(50))
+    key_digest: Mapped[str] = mapped_column(sa.String(64))
+    payload_hash: Mapped[str] = mapped_column(sa.String(64))
+    state: Mapped[str] = mapped_column(server_default="PENDING")
+    period_start: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    lease_until: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    reserved_tokens: Mapped[int] = mapped_column(sa.BigInteger())
+    reserved_cost_micro: Mapped[int] = mapped_column(sa.BigInteger())
+    context: Mapped[dict] = mapped_column(JSONB)
+    response: Mapped[Optional[dict]] = mapped_column(JSONB)
+
+
+class UsageEvent(Entity):
+    __tablename__ = "usage_events"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["org_id", "request_id"], ["idempotency_records.org_id", "idempotency_records.id"]),
+        sa.UniqueConstraint("request_id", "provider_call_id"),
+        sa.Index("ix_usage_events_org_created", "org_id", "created_at"),
+        sa.CheckConstraint("status IN ('STARTED','SUCCEEDED','FAILED','UNKNOWN','LATE')", name="ck_usage_event_status"),
+    )
+    org_id: Mapped[UUID]
+    request_id: Mapped[UUID]
+    provider_call_id: Mapped[UUID]
+    provider: Mapped[str]
+    model: Mapped[str]
+    kind: Mapped[str]
+    status: Mapped[str] = mapped_column(server_default="STARTED")
+    input_tokens: Mapped[Optional[int]] = mapped_column(sa.BigInteger())
+    output_tokens: Mapped[Optional[int]] = mapped_column(sa.BigInteger())
+    total_tokens: Mapped[Optional[int]] = mapped_column(sa.BigInteger())
+    accounted_tokens: Mapped[int] = mapped_column(sa.BigInteger())
+    estimated_cost_micro: Mapped[int] = mapped_column(sa.BigInteger())
+    latency_ms: Mapped[Optional[float]]
+
+
 class ApiKey(Entity):
     __tablename__ = "api_keys"
     __table_args__ = (

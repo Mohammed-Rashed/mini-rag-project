@@ -248,7 +248,7 @@ class ConversationMigrationTests(PostgresFixture, unittest.TestCase):
             f"('00000000-0000-4000-8000-000000000001','{assistant}','EXTERNAL','customer','shop','api')")
         with self.assertRaisesRegex(Exception, "Refusing to discard conversation history"):
             self.migrate(command.downgrade, "0012")
-        self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0014")
+        self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0015")
         self.assertEqual(self.sql("SELECT count(*) FROM conversations"), "1")
 
 

@@ -111,7 +111,7 @@ services:
   api:
     <<: *app
     command: [api]
-    secrets: [postgres_app_password, app_settings, queue_settings]
+    secrets: [postgres_app_password, redis_control_password, usage_hmac_key, app_settings, queue_settings]
     volumes:
       - documents:/app/assets/files
       - legacy_indexes:/app/assets/database
@@ -135,7 +135,7 @@ services:
   worker:
     <<: *app
     command: [worker]
-    secrets: [postgres_app_password, redis_control_password, app_settings, queue_settings]
+    secrets: [postgres_app_password, redis_control_password, usage_hmac_key, app_settings, queue_settings]
     volumes: [documents:/app/assets/files]
     healthcheck:
       test: [CMD, python, -m, scripts.container_runtime, health-worker]
@@ -173,6 +173,8 @@ secrets:
     file: ${RUNTIME_FILES_DIR:-.runtime}/secrets/redis_control_password
   redis_cache_password:
     file: ${RUNTIME_FILES_DIR:-.runtime}/secrets/redis_cache_password
+  usage_hmac_key:
+    file: ${RUNTIME_FILES_DIR:-.runtime}/secrets/usage_hmac_key
   flower_basic_auth:
     file: ${RUNTIME_FILES_DIR:-.runtime}/secrets/flower_basic_auth
   app_settings:

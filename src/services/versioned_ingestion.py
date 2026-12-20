@@ -15,6 +15,8 @@ from services.ingestion_worker import LeaseLost
 from services.legacy_files import LegacyFiles
 from stores.llm import LLMProviderFactory
 from stores.vectordb.providers.PgVectorProvider import _validate_vector
+from services.quota_service import QuotaService, QuotaError
+from services.usage_meter import UsageMeter, MeteredEmbeddings
 
 
 class VersionedIngestion:
@@ -112,16 +114,42 @@ class VersionedIngestion:
             missing = {key:text for key,text in values.items() if key not in present}
             if not missing:
                 continue
-            vectors = await embeddings.aembed_documents(list(missing.values()))
+            quota,ticket=None,None
             try:
-                if len(vectors) != len(missing):
-                    raise ValueError
-                for vector in vectors:
-                    _validate_vector(vector)
-            except (ValueError,TypeError,OverflowError):
-                raise IngestionFailure("invalid_embedding") from None
-            records = {key:(text,vector) for (key,text),vector in zip(missing.items(),vectors)}
-            if not await self.outputs.vectors(lease,config,records):
-                raise LeaseLost
+                delegate=embeddings
+                if getattr(self.settings,"USAGE_ENFORCEMENT_ENABLED",False):
+                    quota=QuotaService(self.outputs.sessions,self.settings)
+                    ticket=await quota.reserve(lease.org_id,{"job":str(lease.job_id)},"ingestion-batch",
+                        f"{lease.token}:{offset}",{"version":str(lease.version_id),"chunks":[str(k) for k in missing]},
+                        {"version":str(lease.version_id),"config_hash":config.config_hash},rate_scope={"job":str(lease.job_id)})
+                    if ticket.replay:
+                        raise IngestionFailure("usage_replay_requires_new_lease")
+                    delegate=MeteredEmbeddings(embeddings,UsageMeter(ticket),config.provider,config.model,config.dimension)
+                vectors=await delegate.aembed_documents(list(missing.values()))
+                try:
+                    if len(vectors)!=len(missing):
+                        raise ValueError
+                    for vector in vectors:
+                        _validate_vector(vector)
+                except (ValueError,TypeError,OverflowError):
+                    raise IngestionFailure("invalid_embedding") from None
+                records={key:(text,vector) for (key,text),vector in zip(missing.items(),vectors)}
+                async def finalize(session):
+                    from services.quota_service import scoped
+                    await scoped(session,lease.org_id)
+                    await ticket.finish({"status":200,"headers":{},"body":{"stored":True}},session=session)
+                if not await self.outputs.vectors(lease,config,records,**({"finalize":finalize} if ticket else {})):
+                    raise LeaseLost
+                if ticket:
+                    ticket.completed=True
+            except QuotaError as error:
+                raise IngestionFailure(error.code) from None
+            finally:
+                try:
+                    if ticket and not ticket.completed:
+                        await ticket.fail()
+                finally:
+                    if quota:
+                        await quota.close()
         if not await self.outputs.publish(lease,config,len(chunks)):
             raise LeaseLost

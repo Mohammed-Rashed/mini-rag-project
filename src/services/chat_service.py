@@ -13,6 +13,9 @@ from services.assistant_settings import AssistantSettings
 from services.conversation_scope import ConversationScope, bind_conversation
 from services.conversation_service import ConversationService
 from services.rag_service import RAGService
+from services.usage_meter import UsageMeter
+from services.quota_service import QuotaError
+from services.chat_contract import chat_reply
 
 
 @dataclass(frozen=True)
@@ -40,10 +43,11 @@ async def resolve_assistant(session, secret, assistant_id, *, lock=False):
 
 
 class AssistantAccess(RAGRepository):
-    def __init__(self, sessions, principal, assistant, secret, scope):
+    def __init__(self, sessions, principal, assistant, secret, scope, stamp=None):
         super().__init__(sessions, principal.tenant, assistant.kb_id, secret)
         self.principal, self.assistant, self.scope = principal, assistant, scope
         self.knowledge = None
+        self.stamp=stamp
 
     async def check(self, session, *, lock=False):
         principal, assistant = await resolve_assistant(session, self.token, self.assistant.id, lock=lock)
@@ -56,6 +60,9 @@ class AssistantAccess(RAGRepository):
 
     async def snapshot(self):
         value = await super().snapshot()
+        if self.stamp is not None and (self.stamp["kb_epoch"]!=value.epoch or
+            self.stamp["config_id"]!=(str(value.config_id) if value.config_id else None) or self.stamp["config_hash"]!=value.config_hash):
+            raise QuotaError(409,"replay_context_changed")
         if self.knowledge is None:
             self.knowledge = value
         return value
@@ -77,12 +84,15 @@ class ChatService:
     def __init__(self, settings, sessions, *, cache=None, factory=None):
         self.settings, self.sessions, self.cache, self.factory = settings, sessions, cache, factory
 
-    async def answer(self, secret, body):
+    async def answer(self, secret, body, *, usage_ticket=None):
         async with self.sessions() as session:
             principal, assistant = await resolve_assistant(session, secret, body.assistant_id)
+        stamp=usage_ticket.context["stamp"] if usage_ticket else None
+        if stamp and (stamp["assistant_revision"]!=assistant.revision or stamp["kb_id"]!=str(assistant.kb_id)):
+            raise QuotaError(409,"replay_context_changed")
         scope = ConversationScope(principal.tenant.org_id, "EXTERNAL", body.external_user_id,
                                   str(principal.key_id), "api")
-        access = AssistantAccess(self.sessions, principal, assistant, secret, scope)
+        access = AssistantAccess(self.sessions, principal, assistant, secret, scope,stamp)
         async with self.sessions() as session:
             conversations = ConversationService(session, principal.tenant, scope, self.settings)
             conversation_id = body.conversation_id
@@ -91,11 +101,16 @@ class ChatService:
                 conversation_id = value.id
             history, sequence = await conversations.history(conversation_id, assistant.id, with_sequence=True)
         result = await RAGService(self.settings, access, factory=self.factory, cache=self.cache,
-            assistant_settings=AssistantSettings.model_validate(assistant.settings)).answer(body.message, history=history)
+            assistant_settings=AssistantSettings.model_validate(assistant.settings),
+            usage_meter=UsageMeter(usage_ticket) if usage_ticket else None).answer(body.message, history=history)
         refs = [{"chunk_id":s.id, "text":s.text, "file_name":s.metadata["file_name"],
                  "page":s.metadata.get("display_page")} for s in result.sources]
         async with self.sessions() as session:
             conversations = ConversationService(session, principal.tenant, scope, self.settings)
+            async def finalize(current, reply_id):
+                await usage_ticket.finish(chat_reply(usage_ticket.id,conversation_id,reply_id,result),session=current)
             message_id = await conversations.append_turn(conversation_id, assistant.id, body.message, result.answer,
-                sources=refs, expected_sequence=sequence, authorize=access.persist_guard)
+                sources=refs, expected_sequence=sequence, authorize=access.persist_guard,finalize=finalize if usage_ticket else None)
+        if usage_ticket:
+            usage_ticket.completed=True
         return conversation_id, message_id, result

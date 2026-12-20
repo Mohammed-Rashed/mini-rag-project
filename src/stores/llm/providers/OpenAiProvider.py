@@ -1,4 +1,5 @@
 from ..LLMInterface import LLMInterface, token_usage
+from services.provider_budget import budgeted_call
 from ..LLMEnums import OpenAIEnums
 from openai import BadRequestError, OpenAI, OpenAIError
 import logging
@@ -105,7 +106,7 @@ class OpenAIProvider(LLMInterface):
         try:
             response = self.client.chat.completions.create(**request)
         except BadRequestError:
-            if "response_format" not in request:
+            if "response_format" not in request or budgeted_call.get():
                 self.logger.error("OpenAI rejected the chat request")
                 return None
             # Some OpenAI-compatible servers and older models reject json_schema.

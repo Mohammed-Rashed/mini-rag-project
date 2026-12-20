@@ -1,4 +1,5 @@
 from ..LLMInterface import LLMInterface, token_usage
+from services.provider_budget import budgeted_call
 from ..LLMEnums import CoHereEnums, DocumentTypeEnum
 import cohere
 import httpx
@@ -92,7 +93,7 @@ class CoHereProvider(LLMInterface):
         try:
             response = self.client.chat(**request)
         except (ApiError, httpx.HTTPError) as e:
-            if "response_format" not in request or getattr(e, "status_code", None) not in (400, 422):
+            if budgeted_call.get() or "response_format" not in request or getattr(e, "status_code", None) not in (400, 422):
                 self.logger.error("Cohere chat request failed")
                 return None
             # Retry once without the schema; only a successful retry proves it was the cause.

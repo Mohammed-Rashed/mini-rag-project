@@ -55,7 +55,7 @@ def configure(directory, *, app_env=None, project="mini-rag-local"):
             set_key(str(target), "INGESTION_EMBEDDING_CONFIG_ID", config)
         os.chmod(target, 0o644)
     for name in ("postgres_password", "postgres_app_password", "redis_control_password",
-                 "redis_cache_password", "flower_basic_auth", "pgadmin_password"):
+                 "redis_cache_password", "flower_basic_auth", "pgadmin_password", "usage_hmac_key"):
         path = secrets / name
         if not path.exists():
             value = token_hex(32)

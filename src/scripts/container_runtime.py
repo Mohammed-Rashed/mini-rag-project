@@ -45,10 +45,12 @@ def configure(role):
     else:
         # Flower does not access SQL, so it receives no database password.
         os.environ["DATABASE_URL"] = "postgresql+asyncpg://unused@postgres/mini_rag"
-    if role in ("dispatcher", "worker", "flower"):
+    if role in ("api", "dispatcher", "worker", "flower"):
         password = quote(secret("redis_control_password"), safe="")
         redis = os.environ.get("REDIS_HOST", "redis-control")
         os.environ["REDIS_CONTROL_URL"] = f"redis://:{password}@{redis}:6379/0"
+    if role in ("api", "worker"):
+        os.environ["USAGE_HMAC_KEY"] = secret("usage_hmac_key")
     if role == "flower":
         os.environ["FLOWER_BASIC_AUTH"] = secret("flower_basic_auth")
         os.environ.update(FLOWER_ADDRESS="0.0.0.0", FLOWER_PORT="5555")

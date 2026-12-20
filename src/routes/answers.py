@@ -1,5 +1,8 @@
 """Authenticated KB answers. Conversation storage and usage quotas follow later."""
 import asyncio
+import json
+import re
+from dataclasses import asdict
 from typing import Optional
 from uuid import UUID
 
@@ -17,6 +20,9 @@ from routes.auth import PrivateValidationRoute, bearer, tenant_context
 from routes.projects import require_writable
 from routes.schemes.nlp import AnswerResponse, AnswerSource
 from services.rag_service import RAGError, RAGService
+from services.quota_service import QuotaService, QuotaError
+from services.usage_meter import UsageMeter
+from stores.llm.templates import TemplateParser, detect_language
 
 router = APIRouter(prefix="/api/v1/organizations/{org_id}/knowledge-bases", tags=["answers"],
                    route_class=PrivateValidationRoute)
@@ -44,15 +50,24 @@ def usage_headers(usage):
     return headers
 
 
-@router.post("/{kb_id}/answer", response_model=AnswerResponse, dependencies=[Depends(require_writable)])
-async def answer_knowledge_base(kb_id: UUID, body: KnowledgeAnswerRequest, request: Request, response: Response,
+async def _answer_knowledge_base(kb_id: UUID, body: KnowledgeAnswerRequest, request: Request, response: Response,
                                 tenant=Depends(tenant_context), credentials=Depends(bearer),
-                                session: AsyncSession = Depends(get_session), settings=Depends(get_settings)):
+                                session: AsyncSession = Depends(get_session), settings=Depends(get_settings),
+                                usage_ticket=None,expected_snapshot=None):
     # End the authentication dependency's transaction before any provider call.
     await session.rollback()
     headers = {"Cache-Control": "no-store", "Pragma": "no-cache"}
     access = RAGRepository(request.app.state.postgres_sessions, tenant, kb_id, credentials.credentials)
-    service = RAGService(settings, access, cache=getattr(request.app.state, "embedding_cache", None))
+    if expected_snapshot is not None:
+        original=access.snapshot
+        async def snapshot():
+            value=await original()
+            if value!=expected_snapshot:
+                raise QuotaError(409,"replay_context_changed")
+            return value
+        access.snapshot=snapshot
+    service = RAGService(settings, access, cache=getattr(request.app.state, "embedding_cache", None),
+                         usage_meter=UsageMeter(usage_ticket) if usage_ticket else None)
     try:
         result = await asyncio.wait_for(service.answer(body.question, top_k=body.top_k,
                                         score_threshold=body.score_threshold), timeout=settings.RAG_TIMEOUT_SECONDS)
@@ -83,3 +98,44 @@ async def answer_knowledge_base(kb_id: UUID, body: KnowledgeAnswerRequest, reque
                           answer=result.answer, sources=[AnswerSource(chunk_id=source.id, text=source.text,
                           file_name=source.metadata.get("file_name"), page=source.metadata.get("display_page"))
                           for source in result.sources])
+
+
+@router.post("/{kb_id}/answer",response_model=AnswerResponse,dependencies=[Depends(require_writable)])
+async def answer_knowledge_base(kb_id:UUID,body:KnowledgeAnswerRequest,request:Request,response:Response,
+    tenant=Depends(tenant_context),credentials=Depends(bearer),session:AsyncSession=Depends(get_session),settings=Depends(get_settings)):
+    args=dict(kb_id=kb_id,body=body,request=request,response=response,tenant=tenant,credentials=credentials,session=session,settings=settings)
+    if not getattr(settings,"USAGE_ENFORCEMENT_ENABLED",False):
+        return await _answer_knowledge_base(**args)
+    await session.rollback()
+    quota=QuotaService(request.app.state.postgres_sessions,settings)
+    ticket=None
+    try:
+        access=RAGRepository(quota.sessions,tenant,kb_id,credentials.credentials)
+        snapshot=await access.snapshot()
+        stamp=json.loads(json.dumps(asdict(snapshot),default=str))
+        language=detect_language(body.question,settings.PRIMARY_LANG,settings.DEFAULT_LANG)
+        stamp.update(generation_provider=settings.GENERATION_BACKEND,generation_model=settings.GENERATION_MODEL_ID,
+                     prompt_revision=TemplateParser(language,settings.DEFAULT_LANG).get("rag","SERVICE_PROMPT_VERSION"))
+        key=request.headers.get("Idempotency-Key") or str(__import__("uuid").uuid4())
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}",key):
+            raise HTTPException(422,"Invalid idempotency key")
+        ticket=await quota.reserve(tenant.org_id,{"dashboard_user":str(tenant.user_id)},f"kb-answer:{kb_id}",
+                                   key,body.model_dump(mode="json"),stamp)
+        if ticket.replay:
+            return JSONResponse(status_code=ticket.replay["status"],headers=ticket.replay["headers"],content=ticket.replay["body"])
+        value=await _answer_knowledge_base(**args,usage_ticket=ticket,expected_snapshot=snapshot)
+        if isinstance(value,JSONResponse):
+            reply={"status":value.status_code,"headers":dict(value.headers),"body":json.loads(value.body)}
+        else:
+            reply={"status":200,"headers":dict(response.headers),"body":value.model_dump(mode="json")}
+        await ticket.finish(reply)
+        return JSONResponse(status_code=reply["status"],headers=reply["headers"],content=reply["body"])
+    except BaseException as error:
+        if ticket is not None and not ticket.completed:
+            try:
+                await ticket.fail(getattr(error,"status_code",503),getattr(error,"code","unavailable"))
+            except Exception:
+                raise HTTPException(503,"Usage settlement unavailable") from None
+        raise
+    finally:
+        await quota.close()

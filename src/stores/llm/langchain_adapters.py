@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 from math import isfinite
 from typing import List, Optional
+import asyncio
 
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
@@ -96,6 +97,12 @@ class ProviderEmbeddings(Embeddings):
 
     def embed_query(self, text: str, *, usage: Optional[dict] = None) -> List[float]:
         return self._embed([text], DocumentTypeEnum.QUERY, usage)[0]
+
+    async def aembed_query(self, text: str, *, usage: Optional[dict] = None) -> List[float]:
+        return await asyncio.to_thread(self.embed_query,text,usage=usage)
+
+    async def aembed_documents(self, texts: List[str], *, usage: Optional[dict] = None) -> List[List[float]]:
+        return await asyncio.to_thread(self.embed_documents,texts,usage=usage)
 
     def _embed(self, texts: List[str], kind: DocumentTypeEnum, usage: Optional[dict]) -> List[List[float]]:
         if not texts:

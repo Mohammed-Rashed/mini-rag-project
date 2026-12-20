@@ -1492,3 +1492,11 @@ Migration `0014` adds scoped, hashed integration credentials and assistant grant
 ChatService consumes published assistant settings and owned server-loaded history.
 The `/api/v1/chat` execution gate stays closed until MR-23 quotas/usage/idempotency.
 See [endpoints, examples, tests and limitations](../docs/MR-22-api-keys-chat.md).
+
+## MR-23 usage controls and replay
+
+Migration `0015` adds durable per-org usage, conservative budgets, control-Redis
+admission and idempotent replay. Chat can execute only after explicit enforcement
+configuration and operator-provisioned policies. Enabled deployments also meter
+direct KB answering and ingestion embeddings. See [setup, policy template, recovery
+and tests](../docs/MR-23-usage-quotas-idempotency.md). Defaults remain disabled.

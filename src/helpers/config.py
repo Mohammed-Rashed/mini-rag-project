@@ -5,8 +5,9 @@ from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from .queue_config import QueueOptions
 from .cache_config import CacheOptions
+from .usage_config import UsageOptions
 
-class Settings(BaseSettings, QueueOptions, CacheOptions):
+class Settings(BaseSettings, QueueOptions, CacheOptions, UsageOptions):
 
     App_name: str
     App_version: str
@@ -26,9 +27,13 @@ class Settings(BaseSettings, QueueOptions, CacheOptions):
     MONGO_URL: Optional[str] = None
     MONGO_DB_NAME: Optional[str] = None
     DATABASE_URL: Optional[SecretStr] = Field(default=None, repr=False)
+    # Local dotenv may contain migration credentials; never use or serialize them in the API.
+    MIGRATION_DATABASE_URL: Optional[SecretStr] = Field(default=None, repr=False, exclude=True)
 
     @model_validator(mode="after")
     def validate_database(self):
+        if self.USAGE_ENFORCEMENT_ENABLED and self.MIGRATION_LEGACY_ROUTES:
+            raise ValueError("Usage enforcement cannot expose legacy rehearsal routes")
         if self.STORAGE_BACKEND == "S3" and not self.S3_BUCKET:
             raise ValueError("S3 storage requires S3_BUCKET")
         if self.DB_BACKEND == "POSTGRES" and not self.DATABASE_URL:

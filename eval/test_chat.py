@@ -324,7 +324,7 @@ class ApiKeyMigrationTests(PostgresFixture, unittest.TestCase):
             f"('00000000-0000-4000-8000-000000000001','{user}','Fixture','{prefix}','{digest(secret)}','[]')")
         with self.assertRaisesRegex(Exception, "Refusing to discard integration credentials"):
             self.migrate(command.downgrade, "0013")
-        self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0014")
+        self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0015")
         self.assertEqual(self.sql("SELECT count(*) FROM api_keys"), "1")
 
 

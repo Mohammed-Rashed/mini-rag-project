@@ -65,9 +65,12 @@ class RedisEmbeddingCacheTests(unittest.TestCase):
         image = subprocess.check_output(["docker", "compose", "-f", str(ROOT / "docker/docker-compose.yml"),
             "--profile", "queue", "config", "--images", "redis-cache"], text=True).strip()
         password = secrets.token_hex(32)
+        policy=getattr(cls,"eviction_policy","allkeys-lru")
+        if policy not in ("allkeys-lru","noeviction"):
+            raise ValueError("Invalid fixture eviction policy")
         cls.container = subprocess.check_output(["docker", "run", "--rm", "-d", "-p", "127.0.0.1::6379",
             "-e", "CACHE_TEST_PASSWORD", image, "sh", "-ec",
-            'exec redis-server --save "" --appendonly no --maxmemory 16mb --maxmemory-policy allkeys-lru --requirepass "$CACHE_TEST_PASSWORD"'],
+            'exec redis-server --save "" --appendonly no --maxmemory 16mb --maxmemory-policy ' + policy + ' --requirepass "$CACHE_TEST_PASSWORD"'],
             env=dict(os.environ, CACHE_TEST_PASSWORD=password), text=True).strip()
         cls.addCleanup(subprocess.run, ["docker", "rm", "-f", cls.container], capture_output=True)
         port = json.loads(subprocess.check_output(["docker", "inspect", cls.container], text=True))[0][

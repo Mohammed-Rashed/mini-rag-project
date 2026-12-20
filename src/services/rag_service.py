@@ -15,6 +15,7 @@ from services.scoped_retriever import ScopedRetriever
 from services.cache_service import CacheService
 from services.retrieval_cache import RetrievalCache
 from services.assistant_templates import AssistantTemplates
+from services.usage_meter import MeteredEmbeddings, MeteredChat
 from stores.cache import NoOpCacheProvider
 from stores.llm import LLMProviderFactory
 from stores.llm.cached_embeddings import CachedQueryEmbeddings, EmbeddingCacheScope
@@ -45,12 +46,13 @@ class RAGResult:
 
 
 class RAGService:
-    def __init__(self, settings, access, *, factory=None, cache=None, assistant_settings=None):
+    def __init__(self, settings, access, *, factory=None, cache=None, assistant_settings=None, usage_meter=None):
         self.settings, self.access = settings, access
         self.factory = factory if factory is not None else LLMProviderFactory(settings, max_retries=0)
         self.owns_models = factory is None
         self.cache = cache if cache is not None else CacheService(NoOpCacheProvider())
         self.assistant_settings = assistant_settings
+        self.usage_meter = usage_meter
 
     async def answer(self, question, *, top_k=None, score_threshold=None, history=()):
         owned = []
@@ -96,6 +98,8 @@ class RAGService:
         try:
             embeddings = self.factory.create(snapshot.provider)
             owned.append(embeddings)
+            if self.usage_meter is not None:
+                embeddings = MeteredEmbeddings(embeddings,self.usage_meter,snapshot.provider,snapshot.model,snapshot.dimension)
             if self.cache.enabled:
                 embeddings = CachedQueryEmbeddings(
                     embeddings, self.cache,
@@ -143,10 +147,12 @@ class RAGService:
                 owned.append(model)
                 if model is None:
                     raise RAGError("configuration")
+                if self.usage_meter is not None:
+                    model = MeteredChat(model,self.usage_meter,settings)
                 generated = await GroundedGenerator(model, settings, scoped=True).agenerate(
                     question, selected, templates=templates, usage=usage, history=history,
                 )
-            except RAGError:
+            except (RAGError, HTTPException):
                 raise
             except Exception:
                 raise RAGError("generation", usage) from None
