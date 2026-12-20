@@ -1471,3 +1471,10 @@ Set `CACHE_RETRIEVAL_ENABLED=true` with the configured MR-18 Redis cache to opt 
 scoped retrieval-reference caching (default false, TTL 300 seconds). Active text is
 always reloaded from PostgreSQL; answers are still generated per request. See
 [invalidation, measured benchmark and tests](../docs/MR-19-retrieval-cache.md).
+
+## MR-20 assistants
+
+Authenticated organization-scoped assistant CRUD supports authorized KB binding,
+settings, publishing and optimistic revisions. Requires migration `0012`. See
+[endpoints, sample payloads, roles and validation](../docs/MR-20-assistants.md).
+Assistant chat and conversation history follow in later steps.

@@ -17,6 +17,26 @@ from db.base import Base, Entity
 LEGACY_ORG_ID = UUID("00000000-0000-4000-8000-000000000001")
 
 
+class Assistant(Entity):
+    __tablename__ = "assistants"
+    __table_args__ = (
+        sa.UniqueConstraint("org_id", "id"),
+        sa.ForeignKeyConstraint(["org_id", "kb_id"], ["knowledge_bases.org_id", "knowledge_bases.id"]),
+        sa.CheckConstraint("status IN ('DRAFT', 'PUBLISHED', 'ARCHIVED')", name="ck_assistants_status"),
+        sa.CheckConstraint("revision >= 1", name="ck_assistants_revision"),
+        sa.CheckConstraint("jsonb_typeof(settings) = 'object'", name="ck_assistants_settings"),
+        sa.Index("ix_assistants_org_status_created", "org_id", "status", "created_at", "id"),
+        sa.Index("ix_assistants_org_kb", "org_id", "kb_id"),
+    )
+    org_id: Mapped[UUID]
+    kb_id: Mapped[UUID]
+    public_id: Mapped[str] = mapped_column(sa.String(63), unique=True)
+    name: Mapped[str] = mapped_column(sa.String(100))
+    settings: Mapped[dict] = mapped_column(JSONB)
+    revision: Mapped[int] = mapped_column(server_default="1")
+    status: Mapped[str] = mapped_column(server_default="DRAFT")
+
+
 class Organization(Entity):
     __tablename__ = "organizations"
 
