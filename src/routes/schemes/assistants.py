@@ -11,6 +11,7 @@ class SettingsPatch(BaseModel):
     fallback: Optional[str] = Field(default=None, min_length=1, max_length=500, pattern=r"^[^\x00]+$")
     top_k: Optional[int] = Field(default=None, ge=1, le=100, strict=True)
     score_threshold: Optional[float] = Field(default=None, ge=-1, le=1, allow_inf_nan=False, strict=True)
+    answer_cache: Optional[bool] = Field(default=None, strict=True)
 
     @model_validator(mode="after")
     def reject_nulls(self):

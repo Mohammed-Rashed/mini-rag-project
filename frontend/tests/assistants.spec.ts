@@ -72,6 +72,8 @@ test('create, edit complete settings and explicitly publish/unpublish saved revi
   await page.getByLabel('Fallback answer').fill('لا توجد إجابة مدعومة.')
   await page.getByLabel('Retrieved chunks').fill('5')
   await page.getByLabel('Minimum score (optional)').fill('0.3')
+  await expect(page.getByLabel('Reuse identical answers for a few minutes')).not.toBeChecked()
+  await page.getByLabel('Reuse identical answers for a few minutes').check()
   await expect(page.getByRole('button',{name:'Publish assistant',exact:true})).toBeDisabled()
   await page.getByRole('button',{name:'Save changes',exact:true}).click()
   await expect(page.getByRole('button',{name:'Publish assistant',exact:true})).toBeEnabled()
@@ -80,7 +82,7 @@ test('create, edit complete settings and explicitly publish/unpublish saved revi
   await page.getByRole('button',{name:'Unpublish assistant',exact:true}).click()
   await expect(page.getByRole('button',{name:'Publish assistant',exact:true})).toBeVisible()
   expect(writes[0].body).not.toHaveProperty('status')
-  expect(writes[1].body).toMatchObject({expected_revision:1,settings:{language:'ar',tone:'friendly',top_k:5,score_threshold:.3}})
+  expect(writes[1].body).toMatchObject({expected_revision:1,settings:{language:'ar',tone:'friendly',top_k:5,score_threshold:.3,answer_cache:true}})
   expect(writes[2].body).toEqual({expected_revision:2,status:'PUBLISHED'})
 })
 

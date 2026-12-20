@@ -20,6 +20,7 @@ from services.chat_contract import chat_reply
 from services.auth import authenticate, digest, Role
 from repositories.membership_repository import MembershipRepository
 from services.widget_service import WidgetError, resolve_session, widget_reply
+from services.answer_cache import AnswerCacheScope, eligible
 
 
 @dataclass(frozen=True)
@@ -162,7 +163,7 @@ class ChatService:
         scope = ConversationScope(principal.tenant.org_id, "EXTERNAL", body.external_user_id,
                                   str(principal.key_id), "api")
         access = AssistantAccess(self.sessions, principal, assistant, secret, scope,stamp)
-        return await self._answer(principal.tenant,assistant,scope,access,body,usage_ticket)
+        return await self._answer(principal.tenant,assistant,scope,access,body,usage_ticket,public=True)
 
     async def answer_dashboard(self,tenant,token,body,*,usage_ticket):
         async with self.sessions() as session:
@@ -186,10 +187,10 @@ class ChatService:
         render=lambda request_id,conversation_id,message_id,answer:widget_reply(
             request_id,conversation_id,message_id,answer,citations=principal.citations)
         conversation_id,message_id,answer=await self._answer(principal.tenant,assistant,principal.scope,access,body,
-            usage_ticket,render=render)
+            usage_ticket,render=render,public=True)
         return render(usage_ticket.id,conversation_id,message_id,answer)
 
-    async def _answer(self,tenant,assistant,scope,access,body,usage_ticket,*,playground=False,render=None):
+    async def _answer(self,tenant,assistant,scope,access,body,usage_ticket,*,playground=False,render=None,public=False):
         async with self.sessions() as session:
             conversations = ConversationService(session, tenant, scope, self.settings)
             conversation_id = body.conversation_id
@@ -197,9 +198,14 @@ class ChatService:
                 value = await conversations.create(assistant.id)
                 conversation_id = value.id
             history, sequence = await conversations.history(conversation_id, assistant.id, with_sequence=True)
+        config = AssistantSettings.model_validate(assistant.settings)
+        # Only public first turns may share an answer, and only within one API key or widget.
+        answer_scope = (AnswerCacheScope(scope.channel, scope.integration_id, assistant.id, assistant.revision)
+            if public and not playground and eligible(self.settings, self.cache, config, scope, history) else None)
         result = await RAGService(self.settings, access, factory=self.factory, cache=self.cache,
-            assistant_settings=AssistantSettings.model_validate(assistant.settings),
-            usage_meter=UsageMeter(usage_ticket) if usage_ticket else None).answer(body.message, history=history)
+            assistant_settings=config,
+            usage_meter=UsageMeter(usage_ticket) if usage_ticket else None).answer(body.message, history=history,
+                answer_scope=answer_scope)
         refs = [{"chunk_id":s.id, "text":s.text, "file_name":s.metadata["file_name"],
                  "page":s.metadata.get("display_page")} for s in result.sources]
         async with self.sessions() as session:

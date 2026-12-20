@@ -116,7 +116,11 @@ function AssistantForm({initial,knowledge,t,busy,editable,onSave,onFailure,onDir
           <option value="professional">{t.professional}</option><option value="friendly">{t.friendly}</option><option value="concise">{t.concise}</option></select></div>
         <div><label htmlFor="assistant-top-k">{t.topK}</label><input id="assistant-top-k" type="number" min={1} max={100} step={1} required value={settings.top_k} onChange={e=>change('top_k',Number(e.target.value))}/></div>
         <div><label htmlFor="assistant-threshold">{t.threshold}</label><input id="assistant-threshold" type="number" min={-1} max={1} step="any" value={settings.score_threshold??''} onChange={e=>change('score_threshold',e.target.value===''?null:Number(e.target.value))}/></div>
-      </div><label htmlFor="assistant-fallback">{t.fallback}</label><textarea id="assistant-fallback" required maxLength={500} rows={3} value={settings.fallback} onChange={e=>change('fallback',e.target.value)}/>
+      </div>
+      <label className="check"><input type="checkbox" checked={settings.answer_cache===true} onChange={e=>change('answer_cache',e.target.checked)}/>
+        <span>{t.answerCache}</span></label>
+      <small className="muted">{t.answerCacheHint}</small>
+      <label htmlFor="assistant-fallback">{t.fallback}</label><textarea id="assistant-fallback" required maxLength={500} rows={3} value={settings.fallback} onChange={e=>change('fallback',e.target.value)}/>
       {editable && <button className="primary" disabled={!kbId}>{busy?t.loading:initial?t.save:t.create}</button>}
     </fieldset>
   </form>

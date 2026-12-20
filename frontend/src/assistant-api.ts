@@ -2,13 +2,13 @@ import { ApiError, DashboardSession } from './session'
 import { uuid } from './knowledge-api'
 import type { Page } from './knowledge-api'
 
-export type AssistantSettings = { language:'en'|'ar'; tone:'professional'|'friendly'|'concise'; fallback:string; top_k:number; score_threshold:number|null }
+export type AssistantSettings = { language:'en'|'ar'; tone:'professional'|'friendly'|'concise'; fallback:string; top_k:number; score_threshold:number|null; answer_cache?:boolean }
 export type Assistant = { id:string; org_id:string; kb_id:string; name:string; public_id:string; status:'DRAFT'|'PUBLISHED'; revision:number; settings:AssistantSettings }
 export type Source = { chunk_id:string; text:string; document_name:string; page:number|null }
 export type Reply = { request_id:string; conversation_id:string; message_id:string; status:'answered'|'answer_not_found'; answer:string; sources:Source[];
   usage:{ input_tokens:number|null; output_tokens:number|null; total_tokens:number|null }; timing:{retrieval_ms:number; generation_ms:number} }
 export type Turn = { assistant_id:string; message:string; conversation_id?:string }
-export const defaults:AssistantSettings={language:'en',tone:'professional',fallback:"I couldn't find an answer in the available documents.",top_k:3,score_threshold:null}
+export const defaults:AssistantSettings={language:'en',tone:'professional',fallback:"I couldn't find an answer in the available documents.",top_k:3,score_threshold:null,answer_cache:false}
 const count=(v:unknown)=>typeof v==='number' && Number.isSafeInteger(v) && v>=0
 const text=(v:unknown)=>typeof v==='string' && v.trim().length>0
 function decode(value:unknown,orgId:string):Assistant {
@@ -17,7 +17,8 @@ function decode(value:unknown,orgId:string):Assistant {
   if (!a || !uuid(a.id) || a.org_id!==orgId || !uuid(a.kb_id) || !text(a.name) || !text(a.public_id) ||
       !['DRAFT','PUBLISHED'].includes(a.status) || !count(a.revision) || a.revision<1 || !s ||
       !['en','ar'].includes(s.language) || !['professional','friendly','concise'].includes(s.tone) || !text(s.fallback) ||
-      !count(s.top_k) || s.top_k<1 || s.top_k>100 || !(s.score_threshold===null || typeof s.score_threshold==='number' && Number.isFinite(s.score_threshold) && Math.abs(s.score_threshold)<=1)) throw new ApiError(502)
+      !count(s.top_k) || s.top_k<1 || s.top_k>100 || !(s.score_threshold===null || typeof s.score_threshold==='number' && Number.isFinite(s.score_threshold) && Math.abs(s.score_threshold)<=1) ||
+      !(s.answer_cache===undefined || typeof s.answer_cache==='boolean')) throw new ApiError(502)
   return a
 }
 function reply(value:unknown):Reply {

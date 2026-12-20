@@ -14,6 +14,8 @@ from services.grounded_answer import GroundedGenerator
 from services.scoped_retriever import ScopedRetriever
 from services.cache_service import CacheService
 from services.retrieval_cache import RetrievalCache
+from services.answer_cache import AnswerCache
+from contextlib import nullcontext
 from services.assistant_templates import AssistantTemplates
 from services.usage_meter import MeteredEmbeddings, MeteredChat
 from stores.cache import NoOpCacheProvider
@@ -54,11 +56,11 @@ class RAGService:
         self.assistant_settings = assistant_settings
         self.usage_meter = usage_meter
 
-    async def answer(self, question, *, top_k=None, score_threshold=None, history=()):
+    async def answer(self, question, *, top_k=None, score_threshold=None, history=(), answer_scope=None):
         owned = []
         try:
             result, snapshot = await self._answer(question, top_k=top_k, score_threshold=score_threshold,
-                                                  history=history, owned=owned)
+                                                  history=history, owned=owned, answer_scope=answer_scope)
         finally:
             if self.owns_models:
                 for model in reversed(owned):
@@ -73,7 +75,7 @@ class RAGService:
         await self.access.validate(snapshot)
         return result
 
-    async def _answer(self, question, *, top_k, score_threshold, history, owned):
+    async def _answer(self, question, *, top_k, score_threshold, history, owned, answer_scope=None):
         settings = self.settings
         templates = TemplateParser(detect_language(question, settings.PRIMARY_LANG, settings.DEFAULT_LANG),
                                    settings.DEFAULT_LANG)
@@ -115,6 +117,33 @@ class RAGService:
             retriever = ScopedRetriever(store=store, embeddings=embeddings, limit=top_k)
         except Exception:
             raise RAGError("configuration") from None
+        # Answer cache only when the caller passed a server-derived public scope (MR-32).
+        key, answers = None, None
+        if answer_scope is not None and self.cache.enabled and getattr(settings, "CACHE_ANSWER_ENABLED", False):
+            answers = AnswerCache(self.cache, settings.CACHE_HMAC_KEY, settings.CACHE_ANSWER_TTL_SECONDS)
+            key = answers.key(question, snapshot=snapshot, scope=answer_scope, prompt_version=version,
+                              settings=settings, top_k=top_k, threshold=threshold)
+        async with (self.cache.flight(key) if key else nullcontext()):
+            if key:
+                # Reauthorize after a possible single-flight wait and before any cache access.
+                await self.access.validate(snapshot)
+                hit = await answers.lookup(key, store)
+                if hit is not None:
+                    await self.access.validate(snapshot)
+                    self.cache.record("answer_hits")
+                    answer, sources = hit
+                    return RAGResult(answer, True, sources, version, top_k, threshold, len(sources), len(sources)), snapshot
+                self.cache.record("answer_misses")
+            result = await self._generate(question, snapshot=snapshot, retriever=retriever, store=store,
+                templates=templates, top_k=top_k, threshold=threshold, history=history, owned=owned, version=version)
+            if key and result.found:
+                await self.access.validate(snapshot)
+                await answers.store(key, result.answer, result.sources)
+            return result, snapshot
+
+    async def _generate(self, question, *, snapshot, retriever, store, templates, top_k, threshold, history,
+                        owned, version):
+        settings = self.settings
         start = perf_counter()
         try:
             with tracing_context(enabled=False):
@@ -163,4 +192,4 @@ class RAGService:
         answer, sources = generated
         return RAGResult(answer or templates.get("rag", "not_found"), answer is not None, sources,
                          version, top_k, threshold, len(documents), usage.pop("context_excerpts", 0),
-                         retrieval_ms, generation_ms, usage), snapshot
+                         retrieval_ms, generation_ms, usage)

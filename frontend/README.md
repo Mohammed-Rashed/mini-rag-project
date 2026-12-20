@@ -174,6 +174,12 @@ over alerts, requests per day with a table, and a split by source. Reported toke
 counted tokens and estimated cost are kept apart. Both items are disabled for
 EDITOR and VIEWER. See [MR-31 report](../docs/MR-31-conversations-usage.md).
 
+## Answer reuse opt-in — MR-32
+
+The assistant form has a "Reuse identical answers for a few minutes" checkbox
+(`settings.answer_cache`, default off). It only takes effect when the operator
+enables `CACHE_ANSWER_ENABLED`; see [MR-32 report](../docs/MR-32-static-answer-cache.md).
+
 ## Build and hosting contract
 
 ```bash

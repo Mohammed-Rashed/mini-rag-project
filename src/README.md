@@ -1560,3 +1560,16 @@ and pages only. `GET .../usage/summary?days=1..90` returns the current period ag
 the limits, daily totals and a per-source split, keeping provider-reported tokens
 apart from counted tokens and estimated cost. See
 [MR-31 report](../docs/MR-31-conversations-usage.md).
+
+## MR-32 optional static-answer cache
+
+Off by default. When `CACHE_ANSWER_ENABLED=true`, the Redis cache is on and an
+assistant opts in (`settings.answer_cache`), the first turn of an API or widget
+conversation reuses a found answer for the identical question. Sharing is limited
+to the same API key or widget, for `CACHE_ANSWER_TTL_SECONDS` (default 120, max 300).
+Keys bind the org, assistant revision, KB content epoch, embedding config,
+prompt/model/generation settings and an HMAC of the question. Values hold only the
+answer and chunk IDs; excerpts are reloaded and a deleted chunk forces a new answer.
+Follow-ups, the Playground and not-found replies are never cached. See
+[MR-32 report](../docs/MR-32-static-answer-cache.md).
+
