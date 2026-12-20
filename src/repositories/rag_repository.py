@@ -30,14 +30,18 @@ class RAGRepository:
     def __init__(self, sessions, tenant, kb_id, token):
         self.sessions, self.tenant, self.kb_id, self.token = sessions, tenant, kb_id, token
 
+    async def authorized_tenant(self, session):
+        user = await authenticate(session, self.token)
+        if user.id != self.tenant.user_id:
+            raise HTTPException(status_code=401, detail="Invalid session")
+        tenant = await MembershipRepository(session).tenant(user.id, self.tenant.org_id)
+        if tenant is None:
+            raise HTTPException(status_code=404, detail="Organization not found")
+        return tenant
+
     async def snapshot(self):
         async with self.sessions() as session:
-            user = await authenticate(session, self.token)
-            if user.id != self.tenant.user_id:
-                raise HTTPException(status_code=401, detail="Invalid session")
-            tenant = await MembershipRepository(session).tenant(user.id, self.tenant.org_id)
-            if tenant is None:
-                raise HTTPException(status_code=404, detail="Organization not found")
+            tenant = await self.authorized_tenant(session)
             await bind_tenant(session, tenant)
             kb = await ProjectRepository(session, tenant.org_id).get(self.kb_id)
             if kb is None:

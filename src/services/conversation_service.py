@@ -52,7 +52,8 @@ class ConversationService:
         await self.session.commit()
         return value
 
-    async def append_turn(self, conversation_id, assistant_id, question, answer, *, sources=(), failed=False):
+    async def append_turn(self, conversation_id, assistant_id, question, answer, *, sources=(), failed=False,
+                          expected_sequence=None, authorize=None):
         for value, limit in ((question, 1000), (answer, 200000)):
             if not isinstance(value, str) or not value.strip() or len(value) > limit or "\x00" in value:
                 raise ValueError("Invalid conversation text")
@@ -66,19 +67,26 @@ class ConversationService:
         if len(json.dumps(serialized).encode()) > 262144:
             raise ValueError("Conversation sources too large")
         await self.bind()
+        if authorize is not None:
+            await authorize(self.session)
         value = await self.checked(conversation_id, assistant_id, lock=True)
+        if expected_sequence is not None and value.next_sequence != expected_sequence:
+            raise HTTPException(409, "Conversation changed; reload before retrying")
         sequence = value.next_sequence
         status = "FAILED" if failed else "COMPLETED"
         for offset, role, content, refs in ((0, "user", question, []), (1, "assistant", answer, serialized)):
-            self.session.add(Message(org_id=self.scope.org_id, conversation_id=value.id,
-                sequence=sequence + offset, role=role, text=content, sources=refs, status=status))
+            message = Message(org_id=self.scope.org_id, conversation_id=value.id,
+                sequence=sequence + offset, role=role, text=content, sources=refs, status=status)
+            self.session.add(message)
         value.next_sequence += 2
         value.updated_at = datetime.now(timezone.utc)
         await self.session.commit()
+        return message.id
 
-    async def history(self, conversation_id, assistant_id):
+    async def history(self, conversation_id, assistant_id, *, with_sequence=False):
         await self.bind()
-        await self.checked(conversation_id, assistant_id)
+        value = await self.checked(conversation_id, assistant_id)
+        sequence = value.next_sequence
         count = self.settings.RAG_HISTORY_MAX_MESSAGES
         budget = self.settings.RAG_HISTORY_MAX_CHARS
         if type(count) is not int or type(budget) is not int or not 0 <= count <= 50 or not 0 <= budget <= 20000:
@@ -95,7 +103,8 @@ class ConversationService:
             budget -= len(content)
         # No database transaction remains open while a future caller invokes a provider.
         await self.session.rollback()
-        return list(reversed(result))
+        history = list(reversed(result))
+        return (history, sequence) if with_sequence else history
 
     async def page(self, page, size, assistant_id=None):
         await self.bind()

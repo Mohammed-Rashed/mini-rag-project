@@ -14,6 +14,7 @@ from services.grounded_answer import GroundedGenerator
 from services.scoped_retriever import ScopedRetriever
 from services.cache_service import CacheService
 from services.retrieval_cache import RetrievalCache
+from services.assistant_templates import AssistantTemplates
 from stores.cache import NoOpCacheProvider
 from stores.llm import LLMProviderFactory
 from stores.llm.cached_embeddings import CachedQueryEmbeddings, EmbeddingCacheScope
@@ -44,11 +45,12 @@ class RAGResult:
 
 
 class RAGService:
-    def __init__(self, settings, access, *, factory=None, cache=None):
+    def __init__(self, settings, access, *, factory=None, cache=None, assistant_settings=None):
         self.settings, self.access = settings, access
         self.factory = factory if factory is not None else LLMProviderFactory(settings, max_retries=0)
         self.owns_models = factory is None
         self.cache = cache if cache is not None else CacheService(NoOpCacheProvider())
+        self.assistant_settings = assistant_settings
 
     async def answer(self, question, *, top_k=None, score_threshold=None, history=()):
         owned = []
@@ -73,9 +75,14 @@ class RAGService:
         settings = self.settings
         templates = TemplateParser(detect_language(question, settings.PRIMARY_LANG, settings.DEFAULT_LANG),
                                    settings.DEFAULT_LANG)
+        if self.assistant_settings is not None:
+            templates = AssistantTemplates(self.assistant_settings)
+            top_k = self.assistant_settings.top_k
+            score_threshold = self.assistant_settings.score_threshold
         snapshot = await self.access.snapshot()
         top_k = settings.RAG_TOP_K if top_k is None else top_k
-        threshold = settings.RAG_SCORE_THRESHOLD if score_threshold is None else score_threshold
+        threshold = (self.assistant_settings.score_threshold if self.assistant_settings is not None
+                     else settings.RAG_SCORE_THRESHOLD if score_threshold is None else score_threshold)
         if threshold is not None and (not isfinite(threshold) or not -1 <= threshold <= 1):
             raise RAGError("configuration")
         version = templates.get("rag", "SERVICE_PROMPT_VERSION")

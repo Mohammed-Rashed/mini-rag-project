@@ -1,0 +1,101 @@
+"""Published-assistant chat using existing RAG and owned conversation services."""
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from uuid import UUID
+from fastapi import HTTPException
+from sqlalchemy import select, text, update
+from models.relational import ApiKey, Assistant, KnowledgeBase
+from db.tenant import bind_tenant
+from repositories.assistant_repository import AssistantRepository
+from repositories.rag_repository import RAGRepository
+from services.api_key_service import authenticate_key, require_assistant_grant
+from services.assistant_settings import AssistantSettings
+from services.conversation_scope import ConversationScope, bind_conversation
+from services.conversation_service import ConversationService
+from services.rag_service import RAGService
+
+
+@dataclass(frozen=True)
+class PublishedAssistant:
+    id: UUID
+    kb_id: UUID
+    revision: int
+    settings: dict
+
+
+async def resolve_assistant(session, secret, assistant_id, *, lock=False):
+    # A persist guard may enter from a tenant-bound conversation transaction.
+    await session.execute(text("RESET ROLE"))
+    principal = await authenticate_key(session, secret, lock=lock)
+    await require_assistant_grant(session, principal, assistant_id)
+    await bind_tenant(session, principal.tenant)
+    query = AssistantRepository(session, principal.tenant.org_id).visible().where(Assistant.id == assistant_id)
+    if lock:
+        query = query.with_for_update(read=True, of=[Assistant, KnowledgeBase])
+    assistant = await session.scalar(query)
+    if assistant is None or assistant.status != "PUBLISHED":
+        raise HTTPException(404, "Assistant not found")
+    config = AssistantSettings.model_validate(assistant.settings)
+    return principal, PublishedAssistant(assistant.id, assistant.kb_id, assistant.revision, config.model_dump())
+
+
+class AssistantAccess(RAGRepository):
+    def __init__(self, sessions, principal, assistant, secret, scope):
+        super().__init__(sessions, principal.tenant, assistant.kb_id, secret)
+        self.principal, self.assistant, self.scope = principal, assistant, scope
+        self.knowledge = None
+
+    async def check(self, session, *, lock=False):
+        principal, assistant = await resolve_assistant(session, self.token, self.assistant.id, lock=lock)
+        if principal.key_id != self.principal.key_id or assistant != self.assistant:
+            raise HTTPException(409, "Assistant configuration changed")
+        return principal.tenant
+
+    async def authorized_tenant(self, session):
+        return await self.check(session)
+
+    async def snapshot(self):
+        value = await super().snapshot()
+        if self.knowledge is None:
+            self.knowledge = value
+        return value
+
+    async def persist_guard(self, session):
+        tenant = await self.check(session, lock=True)
+        kb = await session.get(KnowledgeBase, self.kb_id, populate_existing=True)
+        if (self.knowledge is None or kb.content_epoch != self.knowledge.epoch
+                or kb.active_embedding_config_id != self.knowledge.config_id):
+            raise HTTPException(409, "Knowledge base changed")
+        await session.execute(text("RESET ROLE"))
+        await session.execute(update(ApiKey).where(ApiKey.id == self.principal.key_id,
+            ApiKey.org_id == tenant.org_id).values(last_used_at=datetime.now(timezone.utc)))
+        # Key/membership and assistant/KB locks remain held until turn commit.
+        await bind_conversation(session, tenant, self.scope)
+
+
+class ChatService:
+    def __init__(self, settings, sessions, *, cache=None, factory=None):
+        self.settings, self.sessions, self.cache, self.factory = settings, sessions, cache, factory
+
+    async def answer(self, secret, body):
+        async with self.sessions() as session:
+            principal, assistant = await resolve_assistant(session, secret, body.assistant_id)
+        scope = ConversationScope(principal.tenant.org_id, "EXTERNAL", body.external_user_id,
+                                  str(principal.key_id), "api")
+        access = AssistantAccess(self.sessions, principal, assistant, secret, scope)
+        async with self.sessions() as session:
+            conversations = ConversationService(session, principal.tenant, scope, self.settings)
+            conversation_id = body.conversation_id
+            if conversation_id is None:
+                value = await conversations.create(assistant.id)
+                conversation_id = value.id
+            history, sequence = await conversations.history(conversation_id, assistant.id, with_sequence=True)
+        result = await RAGService(self.settings, access, factory=self.factory, cache=self.cache,
+            assistant_settings=AssistantSettings.model_validate(assistant.settings)).answer(body.message, history=history)
+        refs = [{"chunk_id":s.id, "text":s.text, "file_name":s.metadata["file_name"],
+                 "page":s.metadata.get("display_page")} for s in result.sources]
+        async with self.sessions() as session:
+            conversations = ConversationService(session, principal.tenant, scope, self.settings)
+            message_id = await conversations.append_turn(conversation_id, assistant.id, body.message, result.answer,
+                sources=refs, expected_sequence=sequence, authorize=access.persist_guard)
+        return conversation_id, message_id, result

@@ -1485,3 +1485,10 @@ Migration `0013` adds owned conversations/messages and bounded server-loaded
 LangChain history. Authenticated list/detail reads expose only the caller's
 dashboard conversations. See [ownership, read endpoints and tests](../docs/MR-21-conversation-history.md).
 Conversation creation/turn persistence are internal services; public chat remains MR-22.
+
+## MR-22 integration keys and chat
+
+Migration `0014` adds scoped, hashed integration credentials and assistant grants.
+ChatService consumes published assistant settings and owned server-loaded history.
+The `/api/v1/chat` execution gate stays closed until MR-23 quotas/usage/idempotency.
+See [endpoints, examples, tests and limitations](../docs/MR-22-api-keys-chat.md).

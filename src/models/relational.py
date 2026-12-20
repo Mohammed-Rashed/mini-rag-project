@@ -17,6 +17,35 @@ from db.base import Base, Entity
 LEGACY_ORG_ID = UUID("00000000-0000-4000-8000-000000000001")
 
 
+class ApiKey(Entity):
+    __tablename__ = "api_keys"
+    __table_args__ = (
+        sa.UniqueConstraint("org_id", "id"),
+        sa.CheckConstraint("jsonb_typeof(scopes) = 'array'", name="ck_api_keys_scopes"),
+        sa.Index("ix_api_keys_org_created", "org_id", "created_at", "id"),
+    )
+    org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"))
+    issuer_id: Mapped[UUID] = mapped_column(sa.ForeignKey("users.id"))
+    name: Mapped[str] = mapped_column(sa.String(100))
+    prefix: Mapped[str] = mapped_column(sa.String(12), unique=True)
+    key_digest: Mapped[str] = mapped_column(sa.String(64), unique=True)
+    scopes: Mapped[list] = mapped_column(JSONB)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))
+    last_used_at: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))
+
+
+class ApiKeyAssistant(Base):
+    __tablename__ = "api_key_assistants"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["org_id", "key_id"], ["api_keys.org_id", "api_keys.id"]),
+        sa.ForeignKeyConstraint(["org_id", "assistant_id"], ["assistants.org_id", "assistants.id"]),
+        sa.Index("ix_api_key_assistants_assistant", "org_id", "assistant_id"),
+    )
+    org_id: Mapped[UUID] = mapped_column(primary_key=True)
+    key_id: Mapped[UUID] = mapped_column(primary_key=True)
+    assistant_id: Mapped[UUID] = mapped_column(primary_key=True)
+
+
 class Conversation(Entity):
     __tablename__ = "conversations"
     __table_args__ = (
