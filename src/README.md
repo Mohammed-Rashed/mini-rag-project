@@ -1478,3 +1478,10 @@ Authenticated organization-scoped assistant CRUD supports authorized KB binding,
 settings, publishing and optimistic revisions. Requires migration `0012`. See
 [endpoints, sample payloads, roles and validation](../docs/MR-20-assistants.md).
 Assistant chat and conversation history follow in later steps.
+
+## MR-21 conversation history
+
+Migration `0013` adds owned conversations/messages and bounded server-loaded
+LangChain history. Authenticated list/detail reads expose only the caller's
+dashboard conversations. See [ownership, read endpoints and tests](../docs/MR-21-conversation-history.md).
+Conversation creation/turn persistence are internal services; public chat remains MR-22.

@@ -122,6 +122,37 @@ class QueryEmbeddings(Embeddings):
 
 @unittest.skipUnless(os.getenv("MR16_INTEGRATION") == "1", "requires disposable PostgreSQL/pgvector")
 class RAGApiTests(DocumentFixture, unittest.TestCase):
+    def test_server_loaded_conversation_history_reaches_grounded_prompt(self):
+        from routes import assistants
+        from services.auth import Role, TenantContext
+        from services.conversation_scope import ConversationScope
+        from services.conversation_service import ConversationService
+        from services.rag_service import RAGService
+        from repositories.rag_repository import RAGRepository
+        self.seed()
+        self.client.app.include_router(assistants.router)
+        created = self.client.post(f"/api/v1/organizations/{self.org}/assistants", headers=self.headers,
+            json={"kb_id":self.kb,"public_id":"HistoryRag","name":"History"})
+        self.assertEqual(created.status_code, 201, created.text)
+        assistant_id = UUID(created.json()["id"])
+        tenant = TenantContext(UUID(self.user), UUID(self.org), Role.OWNER)
+        async def operation():
+            async with self.sessions() as session:
+                conversations = ConversationService(session, tenant, ConversationScope.dashboard(tenant), self.settings)
+                value = await conversations.create(assistant_id)
+                key = value.id
+                await conversations.append_turn(key, assistant_id, "Previous question", "Previous answer")
+                history = await conversations.history(key, assistant_id)
+                self.assertFalse(session.in_transaction())
+                access = RAGRepository(self.sessions, tenant, UUID(self.kb), self.token)
+                result = await RAGService(self.settings, access, factory=self.factory).answer("Follow up", history=history)
+                self.assertTrue(result.found)
+        self.client.portal.call(operation)
+        messages = self.chat.ainvoke.call_args.args[0]
+        self.assertTrue(any(type(m) is HumanMessage and m.content == "Previous question" for m in messages))
+        self.assertTrue(any(type(m) is AIMessage and m.content == "Previous answer" for m in messages))
+        self.assertIn("Follow up", messages[-1].content)
+
     def enable_retrieval_cache(self):
         self.enable_embedding_cache()
         self.settings.CACHE_RETRIEVAL_ENABLED = True

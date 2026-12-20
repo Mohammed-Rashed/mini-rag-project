@@ -17,6 +17,47 @@ from db.base import Base, Entity
 LEGACY_ORG_ID = UUID("00000000-0000-4000-8000-000000000001")
 
 
+class Conversation(Entity):
+    __tablename__ = "conversations"
+    __table_args__ = (
+        sa.UniqueConstraint("org_id", "id"),
+        sa.ForeignKeyConstraint(["org_id", "assistant_id"], ["assistants.org_id", "assistants.id"]),
+        sa.CheckConstraint("actor_kind IN ('USER', 'EXTERNAL', 'VISITOR')", name="ck_conversations_actor_kind"),
+        sa.CheckConstraint("length(actor_id) BETWEEN 1 AND 255 AND length(integration_id) BETWEEN 1 AND 255 AND length(channel) BETWEEN 1 AND 32", name="ck_conversations_owner"),
+        sa.CheckConstraint("next_sequence >= 1", name="ck_conversations_sequence"),
+        sa.Index("ix_conversations_owner", "org_id", "actor_kind", "actor_id", "integration_id", "channel", "created_at", "id"),
+        sa.Index("ix_conversations_assistant", "org_id", "assistant_id"),
+    )
+    org_id: Mapped[UUID]
+    assistant_id: Mapped[UUID]
+    actor_kind: Mapped[str] = mapped_column(sa.String(16))
+    actor_id: Mapped[str] = mapped_column(sa.String(255))
+    integration_id: Mapped[str] = mapped_column(sa.String(255))
+    channel: Mapped[str] = mapped_column(sa.String(32))
+    next_sequence: Mapped[int] = mapped_column(sa.BigInteger(), server_default="1")
+    updated_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())
+
+
+class Message(Entity):
+    __tablename__ = "messages"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["org_id", "conversation_id"], ["conversations.org_id", "conversations.id"]),
+        sa.UniqueConstraint("org_id", "conversation_id", "sequence"),
+        sa.CheckConstraint("role IN ('user', 'assistant')", name="ck_messages_role"),
+        sa.CheckConstraint("status IN ('COMPLETED', 'FAILED')", name="ck_messages_status"),
+        sa.CheckConstraint("sequence >= 1", name="ck_messages_sequence"),
+        sa.CheckConstraint("length(text) BETWEEN 1 AND 200000", name="ck_messages_text"),
+        sa.CheckConstraint("jsonb_typeof(sources) = 'array'", name="ck_messages_sources"),
+    )
+    org_id: Mapped[UUID]
+    conversation_id: Mapped[UUID]
+    sequence: Mapped[int] = mapped_column(sa.BigInteger())
+    role: Mapped[str] = mapped_column(sa.String(16))
+    text: Mapped[str]
+    sources: Mapped[list] = mapped_column(JSONB, server_default=sa.text("'[]'::jsonb"))
+    status: Mapped[str] = mapped_column(sa.String(16), server_default="COMPLETED")
+
+
 class Assistant(Entity):
     __tablename__ = "assistants"
     __table_args__ = (
