@@ -2,14 +2,25 @@
 import asyncio
 import os
 import secrets
+import base64
+import json
+import socket
+import subprocess
+import sys
+import tempfile
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 import unittest
 from datetime import timedelta
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
-from arq.worker import Worker
+from celery.contrib.testing.worker import start_worker
+from celery.exceptions import Retry
+from services.ingestion_task import IngestionTaskError
 from pydantic import SecretStr, ValidationError
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.asyncio import Redis
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -21,7 +32,7 @@ from repositories.document_repository import DocumentRepository
 from repositories.ingestion_repository import IngestionRepository, create_ingestion
 from services.auth import Role, TenantContext
 from services.ingestion_queue import (
-    QUEUE_NAME, QueueSettings, control_queue, deserialize_job, serialize_job,
+    QUEUE_NAME, TASK_NAME, QueueSettings, control_queue, create_celery,
 )
 from services.ingestion_worker import JobWorker, OutboxDispatcher, process_ingestion
 
@@ -35,10 +46,34 @@ class QueueContractTests(unittest.TestCase):
             self.assertNotIn("private",str(error.exception))
         settings=QueueSettings(**base,REDIS_CONTROL_URL="redis://:private@localhost/0")
         self.assertNotIn("private",repr(settings))
-        message={"function":"process_ingestion","args":[str(uuid4())],"kwargs":{}}
-        self.assertEqual(deserialize_job(serialize_job(message)),message)
-        with self.assertRaises(ValueError):
-            deserialize_job(b"not-json")
+        app=create_celery(settings)
+        self.addCleanup(app.close)
+        self.assertEqual(app.conf.accept_content,["json"])
+        self.assertTrue(app.conf.task_acks_late)
+        self.assertTrue(app.conf.task_track_started)
+        self.assertTrue(app.conf.worker_send_task_events)
+        self.assertEqual(app.conf.task_default_queue,QUEUE_NAME)
+        self.assertNotEqual(QUEUE_NAME,"mini-rag:ingestion")
+
+    def test_celery_reports_sql_retry_and_failure_without_an_extra_retry_chain(self):
+        settings=QueueSettings(_env_file=None,DATABASE_URL="postgresql+asyncpg://localhost/test",
+                               REDIS_CONTROL_URL="redis://:private@localhost/0")
+        app=create_celery(settings)
+        self.addCleanup(app.close)
+        task=app.tasks[TASK_NAME]
+        task.runner=lambda job: {"outcome":"retry_scheduled","error_code":"source_missing"}
+        with self.assertRaises(Retry) as error:
+            task.run(str(uuid4()))
+        self.assertEqual(str(error.exception.exc),"source_missing")
+        task.runner=lambda job: {"outcome":"failed","error_code":"invalid_embedding"}
+        with self.assertRaisesRegex(IngestionTaskError,"invalid_embedding"):
+            task.run(str(uuid4()))
+        def broken(job):
+            raise RuntimeError("private provider response")
+        task.runner=broken
+        with self.assertRaisesRegex(IngestionTaskError,"worker_unavailable") as error:
+            task.run(str(uuid4()))
+        self.assertNotIn("private",str(error.exception))
 
 
 @unittest.skipUnless(os.getenv("MR14_INTEGRATION") == "1", "requires disposable PostgreSQL and Redis")
@@ -69,14 +104,14 @@ class IngestionTests(PostgresFixture, unittest.IsolatedAsyncioTestCase):
         for _ in range(30):
             try:
                 self.queue=await control_queue(settings)
-                await self.queue.ping()
+                await self.queue.redis.ping()
                 break
             except (OSError,RedisConnectionError):
                 await asyncio.sleep(0.1)
         else:
             self.fail("Disposable Redis did not start")
         self.addAsyncCleanup(self.queue.aclose)
-        await self.queue.flushdb()
+        await self.queue.redis.flushdb()
         async with self.sessions.begin() as session:
             org=Organization(name="Fixture",slug=uuid4().hex)
             session.add(org)
@@ -112,14 +147,30 @@ class IngestionTests(PostgresFixture, unittest.IsolatedAsyncioTestCase):
             document.active_version_id=version.id
 
     async def burst(self,processor):
-        worker=Worker(functions=[process_ingestion],redis_pool=self.queue,queue_name=QUEUE_NAME,
-            job_serializer=serialize_job,job_deserializer=deserialize_job,
-            ctx={"repository":self.repo,"processor":processor},burst=True,max_jobs=2,max_tries=1,
-            keep_result=0,handle_signals=False,log_results=False,poll_delay=0.01)
+        loop=asyncio.get_running_loop()
+        event=await self.row(OutboxEvent)
+        result=self.queue.app.AsyncResult(f"ingest:{event.id}:{event.attempts}")
+        def runner(job_id):
+            outcome=asyncio.run_coroutine_threadsafe(JobWorker(self.repo,processor).run(job_id),loop).result(10)
+            return {"job_id":job_id,"outcome":outcome}
+        self.queue.app.tasks[TASK_NAME].runner=runner
+        manager=start_worker(self.queue.app,perform_ping_check=False,pool="solo",concurrency=1,
+                             shutdown_timeout=10,loglevel="CRITICAL",queues=[QUEUE_NAME])
+        await asyncio.to_thread(manager.__enter__)
         try:
-            await worker.async_run()
+            for _ in range(100):
+                # Observe the transport result without opening observer SQL
+                # transactions during the processor's no-idle-transaction check.
+                state=await asyncio.to_thread(lambda:result.state)
+                if state in ("SUCCESS","FAILURE","RETRY") and not await self.queue.redis.llen(QUEUE_NAME):
+                    await asyncio.sleep(0.1)
+                    break
+                await asyncio.sleep(0.1)
+            else:
+                self.fail("Celery did not consume the durable job")
         finally:
-            await worker.close()
+            await asyncio.to_thread(manager.__exit__,None,None,None)
+            self.queue.app.tasks[TASK_NAME].runner=None
 
     async def test_transactional_idempotent_job_and_tenant_visibility(self):
         async with self.sessions.begin() as session:
@@ -170,7 +221,7 @@ class IngestionTests(PostgresFixture, unittest.IsolatedAsyncioTestCase):
                     await session.flush()
             self.assertEqual(error.exception.orig.sqlstate,"23503")
 
-    async def test_real_arq_delivery_completion_and_duplicate_replay(self):
+    async def test_real_celery_delivery_completion_and_duplicate_replay(self):
         self.assertEqual(await self.dispatcher.tick(),1)
         calls=0
         async def processor(lease):
@@ -190,6 +241,126 @@ class IngestionTests(PostgresFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.dispatcher.tick(),0)
         self.assertEqual(calls,1)
 
+    async def test_celery_backend_exposes_retry_and_terminal_failure(self):
+        async def fail(lease):
+            raise RuntimeError("private source and provider credentials")
+        self.assertEqual(await self.dispatcher.tick(),1)
+        first=(await self.row(OutboxEvent)).id
+        await self.burst(fail)
+        self.assertEqual((await self.row(IngestionJob)).state,"RETRY_WAIT")
+        first_result=self.queue.app.AsyncResult(f"ingest:{first}:1")
+        state=await asyncio.to_thread(lambda:first_result.state)
+        self.assertEqual(state,"RETRY")
+        self.assertNotIn("private",str(await asyncio.to_thread(lambda:first_result.result)))
+        await self.force_due()
+        self.assertEqual(await self.dispatcher.tick(),1)
+        event=await self.row(OutboxEvent)
+        await self.burst(fail)
+        self.assertEqual((await self.row(IngestionJob)).state,"FAILED")
+        result=self.queue.app.AsyncResult(f"ingest:{event.id}:{event.attempts}")
+        self.assertEqual(await asyncio.to_thread(lambda:result.state),"FAILURE")
+        self.assertNotIn("private",str(await asyncio.to_thread(lambda:result.result)))
+
+    async def test_queue_shutdown_releases_redis_producer_and_result_connections(self):
+        observer=Redis.from_url(self.redis_url)
+        self.addAsyncCleanup(observer.aclose)
+        baseline=len(await observer.client_list())
+        self.assertEqual(await self.dispatcher.tick(),1)
+        await self.queue.aclose()
+        for _ in range(30):
+            clients=await observer.client_list()
+            if len(clients)==baseline-1:
+                break
+            await asyncio.sleep(0.1)
+        self.assertEqual(len(clients),baseline-1,
+                         "Adapter connections must close; pre-existing worker pools are independent")
+
+    async def test_flower_ui_authentication_and_task_details(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1",0))
+            port=sock.getsockname()[1]
+        auth="operator:"+secrets.token_hex(16)
+        headers={"Authorization":"Basic "+base64.b64encode(auth.encode()).decode()}
+        def fetch(path,authenticated=True):
+            request=Request(f"http://127.0.0.1:{port}"+path,headers=headers if authenticated else {})
+            with urlopen(request,timeout=2) as response:
+                return response.status,response.read()
+        with tempfile.TemporaryDirectory(prefix="mini-rag-flower-") as folder:
+            env=dict(os.environ,PYTHONPATH=str(ROOT/"src"),DATABASE_URL=self.app_url,
+                     REDIS_CONTROL_URL=self.redis_url,FLOWER_BASIC_AUTH=auth,FLOWER_PORT=str(port))
+            process=subprocess.Popen([sys.executable,"-m","scripts.monitor_ingestion"],cwd=folder,
+                                     env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            try:
+                for _ in range(100):
+                    if process.poll() is not None:
+                        self.fail("Flower exited before serving authenticated requests")
+                    try:
+                        status,_=await asyncio.to_thread(fetch,"/")
+                        if status==200:
+                            break
+                    except (URLError,OSError):
+                        await asyncio.sleep(0.1)
+                else:
+                    self.fail("Flower did not start")
+                with self.assertRaises(HTTPError) as error:
+                    await asyncio.to_thread(fetch,"/",False)
+                self.assertEqual(error.exception.code,401)
+                # Let Flower's event receiver subscribe before publishing.
+                await asyncio.sleep(1)
+                self.assertEqual(await self.dispatcher.tick(),1)
+                await self.burst(self.publish)
+                for _ in range(100):
+                    _,data=await asyncio.to_thread(fetch,"/api/tasks")
+                    tasks=json.loads(data)
+                    found=[task for task in tasks.values() if str(self.job.id) in str(task.get("args"))]
+                    if any(task["state"]=="SUCCESS" for task in found):
+                        break
+                    await asyncio.sleep(0.1)
+                else:
+                    self.fail("Flower did not expose the completed task and durable job UUID")
+            finally:
+                process.terminate()
+                try:
+                    await asyncio.to_thread(process.wait,timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    await asyncio.to_thread(process.wait,timeout=5)
+
+    async def test_command_prefork_worker_updates_real_sql_job(self):
+        # No embedding config is supplied, so the production processor must fail
+        # safely before any provider call and persist a controlled SQL retry.
+        with tempfile.TemporaryDirectory(prefix="mini-rag-celery-command-") as folder:
+            env=dict(os.environ,PYTHONPATH=str(ROOT/"src"),DATABASE_URL=self.app_url,
+                     REDIS_CONTROL_URL=self.redis_url,DB_BACKEND="POSTGRES",
+                     VECTOR_DB_BACKEND="QDRANT",MIGRATION_READ_ONLY="false",
+                     App_name="Fixture",App_version="test",OPENAI_API_KEY="fixture-not-a-key",
+                     File_ALLOWED_TYPES='["text/plain","application/pdf"]',
+                     File_MAX_SIZE="1",File_DEFAULT_CHUNK_SIZE="100")
+            env.pop("INGESTION_EMBEDDING_CONFIG_ID",None)
+            env.pop("MIGRATION_EMBEDDING_CONFIG_ID",None)
+            process=subprocess.Popen([sys.executable,"-m","scripts.ingestion_worker"],cwd=folder,
+                                     env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            try:
+                self.assertEqual(await self.dispatcher.tick(),1)
+                for _ in range(150):
+                    if process.poll() is not None:
+                        self.fail("Celery worker command exited before processing")
+                    job=await self.row(IngestionJob)
+                    if job.state=="RETRY_WAIT":
+                        break
+                    await asyncio.sleep(0.1)
+                else:
+                    self.fail("Production prefork worker did not claim the SQL job")
+                self.assertEqual(job.attempts,1)
+                self.assertEqual(job.error_code,"embedding_configuration")
+            finally:
+                process.terminate()
+                try:
+                    await asyncio.to_thread(process.wait,timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    await asyncio.to_thread(process.wait,timeout=5)
+
     async def test_outage_replay_and_redis_loss_recovery(self):
         broken=AsyncMock()
         broken.enqueue_job.side_effect=RedisConnectionError("private queue credentials")
@@ -200,7 +371,7 @@ class IngestionTests(PostgresFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.row(IngestionJob)).state,"QUEUED")
         await self.force_due()
         self.assertEqual(await self.dispatcher.tick(),1)
-        await self.queue.flushdb()  # Simulate total loss of this disposable queue.
+        await self.queue.redis.flushdb()  # Simulate total loss of this disposable queue.
         await self.force_due()
         self.assertEqual(await self.dispatcher.tick(),1)
         await self.burst(self.publish)
@@ -219,7 +390,7 @@ class IngestionTests(PostgresFixture, unittest.IsolatedAsyncioTestCase):
         self.dispatcher=OutboxDispatcher(self.repo,self.queue,replay_seconds=1)
         for _ in range(30):
             try:
-                await self.queue.ping()
+                await self.queue.redis.ping()
                 break
             except (OSError,RedisConnectionError):
                 await asyncio.sleep(0.1)

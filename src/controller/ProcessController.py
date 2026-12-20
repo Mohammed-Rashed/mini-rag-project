@@ -1,19 +1,15 @@
 from pathlib import Path
-from typing import Dict, List, Optional, Union
+from typing import List, Optional
 
 from langchain_community.document_loaders import PyMuPDFLoader, TextLoader
 from langchain_core.document_loaders import BaseLoader
 from langchain_core.documents import Document
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from models import ProcessingEnum
 from .BaseController import BaseController
 from .ProjectController import ProjectController
 
-PDF_FIELDS = (
-    "title", "author", "subject", "keywords", "creator", "producer",
-    "format", "creationDate", "modDate", "trapped", "encryption",
-)
+from services.document_parsing import PDF_FIELDS, split_content
 
 
 class ProcessController(BaseController):
@@ -25,8 +21,9 @@ class ProcessController(BaseController):
     def get_file_extention(self, file_id: str) -> str:
         return Path(file_id).suffix.lower()
 
-    def get_file_loader(self, file_id: str, file_path: str) -> Optional[BaseLoader]:
-        file_ext = self.get_file_extention(file_id)
+    @staticmethod
+    def get_file_loader(file_id: str, file_path: str) -> Optional[BaseLoader]:
+        file_ext = Path(file_id).suffix.lower()
         if file_ext == ProcessingEnum.TXT.value:
             return TextLoader(file_path=file_path, encoding="utf-8")
         if file_ext == ProcessingEnum.PDF.value:
@@ -55,19 +52,4 @@ class ProcessController(BaseController):
 
         source = str(self.project_path / file_id)
         is_pdf = self.get_file_extention(file_id) == ProcessingEnum.PDF.value
-        documents = []
-        for page, document in enumerate(file_content):
-            # PyMuPDF yields one document per page, including blank pages. Derive
-            # citation locations from that order and leave all IDs to the catalog.
-            metadata: Dict[str, Union[str, int]] = {"source": source}
-            if is_pdf:
-                metadata.update(file_path=source, page=page, total_pages=len(file_content))
-                for key in PDF_FIELDS:
-                    if isinstance(document.metadata.get(key), str):
-                        metadata[key] = document.metadata[key]
-            documents.append(Document(page_content=document.page_content, metadata=metadata))
-
-        splitter = RecursiveCharacterTextSplitter(
-            chunk_size=chunk_size, chunk_overlap=chunk_overlap, length_function=len,
-        )
-        return splitter.split_documents(documents)
+        return split_content(file_content, source, is_pdf, chunk_size, chunk_overlap)

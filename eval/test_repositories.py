@@ -2,6 +2,7 @@
 import asyncio
 import os
 import unittest
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from sqlalchemy.exc import IntegrityError
@@ -41,8 +42,14 @@ class RepositoryTests(PostgresFixture, unittest.IsolatedAsyncioTestCase):
             self.assertFalse(await other.delete(kb.id))
         async with self.sessions.begin() as session:
             projects = ProjectRepository(session, self.org)
-            self.assertEqual((await projects.get_or_create("Demo")).name, "Library")
+            first = await projects.get_or_create("Demo")
+            self.assertEqual(first.name, "Library")
             second = await projects.get_or_create("Second")
+            # Pagination orders by timestamps then UUID, not insertion order.
+            # Make fixture ordering independent of the host clock resolution/adjustments.
+            first.created_at = datetime(2024, 1, 1, tzinfo=timezone.utc)
+            second.created_at = datetime(2024, 1, 2, tzinfo=timezone.utc)
+            await session.flush()
             self.assertEqual(await projects.page(2, 1), ([second], 2))
             self.assertEqual(await projects.page(project_ids=["Second"]), ([second], 1))
             self.assertEqual(await projects.page(project_ids=[]), ([], 0))

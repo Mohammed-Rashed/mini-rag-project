@@ -1,0 +1,20 @@
+# Publish an immutable release image before using this file with --no-build.
+# API is reachable by a host TLS reverse proxy; Flower stays on loopback.
+services:
+  api:
+    image: ${MINI_RAG_RELEASE_IMAGE:?Set MINI_RAG_RELEASE_IMAGE to the reviewed release image}
+    pull_policy: always
+    ports: ["127.0.0.1:${API_PORT:-5000}:5000"]
+  dispatcher:
+    image: ${MINI_RAG_RELEASE_IMAGE:?Set MINI_RAG_RELEASE_IMAGE to the reviewed release image}
+    pull_policy: always
+  worker:
+    image: ${MINI_RAG_RELEASE_IMAGE:?Set MINI_RAG_RELEASE_IMAGE to the reviewed release image}
+    pull_policy: always
+  flower:
+    image: ${MINI_RAG_RELEASE_IMAGE:?Set MINI_RAG_RELEASE_IMAGE to the reviewed release image}
+    pull_policy: always
+    ports: ["127.0.0.1:${FLOWER_HOST_PORT:-5555}:5555"]
+  migrate:
+    image: ${MINI_RAG_RELEASE_IMAGE:?Set MINI_RAG_RELEASE_IMAGE to the reviewed release image}
+    pull_policy: always

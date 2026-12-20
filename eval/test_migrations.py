@@ -55,7 +55,7 @@ class MigrationTests(PostgresFixture, SchemaCases, unittest.IsolatedAsyncioTestC
             with self.assertRaisesRegex(DBAPIError, "Refusing to drop populated"):
                 self.migrate(command.downgrade, "base")
             self.assertEqual(self.sql("SELECT name FROM organizations"), "Edited")
-            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0010")
+            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0011")
             self.assertEqual(self.sql("SELECT count(*) FROM chunk_embeddings"), "0")
         finally:
             self.sql("UPDATE organizations SET name='Legacy' WHERE slug='legacy'")
@@ -68,7 +68,7 @@ class MigrationTests(PostgresFixture, SchemaCases, unittest.IsolatedAsyncioTestC
         try:
             with self.assertRaisesRegex(DBAPIError, "Refusing to drop populated legacy ID map"):
                 self.migrate(command.downgrade, "0005")
-            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0010")
+            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0011")
             self.assertEqual(self.sql("SELECT checksum FROM legacy_id_map"), "a" * 64)
         finally:
             self.sql("DELETE FROM legacy_id_map WHERE source_system = 'fixture'")
@@ -78,7 +78,7 @@ class MigrationTests(PostgresFixture, SchemaCases, unittest.IsolatedAsyncioTestC
         try:
             with self.assertRaisesRegex(DBAPIError, "Refusing to drop populated authentication"):
                 self.migrate(command.downgrade, "0006")
-            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0010")
+            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0011")
             self.assertEqual(self.sql("SELECT email FROM users"), "fixture@example.test")
         finally:
             self.sql("DELETE FROM users WHERE email='fixture@example.test'")
@@ -104,7 +104,7 @@ class MigrationTests(PostgresFixture, SchemaCases, unittest.IsolatedAsyncioTestC
         try:
             with self.assertRaisesRegex(DBAPIError,"Refusing to drop populated ingestion"):
                 self.migrate(command.downgrade,"0009")
-            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"),"0010")
+            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"),"0011")
             self.assertEqual(self.sql("SELECT count(*) FROM ingestion_jobs"),"1")
         finally:
             self.sql("""
@@ -153,12 +153,11 @@ class MigrationTests(PostgresFixture, SchemaCases, unittest.IsolatedAsyncioTestC
             "documents": crud,
             "document_versions": crud,
             "chunks": crud,
-            "chunk_embeddings": {"SELECT", "INSERT"},
+            "chunk_embeddings": {"SELECT", "INSERT", "DELETE"},
             "legacy_id_map": {"SELECT", "INSERT"},
         })
         for statement in (
             "UPDATE public.chunk_embeddings SET embedding = embedding WHERE false",
-            "DELETE FROM public.chunk_embeddings WHERE false",
             "UPDATE public.legacy_id_map SET checksum = checksum WHERE false",
             "DELETE FROM public.legacy_id_map WHERE false",
         ):
@@ -174,6 +173,7 @@ class MigrationTests(PostgresFixture, SchemaCases, unittest.IsolatedAsyncioTestC
         expected = before.copy()
         try:
             self.migrate(command.downgrade, "0006")
+            expected.discard("chunk_embeddings|DELETE")
             expected -= {entry for entry in expected if entry.split("|")[0] in
                          {"users", "memberships", "auth_sessions", "ingestion_jobs", "outbox_events"}} | {"organizations|INSERT"}
             self.assertEqual(set(self.sql(grants).splitlines()), expected)
@@ -197,7 +197,7 @@ class MigrationTests(PostgresFixture, SchemaCases, unittest.IsolatedAsyncioTestC
         self.sql("ALTER ROLE mini_rag RENAME TO reserved_test_login")
         try:
             self.migrate(command.upgrade, "head")
-            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0010")
+            self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0011")
             self.migrate(command.downgrade, "0003")
         finally:
             self.sql("ALTER ROLE reserved_test_login RENAME TO mini_rag")

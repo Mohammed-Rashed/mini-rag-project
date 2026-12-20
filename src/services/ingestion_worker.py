@@ -26,7 +26,7 @@ class OutboxDispatcher:
                     "process_ingestion", str(event.job_id), _queue_name=QUEUE_NAME,
                     _job_id=f"ingest:{event.event_id}:{event.attempt}",
                 ), timeout=min(5, self.repository.lease_seconds / 2))
-                # A deterministic ARQ ID already enqueued also counts as delivery.
+                # Repeated delivery is safe because SQL claim fences duplicate consumers.
                 success = True
             except Exception:
                 success = False
@@ -36,6 +36,17 @@ class OutboxDispatcher:
             )
             delivered += int(success and acknowledged)
         return delivered
+
+
+class IngestionFailure(Exception):
+    CODES = {"source_missing","source_changed","invalid_source","embedding_configuration",
+             "invalid_embedding","chunk_conflict","incomplete_embeddings","cleanup_failed"}
+
+    def __init__(self, code):
+        if code not in self.CODES:
+            raise ValueError("Unknown ingestion reason code")
+        self.code = code
+        super().__init__(code)
 
 
 class LeaseLost(Exception):
@@ -73,8 +84,9 @@ class JobWorker:
             raise
         except LeaseLost:
             return "lease_lost"
-        except Exception:
-            applied = await self.repository.finish(lease, error_code="processing_failed")
+        except Exception as exc:
+            code = exc.code if isinstance(exc,IngestionFailure) else "processing_failed"
+            applied = await self.repository.finish(lease, error_code=code)
             return OUTCOMES[applied] if applied else "lease_lost"
         finally:
             task.cancel()

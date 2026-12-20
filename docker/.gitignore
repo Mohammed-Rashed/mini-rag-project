@@ -1,2 +1,5 @@
 /mongodb_data
 .env
+.runtime/
+.runtime-*/
+__pycache__/

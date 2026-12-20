@@ -20,8 +20,7 @@ from routes import auth, documents, knowledge_bases
 from services.document_storage import LocalDocumentStorage
 
 
-@unittest.skipUnless(os.getenv("MR13_INTEGRATION") == "1", "requires disposable PostgreSQL")
-class DocumentTests(PostgresFixture, unittest.TestCase):
+class DocumentFixture(PostgresFixture):
     def setUp(self):
         self.sql("TRUNCATE auth_sessions, memberships, users, knowledge_bases CASCADE")
         self.sql("DELETE FROM organizations WHERE slug != 'legacy'")
@@ -61,6 +60,8 @@ class DocumentTests(PostgresFixture, unittest.TestCase):
         return self.client.post(path or self.path, headers={"Authorization":"Bearer "+(token or self.token)},
                                 files={"file":(name,data,mime)})
 
+@unittest.skipUnless(os.getenv("MR13_INTEGRATION") == "1", "requires disposable PostgreSQL")
+class DocumentTests(DocumentFixture, unittest.TestCase):
     def test_upload_status_listing_and_inactive_version(self):
         content = "مكتبة الشركة تفتح الجمعة".encode()
         result = self.upload(content, "../../hours.txt")

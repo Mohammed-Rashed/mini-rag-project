@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+assets
+__pycache__
+**/__pycache__
+*.pyc
+.git
+.idea
+.vscode
+*.log
+*.postman_environment.json

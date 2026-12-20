@@ -2,9 +2,11 @@
 import logging
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile, Form
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
+from pydantic import BaseModel, ConfigDict, Field
+from typing import Optional
 
 from db.session import get_session
 from db.tenant import bind_tenant
@@ -23,10 +25,17 @@ router = APIRouter(prefix="/api/v1/organizations/{org_id}", tags=["documents"])
 logger = logging.getLogger(__name__)
 
 
+class RetryDocument(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    chunk_size: Optional[int] = Field(default=None,ge=1,le=10000)
+    chunk_overlap: Optional[int] = Field(default=None,ge=0,le=9999)
+
+
 def serialize(document, version):
-    return {"document_id": document.id, "kb_id": document.kb_id, "name": document.name,
-            "mime": document.mime, "checksum": document.checksum, "status": document.status,
-            "version_id": version.id, "version_no": version.version_no, "version_status": version.state}
+    return {"document_id": document.id, "kb_id": document.kb_id, "name": version.source_name or document.name,
+            "mime": "application/pdf" if version.storage_key.lower().endswith(".pdf") else "text/plain",
+            "checksum": version.checksum, "status": document.status,
+            "active_version_id": document.active_version_id, "version_id": version.id, "version_no": version.version_no, "version_status": version.state}
 
 
 def job_status(job):
@@ -36,7 +45,11 @@ def job_status(job):
 
 async def job_fields(session, org_id, version_ids):
     rows = await jobs_for_versions(session, org_id, version_ids)
-    return {row.version_id: job_status(row) for row in rows}
+    result = {}
+    for row in rows:
+        if row.version_id not in result or row.job_type == "DELETE":
+            result[row.version_id] = job_status(row)
+    return result
 
 
 async def checked_kb(session, tenant, kb_id, *, lock=False):
@@ -58,10 +71,12 @@ async def get_document_storage(settings=Depends(get_settings)):
 async def upload_document(kb_id: UUID, file: UploadFile, response: Response,
                           tenant=Depends(tenant_context), session: AsyncSession = Depends(get_session),
                           settings=Depends(get_settings), storage=Depends(get_document_storage),
-                          credentials=Depends(bearer)):
+                          credentials=Depends(bearer), document_id: Optional[UUID] = Form(None)):
     tenant.require(Role.OWNER, Role.ADMIN, Role.EDITOR)
     await bind_tenant(session, tenant)
     await checked_kb(session, tenant, kb_id)
+    if document_id is not None:
+        await DocumentRepository(session,tenant.org_id,kb_id).writable(document_id)
     # Close the authorization transaction before file validation or object storage I/O.
     await session.rollback()
     validated = await run_in_threadpool(prepare_upload, file, settings)
@@ -83,9 +98,17 @@ async def upload_document(kb_id: UUID, file: UploadFile, response: Response,
             refreshed.require(Role.OWNER, Role.ADMIN, Role.EDITOR)
             await bind_tenant(session, refreshed)
             await checked_kb(session, refreshed, kb_id, lock=True)
-            document, version = await DocumentRepository(session, refreshed.org_id, kb_id).create(
-                name=validated.name, mime=validated.mime, checksum=validated.checksum, storage_key=key, state="QUEUED",
-            )
+            repository = DocumentRepository(session,refreshed.org_id,kb_id)
+            options = dict(chunk_size=getattr(settings,"INGESTION_CHUNK_SIZE",800),
+                           chunk_overlap=getattr(settings,"INGESTION_CHUNK_OVERLAP",100))
+            if document_id is None:
+                document, version = await repository.create(
+                    name=validated.name,mime=validated.mime,checksum=validated.checksum,
+                    storage_key=key,state="QUEUED",**options)
+            else:
+                document = await repository.writable(document_id)
+                version = await repository.add_version(document,storage_key=key,checksum=validated.checksum,
+                                                        name=validated.name,**options)
             job = await create_ingestion(session, document, version)
             result = {**serialize(document, version), **job_status(job)}
             commit_started = True
@@ -130,3 +153,25 @@ async def document_status(document_id: UUID, tenant=Depends(tenant_context),
         raise HTTPException(status_code=404, detail="Document not found")
     jobs = await job_fields(session, tenant.org_id, [row[1].id])
     return {**serialize(*row), **jobs.get(row[1].id, job_status(None))}
+
+
+@router.post("/documents/{document_id}/retry",status_code=202,dependencies=[Depends(require_writable)])
+async def retry_document(document_id: UUID, body: RetryDocument, tenant=Depends(tenant_context),
+                         session: AsyncSession=Depends(get_session)):
+    from repositories.document_lifecycle import DocumentLifecycle
+    tenant.require(Role.OWNER,Role.ADMIN,Role.EDITOR)
+    await bind_tenant(session,tenant)
+    result = await DocumentLifecycle(session,tenant).retry(document_id,body.chunk_size,body.chunk_overlap)
+    await session.commit()
+    return result
+
+
+@router.delete("/documents/{document_id}",status_code=202,dependencies=[Depends(require_writable)])
+async def delete_document(document_id: UUID, tenant=Depends(tenant_context),
+                          session: AsyncSession=Depends(get_session)):
+    from repositories.document_lifecycle import DocumentLifecycle
+    tenant.require(Role.OWNER,Role.ADMIN)
+    await bind_tenant(session,tenant)
+    result = await DocumentLifecycle(session,tenant).delete(document_id)
+    await session.commit()
+    return result

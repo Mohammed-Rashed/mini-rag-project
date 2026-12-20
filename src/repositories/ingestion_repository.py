@@ -24,6 +24,7 @@ class JobLease:
     storage_key: str
     checksum: str
     attempt: int
+    job_type: str = "INGEST"
 
 
 @dataclass(frozen=True)
@@ -34,16 +35,17 @@ class Delivery:
     attempt: int
 
 
-async def create_ingestion(session, document, version):
+async def create_ingestion(session, document, version, *, job_type="INGEST"):
     # One job per version, with a tenant-local idempotency key. This happens in
     # the upload transaction, together with document/version and the outbox event.
     job = await session.scalar(insert(IngestionJob).values(
         org_id=document.org_id, kb_id=document.kb_id, document_id=document.id,
-        version_id=version.id, idempotency_key="ingest:" + str(version.id),
-    ).on_conflict_do_nothing(index_elements=["version_id"]).returning(IngestionJob))
+        version_id=version.id, job_type=job_type, idempotency_key=job_type.lower()+":" + str(version.id),
+    ).on_conflict_do_nothing(index_elements=["version_id", "job_type"]).returning(IngestionJob))
     if job is None:
         job = await session.scalar(select(IngestionJob).where(
             IngestionJob.org_id == document.org_id, IngestionJob.version_id == version.id,
+            IngestionJob.job_type == job_type,
         ))
     await session.execute(insert(OutboxEvent).values(org_id=document.org_id, job_id=job.id)
                           .on_conflict_do_nothing(index_elements=["job_id"]))
@@ -127,21 +129,25 @@ class IngestionRepository:
                 DocumentVersion.document_id == job.document_id, DocumentVersion.id == job.version_id,
             ).with_for_update())
             org = await session.get(Organization, job.org_id)
-            if (org is None or org.status != "ACTIVE" or kb is None or kb.status != "ACTIVE"
-                    or document is None or document.status in ("DELETING", "DELETED") or version is None):
+            deleting = job.job_type == "DELETE"
+            if (org is None or kb is None or document is None or version is None
+                    or (not deleting and (org.status != "ACTIVE" or kb.status != "ACTIVE"
+                                          or document.status in ("DELETING", "DELETED")))):
                 job.state, job.error_code = "CANCELLED", "scope_unavailable"
                 job.lease_until = job.lease_token = None
                 return None
-            if version.state == "READY" and document.active_version_id == version.id:
+            if (deleting and document.status == "DELETED") or (
+                    not deleting and version.state == "READY" and document.active_version_id == version.id):
                 # Publication committed before a worker lost its completion acknowledgement.
                 job.state, job.error_code = "COMPLETED", None
                 job.lease_until = job.lease_token = None
                 return None
             if job.attempts >= self.max_attempts:
                 job.state, job.error_code = "FAILED", "attempts_exhausted"
-                version.state = "FAILED"
-                if document.active_version_id is None:
-                    document.status = "FAILED"
+                if not deleting:
+                    version.state = "FAILED"
+                    if document.active_version_id is None:
+                        document.status = "FAILED"
                 job.lease_until = job.lease_token = None
                 return None
             job.attempts += 1
@@ -149,11 +155,12 @@ class IngestionRepository:
             job.lease_token = uuid4()
             now = await session.scalar(select(func.clock_timestamp()))
             job.lease_until = now + timedelta(seconds=self.lease_seconds)
-            version.state = "PROCESSING"
-            if document.active_version_id is None:
-                document.status = "PROCESSING"
+            if not deleting:
+                version.state = "PROCESSING"
+                if document.active_version_id is None:
+                    document.status = "PROCESSING"
             return JobLease(job.id, job.org_id, job.kb_id, job.document_id, job.version_id,
-                            job.lease_token, version.storage_key, version.checksum, job.attempts)
+                            job.lease_token, version.storage_key, version.checksum, job.attempts, job.job_type)
 
     async def locked_lease(self, session, lease):
         # Processors use this inside each output/publication transaction. An old
@@ -182,7 +189,10 @@ class IngestionRepository:
         async with self.sessions.begin() as session:
             job = await self.locked_lease(session, lease)
             if job is None:
-                return False
+                completed = await session.scalar(select(IngestionJob.id).where(
+                    IngestionJob.id == lease.job_id, IngestionJob.org_id == lease.org_id,
+                    IngestionJob.version_id == lease.version_id, IngestionJob.state == "COMPLETED"))
+                return "COMPLETED" if completed else False
             document = await session.scalar(select(Document).where(
                 Document.org_id == lease.org_id, Document.kb_id == lease.kb_id,
                 Document.id == lease.document_id,
@@ -191,8 +201,14 @@ class IngestionRepository:
                 DocumentVersion.org_id == lease.org_id, DocumentVersion.kb_id == lease.kb_id,
                 DocumentVersion.document_id == lease.document_id, DocumentVersion.id == lease.version_id,
             ).with_for_update())
-            if version.state == "READY" and document.active_version_id == version.id:
+            deleting = job.job_type == "DELETE"
+            if (deleting and document.status == "DELETED") or (
+                    not deleting and version.state == "READY" and document.active_version_id == version.id):
                 error_code = None
+            elif not deleting and document.status in ("DELETING", "DELETED"):
+                job.state, job.error_code = "CANCELLED", "scope_unavailable"
+                job.lease_until = job.lease_token = None
+                return False
             elif error_code is None:
                 error_code = "publication_incomplete"
             if error_code is None:
@@ -204,8 +220,9 @@ class IngestionRepository:
                 now = await session.scalar(select(func.clock_timestamp()))
                 delay = min(self.retry_seconds * 2**min(job.attempts-1, 6), 300)
                 job.next_attempt_at = now + timedelta(seconds=delay)
-                version.state = job.state
-                if document.active_version_id is None:
-                    document.status = job.state
+                if not deleting:
+                    version.state = job.state
+                    if document.active_version_id is None:
+                        document.status = job.state
             job.lease_until = job.lease_token = None
             return job.state

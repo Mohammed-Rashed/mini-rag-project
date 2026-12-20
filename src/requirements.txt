@@ -25,5 +25,7 @@ qdrant-client==1.12.1  # last release line that still supports Python 3.8
 
 boto3==1.35.99  # S3-compatible immutable document storage
 
-arq==0.26.3
+celery[redis]==5.6.3
+kombu==5.6.2  # compatible with the existing redis and LangChain packaging constraints
+flower==2.2.0
 redis==5.2.1

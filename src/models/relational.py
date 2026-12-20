@@ -133,6 +133,8 @@ class DocumentVersion(Entity):
         sa.UniqueConstraint("document_id", "version_no"),
         sa.UniqueConstraint("org_id", "kb_id", "document_id", "id"),
         sa.CheckConstraint("version_no > 0", name="ck_document_versions_number"),
+        sa.CheckConstraint("chunk_size > 0 AND chunk_overlap >= 0 AND chunk_overlap < chunk_size",
+                           name="ck_document_versions_chunking"),
     )
 
     org_id: Mapped[UUID]
@@ -142,6 +144,11 @@ class DocumentVersion(Entity):
     storage_key: Mapped[str]
     checksum: Mapped[str]
     state: Mapped[str] = mapped_column(server_default="UPLOADED")
+    embedding_config_id: Mapped[Optional[UUID]] = mapped_column(sa.ForeignKey("embedding_configs.id"))
+    chunk_size: Mapped[int] = mapped_column(server_default="800")
+    chunk_overlap: Mapped[int] = mapped_column(server_default="100")
+    source_name: Mapped[Optional[str]]
+
 
 
 class Chunk(Entity):
@@ -216,10 +223,11 @@ class IngestionJob(Entity):
         ),
         sa.UniqueConstraint("org_id", "id"),
         sa.UniqueConstraint("org_id", "idempotency_key"),
-        sa.UniqueConstraint("version_id"),
+        sa.UniqueConstraint("version_id", "job_type"),
         sa.CheckConstraint("state IN ('QUEUED','PROCESSING','RETRY_WAIT','COMPLETED','FAILED','CANCELLED')",
                            name="ck_ingestion_jobs_state"),
         sa.CheckConstraint("attempts >= 0", name="ck_ingestion_jobs_attempts"),
+        sa.CheckConstraint("job_type IN ('INGEST','DELETE')", name="ck_ingestion_jobs_type"),
         sa.Index("ix_ingestion_jobs_due", "state", "next_attempt_at", "lease_until"),
     )
     org_id: Mapped[UUID]
@@ -227,6 +235,7 @@ class IngestionJob(Entity):
     document_id: Mapped[UUID]
     version_id: Mapped[UUID]
     idempotency_key: Mapped[str]
+    job_type: Mapped[str] = mapped_column(server_default="INGEST")
     state: Mapped[str] = mapped_column(server_default="QUEUED")
     attempts: Mapped[int] = mapped_column(server_default="0")
     error_code: Mapped[Optional[str]]

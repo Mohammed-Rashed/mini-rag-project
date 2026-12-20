@@ -334,6 +334,7 @@ place. Provision the restricted `mini_rag` login before upgrading. Revisions
 | `0008` | Add knowledge-base archive status and PostgreSQL row-level security (RLS) for the tenant query role. Downgrade refuses archived rows. |
 | `0009` | Grant the tenant role scoped INSERT access to documents and document versions for authenticated uploads. |
 | `0010` | Durable ingestion jobs and SQL outbox events with tenant FKs/RLS, idempotent version identity and worker lease fields. Downgrade refuses populated jobs/outbox. |
+| `0011` | Pin version embedding/chunking settings, distinguish ingest/delete jobs, and grant scoped lifecycle updates plus cleanup vector deletion. Downgrade protects populated version state. |
 
 The 1,536-dimensional example in the provider settings is incompatible with
 this generation. Changing dimensions requires a new migration. The database
@@ -649,9 +650,9 @@ The accepted response includes `document_id`, `version_id`, `kb_id`, name,
 MIME, SHA-256 checksum, `status: "QUEUED"`, `version_status: "QUEUED"`,
 `job_id`, `job_status`, `job_attempts` and a controlled `error_code`.
 Its Location header points to the document status route. MR-14 inserts the
-document, version, job and outbox event in one SQL transaction. Versioned
-processing is installed by MR-15. Existing migrated rows without jobs return
-null job fields.
+document, version, job and outbox event in one SQL transaction. MR-15 processes
+that job and reports the latest version together with `active_version_id`.
+Existing migrated rows without jobs return null job fields.
 
 List queries accept `page` (default 1) and `page_size` (default 20, maximum
 100), returning items and total pages. The initial version remains inactive.
@@ -721,7 +722,7 @@ Document list/status responses include the job UUID, state, attempt count and
 a controlled error code.
 
 The dispatcher reserves each due event in a short SQL transaction, sends only
-the job UUID to the `mini-rag:ingestion` ARQ queue, then records delivery.
+the job UUID to the `mini-rag:ingestion:celery` Celery queue, then records delivery.
 Dispatcher leases recover after a crash. A failed or lost Redis message is
 redelivered from SQL while its job remains due. A Redis acknowledgement marks
 delivery progress. Job completion comes from the leased SQL worker state.
@@ -770,7 +771,7 @@ API readiness remains a database probe, so check dispatcher/worker logs separate
 
 ### Worker and retry contract
 
-The ARQ consumer uses JSON serialization and loads the authoritative job by
+The Celery consumer uses JSON serialization and loads the authoritative job by
 UUID. It derives the organization, KB, document, version, storage key and
 checksum from SQL. A short row-lock transaction claims a due job, increments
 its attempt counter and records a random lease token. Concurrent messages
@@ -786,11 +787,11 @@ abort when it returns None. This fences a stale worker's writes. Retryable
 external calls need their own bounded/idempotent policy as they may repeat
 after an interrupted attempt.
 
-MR-14 supplies the queue and lease framework. Its command-line consumer has
-an empty processing hook until MR-15 installs document ingestion. Messages
-then return `awaiting_processor`, leaving the SQL job QUEUED with zero
-processing attempts. The dispatcher continues bounded redelivery. This is the
-expected MR-14 status during a standalone rehearsal.
+MR-15 installs the versioned document processor in the command-line consumer.
+Configure the ingestion embedding generation below before running queued work.
+The low-level worker still supports an empty hook for isolated infrastructure
+tests. Each Celery delivery creates and closes its own async SQL pool and
+ingestion processor inside the worker process.
 
 For an installed processor, COMPLETED is recorded only after SQL shows its
 version READY and the document's active pointer on that version. A processor
@@ -799,16 +800,194 @@ Recovery recognizes a previously committed publication and avoids processing
 it again. Failed updates preserve an existing active document pointer.
 Tests use a deterministic publishing processor to verify this contract.
 
-The pinned ARQ release emits a nonfatal Redis `close()` deprecation warning
-during shutdown. Its public worker close method still cleans up the queue pool.
-API uploads, queue delivery and worker recovery are tested with the pinned
-dependencies. See the [ARQ worker reference](https://arq-docs.helpmanual.io/).
+Celery uses late acknowledgement, one prefetched message per child, worker-loss
+redelivery and a 300-second hard limit (270-second soft limit). Its 600-second
+Redis visibility timeout exceeds the task limit. SQL leases remain the final
+fence against duplicate execution. Producer retries are disabled; the durable
+outbox owns delivery recovery. Only the SQL job UUID crosses the broker.
+
+The pinned Celery/Kombu versions preserve compatibility with the existing Redis
+client and LangChain dependency constraints. Install from `src/`:
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+The pinned queue/monitor dependencies require Python 3.10 or newer (Flower's
+minimum); the verified interpreter is Python 3.11.
+See the [Celery Redis transport documentation](https://docs.celeryq.dev/en/stable/getting-started/backends-and-brokers/redis.html).
+
+### Flower task monitoring
+
+For the combined local/production Docker runtime, see
+[Docker runtime setup](../docker/RUNTIME.md). It packages the API, dispatcher,
+Celery worker, Flower, PostgreSQL and Redis with shared document storage,
+dependency health checks and automatic process restart policies.
+
+Add a private operator login to `src/.env`:
+
+```dotenv
+FLOWER_BASIC_AUTH=operator:<random-password-at-least-12-characters>
+FLOWER_PORT=5555
+CELERY_RESULT_EXPIRES=86400
+```
+
+Run the monitor in another terminal from `src/`:
+
+```bash
+python -m scripts.monitor_ingestion
+```
+
+Open [Flower](http://127.0.0.1:5555) and sign in with that operator login.
+The wrapper binds to loopback and enables read-only mode, Basic authentication
+and persistent event history under ignored `assets/flower/`. Flower is an
+operator view across organizations; keep it separate from the tenant UI.
+For remote operation use a trusted tunnel or authenticated TLS reverse proxy.
+
+Flower shows worker availability, task IDs, arguments, runtime and outcomes.
+The argument is the SQL `job_id`; the Celery delivery ID has the format
+`ingest:<outbox-event-id>:<delivery-attempt>`. A completed ingestion returns
+only IDs, job type, SQL state, attempt count, controlled error code and outcome.
+No document text, storage credentials or provider responses are sent in results.
+Celery results expire after `CELERY_RESULT_EXPIRES` seconds (default one day).
+Flower persists observed events across its restarts; it needs to be running
+to observe new task events. PostgreSQL remains the durable lifecycle history.
+
+A SQL-scheduled retry appears as RETRY for that Celery delivery; the dispatcher
+sends the next due attempt with a new delivery ID. Celery does not create a
+second retry chain. Terminal SQL failures appear as FAILURE. SUCCESS with
+`outcome=not_claimed` is a skipped duplicate or otherwise unclaimable delivery.
+Check the SQL-backed document status for the final READY/DELETED result.
+
+### Switch an existing ARQ installation
+
+1. Finish or stop the old dispatcher and ARQ worker with Ctrl+C before updating
+   dependencies. Keep the API, worker and dispatcher on the same checkout and env.
+2. Install `requirements.txt`, then start the existing dispatcher and worker
+   commands above; the worker now starts Celery prefork children with events.
+3. Start Flower before uploading a test document to observe its lifecycle.
+4. Pending SQL jobs recover through the outbox after their next due/replay time,
+   including jobs whose old worker lease expires. Completed jobs stay completed.
+
+Celery uses a distinct Redis queue key so the old ARQ sorted set cannot collide
+with its list transport. Existing Redis data and PostgreSQL jobs are retained.
+This transport change needs no database migration beyond the MR-15 `0011` head.
 
 Run the new integration tests from `src/`. They use disposable PostgreSQL and
 password-authenticated Redis containers, including a Redis restart.
 
 ```bash
 MR14_INTEGRATION=1 python -m unittest discover -s ../eval -p test_ingestion.py -v
+```
+
+## Versioned ingestion and document deletion (MR-15)
+
+Apply Alembic revision `0011` and configure the API and worker with the same
+PostgreSQL database and storage backend. Use an existing, trusted
+`embedding_configs` UUID for the intended provider/model and native
+1,024-dimensional cosine embeddings. Provision that row using the MR-09
+instructions. The worker uses the established LangChain embedding factory.
+Provider credentials and endpoint belong in private server settings.
+
+```dotenv
+INGESTION_EMBEDDING_CONFIG_ID=<verified-config-uuid>
+INGESTION_CHUNK_SIZE=800
+INGESTION_CHUNK_OVERLAP=100
+INGESTION_BATCH_SIZE=32
+INGESTION_MAX_CHUNKS=10000
+```
+
+Match `EMBEDDING_BACKEND`, `EMBEDDING_MODEL_ID`, `EMBEDDING_MODEL_SIZE` and
+cosine distance to that generation. Leave the size unset for a native
+1,024-dimensional model. Keep dispatcher and worker running with the MR-14
+commands. Uploading a document now leads from QUEUED through PROCESSING and
+INDEXING to READY, or RETRY_WAIT/FAILED with a controlled reason code.
+
+The source is streamed to a temporary file under a byte limit and checked
+against its stored SHA-256 checksum. Existing LangChain TXT/PDF loaders and
+the shared splitter produce trusted source/page metadata. Chunk IDs are
+deterministic within a version. Each output transaction checks the SQL lease,
+tenant, KB and document state before writing. Embeddings use batches of up to
+50 inputs and disable hidden SDK retries. A retry skips committed vectors for
+its pinned configuration.
+
+Chunk size/overlap are stored per version. The embedding configuration binds
+on first processing and stays fixed on retries. A configured chunk-count cap,
+plus a conservative decoded-character budget based on chunk size minus overlap,
+rejects excessive work before provider calls. Queued versions created before
+this migration use its 800/100 chunking defaults.
+
+Publication locks the job, KB, document and version, verifies exact chunk/vector
+coverage, and commits the active pointer, READY state, completed job and
+incremented KB content epoch together. The first publication selects the KB's
+embedding configuration. Later versions must use that same generation.
+Changing the KB-wide embedding space remains a separate generation migration.
+
+### Replace a document or reprocess its source
+
+To replace source bytes, reuse the upload endpoint and add the existing
+`document_id` as a multipart text field:
+
+```bash
+curl -X POST "http://localhost:5000/api/v1/organizations/$ORG_ID/knowledge-bases/$KB_ID/documents" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -F "file=@./updated-hours.txt;type=text/plain" -F "document_id=$DOCUMENT_ID"
+```
+
+The document must belong to the selected KB. Each replacement creates a new
+immutable source object, version and ingestion job. Its previous active version
+continues to serve retrieval while processing runs or fails. A pending
+QUEUED/PROCESSING/RETRY_WAIT job returns 409 for another replacement/reprocess.
+
+OWNER, ADMIN and EDITOR can request another version of the same stored source:
+
+```bash
+curl -X POST "http://localhost:5000/api/v1/organizations/$ORG_ID/documents/$DOCUMENT_ID/retry" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" -H "Content-Type: application/json" \
+  -d '{"chunk_size":800,"chunk_overlap":100}'
+```
+
+Use `{}` to retain that source version's chunking. The response is 202 with the
+new version/job IDs. The latest version and its job appear in document status;
+`active_version_id` identifies the version currently serving retrieval.
+Older versions and source objects are retained until document deletion.
+The authenticated answer API is MR-16. Retrieval in this task is verified
+through the existing scoped pgvector adapter.
+
+### Delete and clean up
+
+OWNER and ADMIN can delete a document:
+
+```bash
+curl -X DELETE "http://localhost:5000/api/v1/organizations/$ORG_ID/documents/$DOCUMENT_ID" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+The 202 response reports DELETING and a durable cleanup job. In the same SQL
+transaction, the document loses its active pointer and the KB epoch increases.
+Search excludes it immediately. Late ingestion output is fenced out by the
+document state. Repeating deletion reuses the pending cleanup job.
+
+The worker deletes each unique version's source object, then embeddings and
+chunks in FK order, and marks the document/versions DELETED and job COMPLETED.
+Missing local files are an idempotent success. Storage failures use the durable
+retry policy while the document remains DELETING. After cleanup reaches FAILED,
+an OWNER or ADMIN may POST `{}` to the same retry endpoint to reset that cleanup
+job. The document stays excluded from retrieval throughout.
+
+Document/version/job metadata remains as an audit tombstone. Object-store
+versioning and backup retention policies govern final erasure of historical
+copies. Set `MIGRATED_FILES_ROOT` to the verified target-copy directory for
+legacy imports using local storage. Its default is
+`assets/files/projects/pg_00000000000040008000000000000001`.
+Only mapped legacy documents can access that layout. Cleanup removes the scoped
+migration copy and preserves original migration backups.
+
+Run the isolated end-to-end checks from `src/`. They use real PostgreSQL,
+pgvector and Redis with deterministic embedding responses.
+
+```bash
+MR15_INTEGRATION=1 python -m unittest discover -s ../eval -p test_versioned_ingestion.py -v
 ```
 
 ## Staging cutover and rollback (MR-10)

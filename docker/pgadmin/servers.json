@@ -1,0 +1,17 @@
+{
+  "Servers": {
+    "1": {
+      "Name": "mini-RAG runtime PostgreSQL",
+      "Group": "mini-RAG",
+      "Host": "postgres",
+      "Port": 5432,
+      "MaintenanceDB": "mini_rag",
+      "Username": "mini_rag",
+      "ConnectionParameters": {
+        "sslmode": "prefer",
+        "connect_timeout": 10,
+        "passfile": ".pgpass"
+      }
+    }
+  }
+}
