@@ -1533,3 +1533,30 @@ Dashboard **Integration** manages MR-22 API keys (create with assistant grants,
 one-time secret, revoke) and shows copyable cURL/Laravel/Node.js snippets. A Laravel
 demo lives in `docs/examples/laravel/` and a framework-free client in
 `docs/examples/sanad-chat.php`. See [MR-28 report](../docs/MR-28-api-integration.md).
+
+## MR-29 widget guest sessions
+
+Owners/admins configure one widget per published assistant
+(`/organizations/{org}/assistants/{assistant}/widget`: exact allowed origins, theme,
+citation mode, revoke-all). Guests call `POST /api/v1/widget/session` with the public
+widget ID and parent origin, then `/widget/chat` with a short-lived `mr_ws_` token bound
+to one visitor conversation; renewal is rotating and bounded. Requires usage
+enforcement and control Redis. See [MR-29 report](../docs/MR-29-widget-sessions.md).
+
+## MR-30 website widget (embed + loader)
+
+The dashboard (`frontend/`) now serves the embed iframe (`/embed.html`) and loader
+(`/widget/v1/widget.js`) and has a widget settings screen. No backend changes. Set
+`WIDGET_EMBED_ORIGINS` to the dashboard's public origin in production. See
+[MR-30 report](../docs/MR-30-widget-embed.md).
+
+## MR-31 conversation history and usage summary
+
+Migration `0017` adds a SELECT-only RLS policy (`history_reader`) so owners/admins can
+read every conversation in their organization from a READ ONLY transaction:
+`GET /api/v1/organizations/{org}/history/conversations` (filters: `assistant_id`,
+`channel`, `since`, `until`) and `.../history/conversations/{id}`. Sources are names
+and pages only. `GET .../usage/summary?days=1..90` returns the current period against
+the limits, daily totals and a per-source split, keeping provider-reported tokens
+apart from counted tokens and estimated cost. See
+[MR-31 report](../docs/MR-31-conversations-usage.md).

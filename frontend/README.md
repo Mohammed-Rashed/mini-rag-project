@@ -154,6 +154,26 @@ Node.js code filled with the API URL and assistant ID. Snippets never contain th
 secret. The Laravel files match `docs/examples/laravel` (checked by `npm test`).
 See [MR-28 report](../docs/MR-28-api-integration.md).
 
+## Website widget — MR-30
+
+Owners/admins configure a chat bubble per published assistant in **Integration →
+Website widget** and copy one `<script>` tag. `public/widget/v1/widget.js` (the
+loader) draws a launcher in a shadow root and lazily opens `embed.html`, a
+cross-origin iframe from this host. The iframe learns the host page's origin only
+from the browser-verified `MessageEvent.origin` of `SANAD_INIT`; the API then
+checks it against the widget's allowlist. The guest token lives only in the
+iframe's memory. See [MR-30 report](../docs/MR-30-widget-embed.md).
+
+## Conversations and usage — MR-31
+
+Owners/admins get **Conversations**, which lists every conversation from all three
+channels: dashboard, API and widget. They can filter by assistant, channel and
+period, and read a transcript with source names and pages; excerpts stay in the
+Playground. They also get **Usage**: limit-period meters with labelled near and
+over alerts, requests per day with a table, and a split by source. Reported tokens,
+counted tokens and estimated cost are kept apart. Both items are disabled for
+EDITOR and VIEWER. See [MR-31 report](../docs/MR-31-conversations-usage.md).
+
 ## Build and hosting contract
 
 ```bash
@@ -174,6 +194,18 @@ HTTPS/HSTS policy. This app uses no remote fonts, scripts, images or telemetry.
 The HttpOnly refresh cookie and memory-only access token reduce token theft but do
 not protect against an active same-origin script compromise; maintain CSP and
 dependency controls.
+
+**Widget paths need different headers** (the dashboard must stay unframable):
+
+| Path | Headers |
+|---|---|
+| `/embed.html` and `/assets/embed-*` | **no** `frame-ancestors 'none'` and no `X-Frame-Options`; either omit `frame-ancestors` or list your customers' origins. Keep `default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'`, `Referrer-Policy: no-referrer`, `nosniff`. Cache `embed.html` with `no-cache`. |
+| `/widget/v1/widget.js` | `Content-Type: text/javascript`, `nosniff`; no CORS header is needed (it loads as a classic script). Cache briefly (e.g. `max-age=300`) so fixes roll out; the `v1` path is the compatibility contract. |
+| everything else | the dashboard headers above, including `frame-ancestors 'none'`. |
+
+Embed security does not rely on `frame-ancestors`: a page not on the allowlist gets
+403 from `/api/v1/widget/session`, because the parent origin comes from the browser.
+Set `WIDGET_EMBED_ORIGINS` on the API to this host's public origin.
 
 `npm run preview` is a local static build check on port 4173, not a production
 server, and intentionally has no API proxy. Production frontend container/Compose
@@ -197,7 +229,13 @@ escaped names, and disabled future features. MR-26 adds KB/document creation,
 multipart upload, polling, retry/delete, role controls, pagination, scope-switch
 races and expired-session checks. MR-27 adds assistant create/edit/publish,
 revision conflicts, role controls, playground citations/excerpts, answer-not-found,
-idempotent retry, org switch during chat and Arabic mobile chat. The test server uses its own Vite cache and an
+idempotent retry, org switch during chat and Arabic mobile chat. MR-30 adds a
+cross-origin widget test (fixture shop on `localhost:5177`, embed on
+`127.0.0.1:5177`): lazy iframe, origin handshake, hostile host CSS, text-only answers,
+denied origin, busy retry with the same message ID, duplicate installs, phone full
+screen, and the dashboard widget settings. MR-31 adds history filters and transcript
+paging, text-only previews, usage meters and alerts, the daily and source tables,
+editor lockout, and the Arabic phone layout. The test server uses its own Vite cache and an
 explicit multi-server flag to coexist with a port-5173 dev server. Unit tests check
 session races, scoped contracts and failure handling. These do not claim a browser-to-live-API end-to-end deployment
 test. Existing real PostgreSQL auth/tenant tests are run separately; see the

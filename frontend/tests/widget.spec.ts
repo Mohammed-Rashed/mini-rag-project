@@ -1,0 +1,188 @@
+import { expect, test } from '@playwright/test'
+import type { Page, Route } from '@playwright/test'
+
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+// The fixture shop is served by the dev server as http://localhost:5177: a different origin
+// from the embed (127.0.0.1:5177), and loopback, so Chrome's local-network rules allow it.
+const SHOP = 'http://localhost:5177'
+const EMBED = 'http://127.0.0.1:5177'
+const TOKEN = `mr_ws_${'T'.repeat(43)}`
+const WIDGET = 'w_demoWidget01'
+
+type Options = { origin?: string; answer?: string; chatStatus?: number }
+async function widgetApi(page: Page, options: Options = {}) {
+  const calls: { path: string; auth: string | null; body: any; origin: string | null }[] = []
+  await page.route(`${EMBED}/api/v1/widget/**`, async (route: Route) => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    calls.push({ path, auth: req.headers().authorization ?? null, body: req.postDataJSON(), origin: req.headers().origin ?? null })
+    if (path.endsWith('/session')) {
+      if (req.postDataJSON().parent_origin !== (options.origin ?? SHOP)) return route.fulfill({ status: 403, json: { error: { code: 'origin_not_allowed' } } })
+      return route.fulfill({ status: 201, json: { session_token: TOKEN, expires_in: 900, conversation_id: id(7),
+        config: { name: 'Nour Support', welcome_message: 'أهلاً! كيف أساعدك؟', primary_color: '#7c3aed', position: 'left', language: 'ar', citations: 'page' } } })
+    }
+    if (path.endsWith('/chat')) {
+      if (options.chatStatus) return route.fulfill({ status: options.chatStatus, json: { error: { code: 'rate_limited' } } })
+      return route.fulfill({ json: { request_id: id(8), conversation_id: id(7), message_id: id(9), status: 'answered',
+        answer: options.answer ?? 'خلال يومين.', sources: [{ document_name: 'shipping.pdf', page: 3 }] } })
+    }
+    return route.fulfill({ status: 404, json: {} })
+  })
+  return calls
+}
+
+async function shop(page: Page, file = 'shop.html') {
+  const messages: string[] = []
+  await page.exposeFunction('recordMessage', (value: string) => { messages.push(value) })
+  await page.addInitScript(() => addEventListener('message', e => (window as any).recordMessage(JSON.stringify(e.data))))
+  await page.goto(`${SHOP}/tests/fixtures/${file}`)
+  return messages
+}
+const launcher = (page: Page) => page.locator('[data-sanad-widget]').locator('button.launcher')
+const chat = (page: Page) => page.frameLocator('[data-sanad-widget] iframe')
+
+test('third-party page: lazy iframe, verified origin handshake, Arabic chat and safe close', async ({ page }) => {
+  const calls = await widgetApi(page)
+  const messages = await shop(page)
+  await expect(launcher(page)).toBeVisible()           // host page CSS cannot hide it
+  await expect(launcher(page)).toHaveAttribute('aria-label', 'افتح محادثة الدعم')
+  expect(calls).toHaveLength(0)                       // nothing loads until opened
+  await launcher(page).click()
+  const frame = chat(page)
+  await expect(frame.getByText('أهلاً! كيف أساعدك؟')).toBeVisible()
+  await expect(frame.locator('.embed')).toHaveAttribute('dir', 'rtl')
+  expect(calls[0]).toMatchObject({ path: '/api/v1/widget/session', auth: null,
+    body: { widget_id: WIDGET, parent_origin: SHOP }, origin: EMBED })
+  await expect(launcher(page)).toHaveCSS('background-color', 'rgb(124, 58, 237)') // SANAD_THEME applied
+  await frame.getByPlaceholder('اكتب سؤالك…').fill('كم مدة التوصيل؟')
+  await frame.getByPlaceholder('اكتب سؤالك…').press('Enter')
+  await expect(frame.getByText('خلال يومين.')).toBeVisible()
+  await expect(frame.getByText('shipping.pdf · صفحة 3')).toBeVisible()
+  expect(calls[1]).toMatchObject({ path: '/api/v1/widget/chat', auth: `Bearer ${TOKEN}`, body: { message: 'كم مدة التوصيل؟' } })
+  expect(calls[1].body.client_message_id).toMatch(/^[0-9a-f-]{36}$/)
+  // The parent page never receives the token or chat content.
+  expect(messages.join()).not.toContain('mr_ws_')
+  expect(messages.join()).not.toContain('خلال')
+  expect(await page.content()).not.toContain('mr_ws_')
+  await frame.getByRole('button', { name: 'إغلاق المحادثة' }).click()
+  await expect(page.locator('[data-sanad-widget] iframe')).toBeHidden()
+  await expect(launcher(page)).toBeFocused()
+  await launcher(page).click()
+  await expect(frame.getByText('خلال يومين.')).toBeVisible()  // same conversation, no new session
+  expect(calls.filter(c => c.path.endsWith('/session'))).toHaveLength(1)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('[data-sanad-widget] iframe')).toBeHidden()
+})
+
+test('answers render as text, never HTML', async ({ page }) => {
+  await widgetApi(page, { answer: '<img src=x onerror="window.top.pwned=1"><b>bold</b>' })
+  await shop(page)
+  await launcher(page).click()
+  const frame = chat(page)
+  await frame.getByPlaceholder('اكتب سؤالك…').fill('xss?')
+  await frame.getByRole('button', { name: 'إرسال' }).click()
+  await expect(frame.getByText('<img src=x onerror="window.top.pwned=1"><b>bold</b>')).toBeVisible()
+  await expect(frame.locator('img, b')).toHaveCount(0)
+  expect(await page.evaluate(() => (window as any).pwned)).toBeUndefined()
+})
+
+test('a website that is not allowed gets no session and a clear message', async ({ page }) => {
+  const calls = await widgetApi(page, { origin: 'http://other.localhost:8080' })
+  await shop(page)
+  await launcher(page).click()
+  await expect(chat(page).getByText('المحادثة غير متاحة على هذا الموقع.')).toBeVisible()
+  expect(calls).toHaveLength(1)
+})
+
+test('busy server keeps the question and retries with the same message id', async ({ page }) => {
+  const calls = await widgetApi(page, { chatStatus: 429 })
+  await shop(page)
+  await launcher(page).click()
+  const frame = chat(page)
+  await frame.getByPlaceholder('اكتب سؤالك…').fill('سؤال')
+  await frame.getByPlaceholder('اكتب سؤالك…').press('Enter')
+  await expect(frame.getByText('المساعد مشغول. حاول مرة أخرى بعد دقيقة.')).toBeVisible()
+  await frame.getByRole('button', { name: 'حاول مرة أخرى' }).click()
+  await expect(frame.getByText('المساعد مشغول. حاول مرة أخرى بعد دقيقة.')).toBeVisible()
+  const chats = calls.filter(c => c.path.endsWith('/chat'))
+  expect(chats).toHaveLength(2)
+  expect(chats[0].body.client_message_id).toBe(chats[1].body.client_message_id)
+})
+
+test('duplicate installs, invalid ids and direct embed visits do nothing unsafe', async ({ page }) => {
+  await widgetApi(page)
+  await shop(page, 'shop-duplicate.html')
+  await expect(page.locator('[data-sanad-widget]')).toHaveCount(1)
+  const direct = await page.context().newPage()
+  const calls = await widgetApi(direct)
+  await direct.goto(`${EMBED}/embed.html?widget=${WIDGET}`)
+  await expect(direct.getByText('Chat is not available on this website.')).toBeVisible()
+  expect(calls).toHaveLength(0)
+})
+
+test('phone layout opens full screen', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await widgetApi(page)
+  await shop(page)
+  await launcher(page).click()
+  await expect(chat(page).getByText('أهلاً! كيف أساعدك؟')).toBeVisible()
+  const box = await page.locator('[data-sanad-widget] iframe').boundingBox()
+  expect(box).toMatchObject({ x: 0, y: 0, width: 390, height: 844 })
+  await page.screenshot({ path: 'test-results/mr30-widget-mobile.png' })
+})
+
+// Dashboard: owner configures the widget and copies install code.
+const org = { id: id(1), name: 'Nour', slug: 'nour', role: 'OWNER' }
+const assistant = { id: id(4), org_id: org.id, kb_id: id(3), name: 'Support', public_id: 'Support', status: 'PUBLISHED', revision: 2,
+  settings: { language: 'ar', tone: 'professional', fallback: 'No answer.', top_k: 3, score_threshold: null } }
+
+test('owner creates, enables and revokes a widget from Integration', async ({ page }) => {
+  let saved: any = null
+  const writes: any[] = []
+  await page.route('**/api/v1/**', async route => {
+    const req = route.request(); const path = new URL(req.url()).pathname
+    if (path.endsWith('/auth/refresh')) return route.fulfill({ status: 401, json: {} })
+    if (path.endsWith('/auth/login')) return route.fulfill({ json: { access_token: 'a'.repeat(43), token_type: 'bearer', expires_in: 900 } })
+    if (path.endsWith('/me')) return route.fulfill({ json: { id: id(9), email: 'owner@example.test', memberships: [org] } })
+    if (path.endsWith('/assistants')) return route.fulfill({ json: { items: [assistant], page: 1, page_size: 20, total_pages: 1 } })
+    if (path.endsWith('/api-keys')) return route.fulfill({ json: { items: [], page: 1, page_size: 20, total_pages: 0 } })
+    if (path.endsWith('/widget') && req.method() === 'GET') return saved ? route.fulfill({ json: saved }) : route.fulfill({ status: 404, json: {} })
+    if (path.endsWith('/widget') && req.method() === 'PATCH') {
+      const body = req.postDataJSON(); writes.push(body)
+      if (body.allowed_origins.some((o: string) => o.startsWith('http://shop'))) return route.fulfill({ status: 422, json: {} })
+      saved = { id: id(5), assistant_id: assistant.id, public_id: WIDGET, enabled: body.enabled, allowed_origins: body.allowed_origins,
+        theme: body.theme, citations: body.citations, revision: (saved?.revision ?? 0) + 1, created_at: '2026-12-20T00:00:00Z', updated_at: '2026-12-20T00:00:00Z' }
+      return route.fulfill({ json: saved })
+    }
+    if (path.endsWith('/widget/sessions/revoke')) { writes.push('revoke'); return route.fulfill({ json: { revoked: 3 } }) }
+    return route.fulfill({ status: 404, json: {} })
+  })
+  await page.goto('/')
+  await page.getByLabel('Email address').fill('owner@example.test')
+  await page.getByLabel('Password', { exact: true }).fill('synthetic-password')
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await page.getByLabel('Organization', { exact: true }).selectOption(org.id)
+  await page.getByRole('button', { name: 'Integration', exact: true }).click()
+  const panel = page.getByRole('region', { name: 'Website widget' })
+  await expect(panel.getByText('No widget yet for this assistant.')).toBeVisible()
+  await panel.getByLabel('Widget enabled').check()
+  await panel.getByLabel('Allowed websites').fill('http://shop.example.com')
+  await panel.getByRole('button', { name: 'Create widget' }).click()
+  await expect(panel.getByText('Check the settings', { exact: false })).toBeVisible()
+  await panel.getByLabel('Allowed websites').fill('https://Shop.example.com/\nhttp://localhost:8080')
+  await panel.getByLabel('Welcome message').fill('أهلاً!')
+  await panel.getByRole('button', { name: 'Create widget' }).click()
+  await expect(panel.getByText('Widget saved.')).toBeVisible()
+  expect(writes[1]).toMatchObject({ expected_revision: 0, enabled: true, allowed_origins: ['https://Shop.example.com', 'http://localhost:8080'],
+    citations: 'none', theme: { name: 'Support', welcome_message: 'أهلاً!', primary_color: '#0e7490', position: 'right' } })
+  await expect(panel.locator('pre').first()).toHaveText(
+    `<script src="${EMBED}/widget/v1/widget.js" data-widget-id="${WIDGET}" data-color="#0e7490" data-position="right" data-lang="ar" defer></script>`)
+  await panel.getByRole('button', { name: 'End all visitor chats' }).click()
+  await page.getByRole('group', { name: 'End all visitor chats' }).getByRole('button', { name: 'End all visitor chats' }).click()
+  await expect(panel.getByText('Ended visitor chats: 3')).toBeVisible()
+  expect(writes).toContain('revoke')
+  await panel.getByLabel('Widget enabled').uncheck()
+  await panel.getByRole('button', { name: 'Save widget' }).click()
+  await expect(panel.getByText('The widget is disabled', { exact: false })).toBeVisible()
+  expect(writes.at(-1)).toMatchObject({ expected_revision: 1, enabled: false })
+})

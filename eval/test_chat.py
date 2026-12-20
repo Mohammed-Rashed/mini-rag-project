@@ -22,7 +22,7 @@ from services.api_key_service import digest, issue_secret, TOKEN
 from services.assistant_settings import AssistantSettings
 from services.assistant_templates import AssistantTemplates
 from services.conversation_service import ConversationService
-from postgres_fixture import PostgresFixture
+from postgres_fixture import PostgresFixture, migration_head
 from test_documents import DocumentFixture
 import test_rag_service as rag_fixture
 
@@ -324,7 +324,7 @@ class ApiKeyMigrationTests(PostgresFixture, unittest.TestCase):
             f"('00000000-0000-4000-8000-000000000001','{user}','Fixture','{prefix}','{digest(secret)}','[]')")
         with self.assertRaisesRegex(Exception, "Refusing to discard integration credentials"):
             self.migrate(command.downgrade, "0013")
-        self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0015")
+        self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), migration_head())
         self.assertEqual(self.sql("SELECT count(*) FROM api_keys"), "1")
 
 

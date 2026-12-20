@@ -1,5 +1,6 @@
 """Published-assistant chat using existing RAG and owned conversation services."""
 from dataclasses import dataclass
+from types import SimpleNamespace
 from datetime import datetime, timezone
 from uuid import UUID
 from fastapi import HTTPException
@@ -18,6 +19,7 @@ from services.quota_service import QuotaError
 from services.chat_contract import chat_reply
 from services.auth import authenticate, digest, Role
 from repositories.membership_repository import MembershipRepository
+from services.widget_service import WidgetError, resolve_session, widget_reply
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,23 @@ class AssistantAccess(RAGRepository):
     async def mark_used(self,session,tenant):
         await session.execute(update(ApiKey).where(ApiKey.id == self.principal.key_id,
             ApiKey.org_id == tenant.org_id).values(last_used_at=datetime.now(timezone.utc)))
+
+
+class WidgetAccess(AssistantAccess):
+    """Revalidates the guest session around retrieval and again under lock before persisting."""
+    def __init__(self, sessions, principal, assistant, token, stamp):
+        RAGRepository.__init__(self, sessions, principal.tenant, assistant.kb_id, token)
+        self.principal, self.assistant, self.scope, self.stamp, self.knowledge = principal, assistant, principal.scope, stamp, None
+
+    async def check(self, session, *, lock=False):
+        principal, assistant = await resolve_session(session, self.token, lock=lock)
+        if (principal.session_id, principal.widget_revision, principal.citations) != (
+                self.principal.session_id, self.principal.widget_revision, self.principal.citations) or assistant != self.assistant:
+            raise WidgetError(409, "widget_changed")
+        return principal.tenant
+
+    async def mark_used(self, session, tenant):
+        pass  # Guest sessions expire by time; no per-use write is needed.
 
 
 async def resolve_dashboard(session, tenant, token, assistant_id, *, lock=False):
@@ -155,7 +174,22 @@ class ChatService:
         access=DashboardAssistantAccess(self.sessions,tenant,assistant,token,scope,stamp)
         return await self._answer(tenant,assistant,scope,access,body,usage_ticket,playground=True)
 
-    async def _answer(self,tenant,assistant,scope,access,body,usage_ticket,*,playground=False):
+    async def answer_widget(self,token,message,*,usage_ticket):
+        async with self.sessions() as session:
+            principal,assistant=await resolve_session(session,token)
+        stamp=usage_ticket.context["stamp"]
+        if (stamp["assistant_revision"]!=assistant.revision or stamp["kb_id"]!=str(assistant.kb_id)
+                or stamp.get("widget_revision")!=principal.widget_revision):
+            raise QuotaError(409,"replay_context_changed")
+        access=WidgetAccess(self.sessions,principal,assistant,token,stamp)
+        body=SimpleNamespace(conversation_id=principal.conversation_id,message=message)
+        render=lambda request_id,conversation_id,message_id,answer:widget_reply(
+            request_id,conversation_id,message_id,answer,citations=principal.citations)
+        conversation_id,message_id,answer=await self._answer(principal.tenant,assistant,principal.scope,access,body,
+            usage_ticket,render=render)
+        return render(usage_ticket.id,conversation_id,message_id,answer)
+
+    async def _answer(self,tenant,assistant,scope,access,body,usage_ticket,*,playground=False,render=None):
         async with self.sessions() as session:
             conversations = ConversationService(session, tenant, scope, self.settings)
             conversation_id = body.conversation_id
@@ -171,7 +205,9 @@ class ChatService:
         async with self.sessions() as session:
             conversations = ConversationService(session, tenant, scope, self.settings)
             async def finalize(current, reply_id):
-                await usage_ticket.finish(chat_reply(usage_ticket.id,conversation_id,reply_id,result,include_excerpts=playground),session=current)
+                reply=(render(usage_ticket.id,conversation_id,reply_id,result) if render else
+                       chat_reply(usage_ticket.id,conversation_id,reply_id,result,include_excerpts=playground))
+                await usage_ticket.finish(reply,session=current)
             message_id = await conversations.append_turn(conversation_id, assistant.id, body.message, result.answer,
                 sources=refs, expected_sequence=sequence, authorize=access.persist_guard,finalize=finalize if usage_ticket else None)
         if usage_ticket:

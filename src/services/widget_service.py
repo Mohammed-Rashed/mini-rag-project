@@ -1,0 +1,238 @@
+"""Guest widget sessions: public widget ID + exact parent origin -> short-lived scoped token.
+
+A guest never chooses its organization, assistant, conversation or identity. Each token is
+stored only as a digest and resolves, on every use, to its widget, origin, visitor and
+conversation; widget disable, origin removal, issuer demotion, unpublish or revocation
+invalidates it immediately.
+"""
+import hashlib
+import re
+import secrets
+from dataclasses import dataclass
+from datetime import timedelta
+from uuid import UUID
+from fastapi import HTTPException
+from sqlalchemy import func, select, text, update
+from db.tenant import bind_tenant
+from models.relational import (Assistant, Conversation, KnowledgeBase, Membership, Organization, User,
+                               WidgetConfig, WidgetSession)
+from repositories.assistant_repository import AssistantRepository
+from repositories.conversation_repository import ConversationRepository
+from services.assistant_settings import AssistantSettings
+from services.auth import Role, TenantContext
+from services.conversation_scope import ConversationScope, bind_conversation
+
+WIDGET_ID = re.compile(r"w_[A-Za-z0-9_-]{2,80}")
+TOKEN = re.compile(r"mr_ws_[A-Za-z0-9_-]{43}")
+CHANNEL = "widget"
+
+
+class WidgetError(HTTPException):
+    """HTTP error with a stable public code (rendered by the chat error envelope)."""
+    def __init__(self, status, code, headers=None):
+        if status == 401:
+            headers = {"WWW-Authenticate": "Bearer", **(headers or {})}
+        super().__init__(status, code, headers=headers)
+        self.code = code
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def new_public_id():
+    return "w_" + secrets.token_urlsafe(16)
+
+
+def new_token():
+    return "mr_ws_" + secrets.token_urlsafe(32)
+
+
+async def clock(session):
+    return await session.scalar(select(func.clock_timestamp()))
+
+
+@dataclass(frozen=True)
+class WidgetPrincipal:
+    session_id: UUID
+    widget_id: UUID
+    widget_revision: int
+    tenant: TenantContext
+    scope: ConversationScope
+    conversation_id: UUID
+    citations: str
+    renew_until: object
+    token_digest: str
+
+
+@dataclass(frozen=True)
+class WidgetAssistant:
+    id: UUID
+    kb_id: UUID
+    revision: int
+    settings: dict
+
+
+async def issuer_tenant(session, widget, *, lock=False):
+    """The widget acts with its last configuring owner/admin; demotion or removal disables it."""
+    query = (select(Membership.role).join(Organization, Organization.id == Membership.org_id)
+        .join(User, User.id == Membership.user_id).where(Membership.org_id == widget.org_id,
+            Membership.user_id == widget.issuer_id, Organization.status == "ACTIVE", User.status == "ACTIVE"))
+    if lock:
+        query = query.with_for_update(read=True, of=[Membership])
+    role = await session.scalar(query)
+    if role not in ("OWNER", "ADMIN"):
+        return None
+    return TenantContext(widget.issuer_id, widget.org_id, Role(role))
+
+
+async def published_assistant(session, org_id, assistant_id, *, lock=False):
+    query = AssistantRepository(session, org_id).visible().where(Assistant.id == assistant_id)
+    if lock:
+        query = query.with_for_update(read=True, of=[Assistant, KnowledgeBase])
+    value = await session.scalar(query)
+    if value is None or value.status != "PUBLISHED":
+        return None
+    config = AssistantSettings.model_validate(value.settings)
+    return WidgetAssistant(value.id, value.kb_id, value.revision, config.model_dump())
+
+
+def usable(widget, origin):
+    return widget is not None and widget.enabled and origin in (widget.allowed_origins or [])
+
+
+def public_config(widget, assistant):
+    theme = widget.theme or {}
+    return {"name": theme.get("name"), "welcome_message": theme.get("welcome_message", ""),
+            "primary_color": theme.get("primary_color"), "position": theme.get("position", "right"),
+            "language": assistant.settings.get("language"), "citations": widget.citations}
+
+
+async def open_session(sessions, settings, public_id, origin):
+    """Create a visitor, its conversation and a guest token in one transaction."""
+    async with sessions() as session:
+        await session.execute(text("RESET ROLE"))
+        widget = await session.scalar(select(WidgetConfig).where(WidgetConfig.public_id == public_id))
+        if widget is None or not widget.enabled:
+            raise WidgetError(404, "widget_not_found")
+        if not usable(widget, origin):
+            raise WidgetError(403, "origin_not_allowed")
+        tenant = await issuer_tenant(session, widget, lock=True)
+        if tenant is None:
+            raise WidgetError(404, "widget_not_found")
+        await bind_tenant(session, tenant)
+        locked = await session.scalar(select(WidgetConfig).where(WidgetConfig.org_id == widget.org_id,
+            WidgetConfig.id == widget.id).with_for_update(read=True).execution_options(populate_existing=True))
+        if not usable(locked, origin) or locked.revision != widget.revision:
+            raise WidgetError(409, "widget_changed")
+        assistant = await published_assistant(session, tenant.org_id, locked.assistant_id, lock=True)
+        if assistant is None:
+            raise WidgetError(404, "widget_not_found")
+        scope = ConversationScope(tenant.org_id, "VISITOR", "v_" + secrets.token_hex(16), str(locked.id), CHANNEL)
+        await bind_conversation(session, tenant, scope)
+        conversation = Conversation(org_id=tenant.org_id, assistant_id=assistant.id,
+            **{key: getattr(scope, key) for key in ("actor_kind", "actor_id", "integration_id", "channel")})
+        session.add(conversation)
+        await session.flush()
+        token, now = new_token(), await clock(session)
+        renew_until = now + timedelta(seconds=settings.WIDGET_SESSION_MAX_AGE_SECONDS)
+        session.add(WidgetSession(org_id=tenant.org_id, widget_id=locked.id, conversation_id=conversation.id,
+            visitor_id=scope.actor_id, parent_origin=origin, token_digest=digest(token),
+            expires_at=min(now + timedelta(seconds=settings.WIDGET_SESSION_TTL_SECONDS), renew_until),
+            renew_until=renew_until))
+        config = public_config(locked, assistant)
+        await session.commit()
+    return {"session_token": token, "expires_in": settings.WIDGET_SESSION_TTL_SECONDS,
+            "conversation_id": str(conversation.id), "config": config}
+
+
+async def resolve_session(session, token, *, lock=False):
+    """Re-authorize a guest token. lock=True holds session/widget/membership/assistant rows."""
+    await session.execute(text("RESET ROLE"))
+    value = token.get_secret_value()
+    if not TOKEN.fullmatch(value):
+        raise WidgetError(401, "invalid_session")
+    hashed = digest(value)
+    row = (await session.execute(select(WidgetSession, WidgetConfig).join(WidgetConfig,
+        (WidgetConfig.org_id == WidgetSession.org_id) & (WidgetConfig.id == WidgetSession.widget_id))
+        .where(WidgetSession.token_digest == hashed))).first()
+    if row is None:
+        raise WidgetError(401, "invalid_session")
+    guest, widget = row
+    now = await clock(session)
+    if guest.revoked_at is not None or not usable(widget, guest.parent_origin):
+        raise WidgetError(401, "invalid_session")
+    if guest.expires_at <= now:
+        raise WidgetError(401, "session_expired")
+    tenant = await issuer_tenant(session, widget, lock=lock)
+    if tenant is None:
+        raise WidgetError(401, "invalid_session")
+    await bind_tenant(session, tenant)
+    if lock:
+        current = await session.scalar(select(WidgetSession).where(WidgetSession.org_id == tenant.org_id,
+            WidgetSession.id == guest.id).with_for_update().execution_options(populate_existing=True))
+        config = await session.scalar(select(WidgetConfig).where(WidgetConfig.org_id == tenant.org_id,
+            WidgetConfig.id == widget.id).with_for_update(read=True).execution_options(populate_existing=True))
+        if (current is None or current.token_digest != hashed or current.revoked_at is not None
+                or current.expires_at <= await clock(session) or not usable(config, current.parent_origin)
+                or config.revision != widget.revision):
+            raise WidgetError(401, "invalid_session")
+    assistant = await published_assistant(session, tenant.org_id, widget.assistant_id, lock=lock)
+    if assistant is None:
+        raise WidgetError(401, "invalid_session")
+    scope = ConversationScope(tenant.org_id, "VISITOR", guest.visitor_id, str(widget.id), CHANNEL)
+    principal = WidgetPrincipal(guest.id, widget.id, widget.revision, tenant, scope, guest.conversation_id,
+                                widget.citations, guest.renew_until, hashed)
+    return principal, assistant
+
+
+async def refresh_session(sessions, settings, token):
+    """Rotate the token; expiry never passes the session's fixed renewal deadline."""
+    async with sessions() as session:
+        principal, _ = await resolve_session(session, token, lock=True)
+        now = await clock(session)
+        expires = min(now + timedelta(seconds=settings.WIDGET_SESSION_TTL_SECONDS), principal.renew_until)
+        if expires <= now + timedelta(seconds=30):
+            raise WidgetError(401, "session_expired")
+        value = new_token()
+        result = await session.execute(update(WidgetSession).where(WidgetSession.org_id == principal.tenant.org_id,
+            WidgetSession.id == principal.session_id, WidgetSession.token_digest == principal.token_digest,
+            WidgetSession.revoked_at.is_(None)).values(token_digest=digest(value), expires_at=expires))
+        if result.rowcount != 1:
+            raise WidgetError(401, "invalid_session")
+        await session.commit()
+    return {"session_token": value, "expires_in": int((expires - now).total_seconds()),
+            "conversation_id": str(principal.conversation_id)}
+
+
+async def authorize_chat(sessions, settings, token):
+    """Resolve the guest and the usage replay stamp before any expensive work."""
+    from services.chat_admission import knowledge_stamp
+    async with sessions() as session:
+        principal, assistant = await resolve_session(session, token)
+        await bind_conversation(session, principal.tenant, principal.scope)
+        conversation = await ConversationRepository(session, principal.scope).get(principal.conversation_id, assistant.id)
+        if conversation is None:
+            raise WidgetError(401, "invalid_session")
+        if (conversation.next_sequence - 1) // 2 >= settings.WIDGET_MAX_TURNS_PER_SESSION:
+            raise WidgetError(429, "session_limit_reached")
+        stamp = await knowledge_stamp(session, settings, assistant)
+    stamp["widget_revision"] = principal.widget_revision
+    return principal, assistant, stamp
+
+
+def widget_reply(request_id, conversation_id, message_id, answer, *, citations):
+    """Guest-safe reply: no excerpts, usage or timing; sources only as the widget allows."""
+    seen, sources = set(), []
+    if citations != "none":
+        for source in answer.sources:
+            name = source.metadata.get("file_name")
+            item = {"document_name": name} if citations == "title" else {"document_name": name,
+                                                                          "page": source.metadata.get("display_page")}
+            key = tuple(item.values())
+            if name and key not in seen:
+                seen.add(key)
+                sources.append(item)
+    return {"status": 200, "headers": {"Cache-Control": "no-store"}, "body": {
+        "request_id": str(request_id), "conversation_id": str(conversation_id), "message_id": str(message_id),
+        "status": "answered" if answer.found else "answer_not_found", "answer": answer.answer, "sources": sources}}

@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { defineConfig, loadEnv } from 'vite'
 
 export default defineConfig(({ mode }) => {
@@ -9,5 +10,7 @@ export default defineConfig(({ mode }) => {
       proxy: { '/api': { target: env.DASHBOARD_API_TARGET || 'http://127.0.0.1:5000', changeOrigin: false } },
     },
     preview: { port: 4173, strictPort: true },
+    // Dashboard and the hosted widget iframe are separate pages with separate bundles.
+    build: { rollupOptions: { input: { main: resolve(__dirname, 'index.html'), embed: resolve(__dirname, 'embed.html') } } },
   }
 })

@@ -124,7 +124,8 @@ class AuthTests(PostgresFixture, unittest.TestCase):
         self.client.cookies.set("mr_refresh", current)
         logout = self.client.post("/api/v1/auth/logout", headers=mode)
         self.assertEqual(logout.status_code, 204, logout.text)
-        self.assertIsNone(self.client.cookies.get("mr_refresh"))
+        # The server deletes its own Path=/api/v1/auth cookie (the test jar copy above was set by hand).
+        self.assertRegex(logout.headers.get("set-cookie", "").lower(), r"mr_refresh=.*max-age=0.*path=/api/v1/auth")
         self.request("GET", "/me", 401, token=restored.json()["access_token"])
         self.assertEqual(self.client.post("/api/v1/auth/refresh", headers=mode).status_code, 401)
 

@@ -1,0 +1,127 @@
+"""Public guest widget API: session bootstrap, renewal and bounded chat (MR-29)."""
+import asyncio
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from helpers.config import get_settings
+from helpers.origins import normalize_origin
+from routes.auth import bearer
+from routes.chat import ChatRoute
+from routes.projects import require_writable
+from services.chat_service import ChatService
+from services.quota_service import QuotaError, QuotaService
+from services.widget_service import (TOKEN, WidgetError, authorize_chat, digest, open_session,
+                                     refresh_session)
+
+router = APIRouter(prefix="/api/v1/widget", tags=["widget"], route_class=ChatRoute)
+WINDOW = 60
+
+
+class SessionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    widget_id: str = Field(pattern=r"^w_[A-Za-z0-9_-]{2,80}$")
+    parent_origin: str = Field(min_length=1, max_length=300)
+
+
+class WidgetChatRequest(BaseModel):
+    # Organization, assistant, conversation and identity come only from the session token.
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    message: str = Field(min_length=1, max_length=1000, pattern=r"^[^\x00]+$")
+    client_message_id: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+
+
+def no_store(status, body):
+    return JSONResponse(status_code=status, headers={"Cache-Control": "no-store"}, content=body)
+
+
+def require_embed_origin(request: Request, settings=Depends(get_settings)):
+    """When configured, only the hosted embed origin may call the guest API (defense in depth)."""
+    allowed = settings.WIDGET_EMBED_ORIGINS
+    if allowed and normalize_origin(request.headers.get("origin") or "") not in allowed:
+        raise WidgetError(403, "embed_origin_not_allowed")
+
+
+def require_enforcement(settings):
+    # Guests are anonymous: without SQL budgets and control Redis they are never admitted.
+    if not getattr(settings, "USAGE_ENFORCEMENT_ENABLED", False):
+        raise WidgetError(503, "unavailable")
+
+
+async def guest_token(credentials=Depends(bearer)):
+    if credentials is None or not TOKEN.fullmatch(credentials.credentials):
+        raise WidgetError(401, "invalid_session")
+    return SecretStr(credentials.credentials)
+
+
+def client_address(request):
+    # Behind a proxy this is the proxy address; trusted forwarding is configured at deployment.
+    return request.client.host if request.client else "unknown"
+
+
+async def throttle(quota, buckets):
+    for name, subject, limit in buckets:
+        try:
+            count = await quota.control.hit(f"mr:v1:widget:{name}:{quota.fingerprint(subject)}", WINDOW)
+        except Exception:
+            raise QuotaError(503, "quota_unavailable") from None
+        if type(count) is not int or count > limit:
+            raise WidgetError(429, "rate_limited", headers={"Retry-After": str(WINDOW)})
+
+
+GUARDS = [Depends(require_writable), Depends(require_embed_origin)]
+
+
+@router.post("/session", dependencies=GUARDS)
+async def create_session(body: SessionRequest, request: Request, settings=Depends(get_settings)):
+    origin = normalize_origin(body.parent_origin)
+    if origin is None:
+        raise WidgetError(403, "origin_not_allowed")
+    require_enforcement(settings)
+    quota = QuotaService(request.app.state.postgres_sessions, settings)
+    try:
+        await throttle(quota, (("ip", client_address(request), settings.WIDGET_SESSION_RATE_PER_IP),
+                               ("widget", body.widget_id, settings.WIDGET_SESSION_RATE_PER_WIDGET)))
+        result = await open_session(quota.sessions, settings, body.widget_id, origin)
+    finally:
+        await quota.close()
+    return no_store(201, result)
+
+
+@router.post("/session/refresh", dependencies=GUARDS)
+async def renew_session(request: Request, token=Depends(guest_token), settings=Depends(get_settings)):
+    require_enforcement(settings)
+    quota = QuotaService(request.app.state.postgres_sessions, settings)
+    try:
+        await throttle(quota, (("ip", client_address(request), settings.WIDGET_SESSION_RATE_PER_IP),
+            ("refresh", digest(token.get_secret_value()), settings.WIDGET_REFRESH_RATE_PER_SESSION)))
+        result = await refresh_session(quota.sessions, settings, token)
+    finally:
+        await quota.close()
+    return no_store(200, result)
+
+
+async def admission(body: WidgetChatRequest, request: Request, token=Depends(guest_token), settings=Depends(get_settings)):
+    require_enforcement(settings)
+    quota = QuotaService(request.app.state.postgres_sessions, settings)
+    try:
+        principal, _, stamp = await authorize_chat(quota.sessions, settings, token)
+        actor = {"widget_session": str(principal.session_id)}
+        # client_message_id is the idempotency key: a resent message replays, never re-runs.
+        ticket = await quota.reserve(principal.tenant.org_id, actor, "widget-chat", body.client_message_id,
+                                     body.model_dump(mode="json"), stamp, rate_scope=actor)
+        request.state.request_id = str(ticket.id)
+        request.state.usage_ticket = ticket
+        yield ticket
+    finally:
+        await quota.close()
+
+
+@router.post("/chat", dependencies=GUARDS)
+async def chat(body: WidgetChatRequest, request: Request, ticket=Depends(admission), token=Depends(guest_token),
+               settings=Depends(get_settings)):
+    if ticket.replay:
+        return JSONResponse(status_code=ticket.replay["status"], headers=ticket.replay["headers"], content=ticket.replay["body"])
+    reply = await asyncio.wait_for(ChatService(settings, request.app.state.postgres_sessions,
+        cache=getattr(request.app.state, "embedding_cache", None)).answer_widget(token, body.message, usage_ticket=ticket),
+        settings.RAG_TIMEOUT_SECONDS)
+    return JSONResponse(status_code=reply["status"], headers=reply["headers"], content=reply["body"])

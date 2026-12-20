@@ -8,6 +8,8 @@ import type { ApiKey, IssuedKey } from './integration-api'
 import { errorText, Pager, useCollection, useMutation } from './KnowledgeWorkspace'
 import { integrationCopy } from './integration-copy'
 import { baseUrl, curlSnippet, laravelSnippets, nodeSnippet } from './snippets'
+import { CodeBlock } from './CodeBlock'
+import { WidgetPanel } from './WidgetPanel'
 import type { Snippet } from './snippets'
 
 type Labels = typeof integrationCopy.en
@@ -31,6 +33,7 @@ export function IntegrationWorkspace({ session, organization, locale, onFailure 
     <p className="muted">{t.intro}</p>
     <KeyManager api={keys} assistants={assistantPage.data?.items || []} names={names} locale={locale} t={t} onFailure={onFailure} />
     <Snippets assistants={assistantPage.data?.items || []} t={t} />
+    <WidgetPanel session={session} organization={organization} assistants={assistantPage.data?.items || []} locale={locale} t={t} onFailure={onFailure} />
   </section>
 }
 
@@ -148,19 +151,4 @@ function Snippets({ assistants, t }: { assistants: Assistant[]; t: Labels }) {
     {snippets.map(s => <div key={s.id} className="snippet"><div className="snippet-file" dir="ltr">{s.file}</div>
       <CodeBlock code={s.code} label={s.file} t={t} /></div>)}
   </section>
-}
-
-function CodeBlock({ code, label, t, secret = false }: { code: string; label: string; t: Labels; secret?: boolean }) {
-  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  useEffect(() => () => clearTimeout(timer.current), [])
-  async function copy() {
-    try { await navigator.clipboard.writeText(code); setState('copied') } catch { setState('failed') }
-    clearTimeout(timer.current); timer.current = setTimeout(() => setState('idle'), 2500)
-  }
-  return <div className={`code-block${secret ? ' is-secret' : ''}`}>
-    <pre dir="ltr" tabIndex={0} aria-label={label}><code>{code}</code></pre>
-    <button type="button" className="copy" onClick={() => void copy()} aria-label={`${t.copy}: ${label}`}>{state === 'copied' ? t.copied : t.copy}</button>
-    {state === 'failed' && <p role="alert" className="alert small">{t.copyFailed}</p>}
-  </div>
 }

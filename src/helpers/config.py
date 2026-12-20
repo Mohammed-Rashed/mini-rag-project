@@ -6,8 +6,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from .queue_config import QueueOptions
 from .cache_config import CacheOptions
 from .usage_config import UsageOptions
+from .widget_config import WidgetOptions
 
-class Settings(BaseSettings, QueueOptions, CacheOptions, UsageOptions):
+class Settings(BaseSettings, QueueOptions, CacheOptions, UsageOptions, WidgetOptions):
 
     App_name: str
     App_version: str

@@ -1,0 +1,19 @@
+export const embedCopy = {
+  en: {
+    close: 'Close chat', placeholder: 'Type your question…', send: 'Send', typing: 'Assistant is typing…',
+    connecting: 'Connecting…', sources: 'Sources', page: 'page', notFound: 'Not found in the documents',
+    you: 'You', assistant: 'Assistant', retry: 'Try again', newChat: 'New conversation',
+    unavailable: 'Chat is not available on this website.', busy: 'The assistant is busy. Please try again in a minute.',
+    failed: 'Something went wrong. Please try again.', ended: 'This conversation has ended.', offline: 'You appear to be offline.',
+    limit: 'This conversation reached its message limit.', powered: 'Answers come from this website’s documents and may be imperfect.',
+  },
+  ar: {
+    close: 'إغلاق المحادثة', placeholder: 'اكتب سؤالك…', send: 'إرسال', typing: 'المساعد يكتب…',
+    connecting: 'جارٍ الاتصال…', sources: 'المصادر', page: 'صفحة', notFound: 'غير موجود في المستندات',
+    you: 'أنت', assistant: 'المساعد', retry: 'حاول مرة أخرى', newChat: 'محادثة جديدة',
+    unavailable: 'المحادثة غير متاحة على هذا الموقع.', busy: 'المساعد مشغول. حاول مرة أخرى بعد دقيقة.',
+    failed: 'حدث خطأ. حاول مرة أخرى.', ended: 'انتهت هذه المحادثة.', offline: 'يبدو أنك غير متصل بالإنترنت.',
+    limit: 'وصلت هذه المحادثة إلى الحد الأقصى للرسائل.', powered: 'الإجابات من مستندات هذا الموقع وقد لا تكون دقيقة دائمًا.',
+  },
+}
+export type EmbedLabels = typeof embedCopy.en

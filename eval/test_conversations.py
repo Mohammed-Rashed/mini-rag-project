@@ -12,7 +12,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from postgres_fixture import PostgresFixture
+from postgres_fixture import PostgresFixture, migration_head
 from routes import assistants, conversations
 from services.auth import Role, TenantContext
 from services.conversation_scope import ConversationScope, bind_conversation
@@ -248,7 +248,7 @@ class ConversationMigrationTests(PostgresFixture, unittest.TestCase):
             f"('00000000-0000-4000-8000-000000000001','{assistant}','EXTERNAL','customer','shop','api')")
         with self.assertRaisesRegex(Exception, "Refusing to discard conversation history"):
             self.migrate(command.downgrade, "0012")
-        self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0015")
+        self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), migration_head())
         self.assertEqual(self.sql("SELECT count(*) FROM conversations"), "1")
 
 

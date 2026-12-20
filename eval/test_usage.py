@@ -431,7 +431,7 @@ class UsageTests(chat_fixture.ChatTests):
         self.assertEqual(self.model.ainvoke.await_count,1)
 
 
-from postgres_fixture import PostgresFixture
+from postgres_fixture import PostgresFixture, migration_head
 from alembic import command
 
 
@@ -444,7 +444,7 @@ class UsageMigrationTests(PostgresFixture,unittest.TestCase):
         self.sql("INSERT INTO usage_policies(org_id,limits) VALUES ('00000000-0000-4000-8000-000000000001','{}')")
         with self.assertRaisesRegex(Exception,"Refusing to discard usage or idempotency records"):
             self.migrate(command.downgrade,"0014")
-        self.assertEqual(self.sql("SELECT version_num FROM alembic_version"),"0015")
+        self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), migration_head())
         self.assertEqual(self.sql("SELECT count(*) FROM usage_policies"),"1")
 
 

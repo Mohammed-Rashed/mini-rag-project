@@ -1,4 +1,6 @@
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
+import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, func
@@ -10,6 +12,7 @@ from routes.auth import PrivateValidationRoute, tenant_context
 from routes.projects import require_writable
 from services.auth import Role
 from services.usage_policy import UsageLimits
+from services.quota_service import database_now
 
 router=APIRouter(prefix="/api/v1/organizations/{org_id}/usage",tags=["usage"],route_class=PrivateValidationRoute)
 
@@ -76,3 +79,73 @@ async def usage(response:Response,page:int=Query(1,ge=1,le=100000),page_size:int
             "failure_code":r.failure_code} for r in operations],
         "page":page,"page_size":page_size,"total_pages":(total+page_size-1)//page_size,
         "total_operation_pages":(operation_count+page_size-1)//page_size,"cost_currency":"USD"}
+
+
+def source_group(route):
+    # kb-answer routes carry a KB id; group them so the breakdown stays small.
+    return sa.case((route.like("kb-answer:%"), "kb-answer"), (route == "/api/v1/chat", "api-chat"), else_=route)
+
+
+@router.get("/summary")
+async def summary(response:Response,days:int=Query(7,ge=1,le=90),context=Depends(context)):
+    """Current period vs limits, daily totals and a per-source split (MR-31).
+
+    Provider-reported tokens are kept apart from accounted tokens, which also count
+    reserved caps for calls whose usage the provider never reported. Every cost is an
+    estimate from the reviewed pricing version, never a bill.
+    """
+    response.headers["Cache-Control"]="no-store"
+    session,tenant=context
+    now=await database_now(session)
+    policy=await session.get(UsagePolicy,tenant.org_id)
+    limits=policy.limits if policy is not None else None
+    current=None
+    if limits:
+        period=limits["period_seconds"]
+        start=datetime.fromtimestamp(int(now.timestamp())//period*period,timezone.utc)
+        bucket=await session.get(UsageBucket,(tenant.org_id,start))
+        pending=await session.scalar(select(func.count()).select_from(IdempotencyRecord).where(
+            IdempotencyRecord.org_id==tenant.org_id,IdempotencyRecord.state=="PENDING"))
+        current={"period_start":start,"period_end":start+timedelta(seconds=period),
+            "admitted_operations":bucket.requests if bucket else 0,
+            "accounted_tokens_including_reservations":bucket.tokens if bucket else 0,
+            "estimated_cost_micro_including_reservations":bucket.cost_micro if bucket else 0,
+            "pending_operations":pending}
+    since=datetime(now.year,now.month,now.day,tzinfo=timezone.utc)-timedelta(days=days-1)
+    day=lambda column:func.date_trunc("day",func.timezone("UTC",column))
+    op_day=day(IdempotencyRecord.created_at).label("day")
+    ops=dict(((d.date(),(n,f)) for d,n,f in (await session.execute(
+        select(op_day,func.count(),func.count().filter(IdempotencyRecord.state=="FAILED"))
+        .where(IdempotencyRecord.org_id==tenant.org_id,IdempotencyRecord.created_at>=since)
+        .group_by(op_day))).all()))
+    event_day=day(UsageEvent.created_at).label("day")
+    usage=dict(((d.date(),rest) for d,*rest in (await session.execute(
+        select(event_day,func.coalesce(func.sum(UsageEvent.total_tokens),0),
+               func.coalesce(func.sum(UsageEvent.accounted_tokens),0),func.coalesce(func.sum(UsageEvent.estimated_cost_micro),0),
+               func.count().filter(UsageEvent.total_tokens.is_(None)))
+        .where(UsageEvent.org_id==tenant.org_id,UsageEvent.created_at>=since).group_by(event_day))).all()))
+    daily=[]
+    for offset in range(days):
+        date=(since+timedelta(days=offset)).date()
+        operations,failed=ops.get(date,(0,0))
+        reported,accounted,cost,unreported=usage.get(date,(0,0,0,0))
+        daily.append({"date":date.isoformat(),"operations":operations,"failed_operations":failed,
+            "reported_tokens":int(reported),"accounted_tokens":int(accounted),"estimated_cost_micro":int(cost),
+            "unreported_calls":unreported})
+    group=source_group(IdempotencyRecord.route).label("source")
+    tokens=(select(UsageEvent.request_id,func.sum(UsageEvent.accounted_tokens).label("tokens"),
+            func.sum(UsageEvent.estimated_cost_micro).label("cost"))
+        .where(UsageEvent.org_id==tenant.org_id,UsageEvent.created_at>=since).group_by(UsageEvent.request_id).subquery())
+    sources=[{"source":s,"operations":n,"failed_operations":f,"accounted_tokens":int(t),"estimated_cost_micro":int(c)}
+        for s,n,f,t,c in (await session.execute(select(group,func.count(),
+            func.count().filter(IdempotencyRecord.state=="FAILED"),func.coalesce(func.sum(tokens.c.tokens),0),
+            func.coalesce(func.sum(tokens.c.cost),0))
+        .outerjoin(tokens,tokens.c.request_id==IdempotencyRecord.id)
+        .where(IdempotencyRecord.org_id==tenant.org_id,IdempotencyRecord.created_at>=since)
+        .group_by(group).order_by(func.count().desc()))).all()]
+    return {"generated_at":now,"days":days,"since":since,"cost_currency":"USD","cost_is_estimate":True,
+        "policy":None if policy is None else {"revision":policy.revision,"enabled":limits["enabled"],
+            "period_seconds":limits["period_seconds"],"request_limit":limits["request_limit"],
+            "token_limit":limits["token_limit"],"cost_limit_micro":limits["cost_limit_micro"],
+            "pricing_version":(limits.get("pricing") or {}).get("version")},
+        "current_period":current,"daily":daily,"sources":sources}

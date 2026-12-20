@@ -121,6 +121,7 @@ class Conversation(Entity):
         sa.CheckConstraint("next_sequence >= 1", name="ck_conversations_sequence"),
         sa.Index("ix_conversations_owner", "org_id", "actor_kind", "actor_id", "integration_id", "channel", "created_at", "id"),
         sa.Index("ix_conversations_assistant", "org_id", "assistant_id"),
+        sa.Index("ix_conversations_activity", "org_id", "updated_at", "id"),
     )
     org_id: Mapped[UUID]
     assistant_id: Mapped[UUID]
@@ -130,6 +131,50 @@ class Conversation(Entity):
     channel: Mapped[str] = mapped_column(sa.String(32))
     next_sequence: Mapped[int] = mapped_column(sa.BigInteger(), server_default="1")
     updated_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())
+
+
+class WidgetConfig(Entity):
+    """Public embed configuration; public_id is intentionally not a secret."""
+    __tablename__ = "widget_configs"
+    __table_args__ = (
+        sa.UniqueConstraint("org_id", "id"),
+        sa.UniqueConstraint("org_id", "assistant_id"),
+        sa.ForeignKeyConstraint(["org_id", "assistant_id"], ["assistants.org_id", "assistants.id"]),
+        sa.CheckConstraint("jsonb_typeof(allowed_origins) = 'array'", name="ck_widget_configs_origins"),
+        sa.CheckConstraint("jsonb_typeof(theme) = 'object'", name="ck_widget_configs_theme"),
+        sa.CheckConstraint("citations IN ('none', 'title', 'page')", name="ck_widget_configs_citations"),
+        sa.CheckConstraint("revision >= 1", name="ck_widget_configs_revision"),
+    )
+    org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"))
+    assistant_id: Mapped[UUID]
+    issuer_id: Mapped[UUID] = mapped_column(sa.ForeignKey("users.id"))
+    public_id: Mapped[str] = mapped_column(sa.String(32), unique=True)
+    enabled: Mapped[bool] = mapped_column(server_default=sa.false())
+    allowed_origins: Mapped[list] = mapped_column(JSONB, server_default=sa.text("'[]'::jsonb"))
+    theme: Mapped[dict] = mapped_column(JSONB)
+    citations: Mapped[str] = mapped_column(sa.String(8), server_default="none")
+    revision: Mapped[int] = mapped_column(server_default="1")
+    updated_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())
+
+
+class WidgetSession(Entity):
+    """Short-lived guest credential bound to one widget, origin, visitor and conversation."""
+    __tablename__ = "widget_sessions"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["org_id", "widget_id"], ["widget_configs.org_id", "widget_configs.id"]),
+        sa.ForeignKeyConstraint(["org_id", "conversation_id"], ["conversations.org_id", "conversations.id"]),
+        sa.CheckConstraint("expires_at <= renew_until", name="ck_widget_sessions_expiry"),
+        sa.Index("ix_widget_sessions_widget", "org_id", "widget_id", "expires_at"),
+    )
+    org_id: Mapped[UUID]
+    widget_id: Mapped[UUID]
+    conversation_id: Mapped[UUID]
+    visitor_id: Mapped[str] = mapped_column(sa.String(64))
+    parent_origin: Mapped[str] = mapped_column(sa.String(300))
+    token_digest: Mapped[str] = mapped_column(sa.String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    renew_until: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))
 
 
 class Message(Entity):

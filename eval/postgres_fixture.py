@@ -14,6 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 INI = ROOT / "src" / "alembic.ini"
 
 
+def migration_head():
+    """Latest revision, so guard tests stay valid when later migrations are added."""
+    from alembic.script import ScriptDirectory
+    return ScriptDirectory.from_config(Config(str(INI))).get_current_head()
+
+
 def docker(*args, env=None, stdin=None):
     return subprocess.check_output(["docker", *args], env=env, input=stdin, text=True).strip()
 

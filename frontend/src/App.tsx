@@ -5,6 +5,7 @@ import type { Identity } from './session'
 import { KnowledgeWorkspace } from './KnowledgeWorkspace'
 import { AssistantWorkspace } from './AssistantWorkspace'
 import { IntegrationWorkspace } from './IntegrationWorkspace'
+import { ConversationsWorkspace, UsageWorkspace } from './InsightsWorkspace'
 
 const copy = {
   en: {
@@ -20,7 +21,7 @@ const copy = {
     ready: 'Your workspace is ready', readyHint: 'You are signed in to the organization below.',
     role: 'Your role', name: 'Organization name', slug: 'Workspace identifier',
     next: 'What’s next', nextHint: 'Manage documents, configure an assistant and test its saved answers in the playground.',
-    knowledge: 'Knowledge bases', assistants: 'Assistants', playground: 'Playground', integration: 'Integration', soon: 'Coming soon',
+    knowledge: 'Knowledge bases', assistants: 'Assistants', playground: 'Playground', integration: 'Integration', conversations: 'Conversations', usage: 'Usage', soon: 'Coming soon',
     session: 'You stay signed in on this browser until you sign out or the session expires (7 days).',
     footer: 'SANAD · GROUNDED AI WORKSPACE', choose: 'Choose your organization', home: 'Overview',
     pillars: ['Grounded answers', 'Arabic & English', 'Every source cited'],
@@ -41,7 +42,7 @@ const copy = {
     ready: 'مساحة عملك جاهزة', readyHint: 'أنت مسجّل الدخول إلى الشركة الموضّحة أدناه.',
     role: 'دورك', name: 'اسم الشركة', slug: 'معرّف مساحة العمل',
     next: 'الخطوة القادمة', nextHint: 'أدِر المستندات واضبط مساعدًا واختبر إجاباته المحفوظة في تجربة المحادثة.',
-    knowledge: 'قواعد المعرفة', assistants: 'المساعدون', playground: 'تجربة المحادثة', integration: 'الربط', soon: 'قريبًا',
+    knowledge: 'قواعد المعرفة', assistants: 'المساعدون', playground: 'تجربة المحادثة', integration: 'الربط', conversations: 'المحادثات', usage: 'الاستهلاك', soon: 'قريبًا',
     session: 'تظل مسجّل الدخول على هذا المتصفح حتى تسجّل الخروج أو تنتهي الجلسة (7 أيام).',
     footer: 'سَنَد · مساحة ذكاء اصطناعي موثّقة', choose: 'اختر شركتك', home: 'نظرة عامة',
     pillars: ['إجابات من مستنداتك', 'عربي وإنجليزي', 'لكل إجابة مصدر'],
@@ -67,7 +68,7 @@ export function App() {
   // settles we show a neutral splash, never the sign-in form (no login flash).
   const [restoring, setRestoring] = useState(true)
   const [message, setMessage] = useState<Message | null>(null)
-  const [view, setView] = useState<'home' | 'knowledge' | 'assistants' | 'playground' | 'integration'>('home')
+  const [view, setView] = useState<'home' | 'knowledge' | 'assistants' | 'playground' | 'integration' | 'conversations' | 'usage'>('home')
   const request = useRef(0)
   const selected = account?.memberships.find(o => o.id === orgId)
 
@@ -158,7 +159,7 @@ export function App() {
       </form><p className="privacy"><Icon name="lock" />{t.session}</p></div></section>
   </main>
 
-  const sections = { home: t.home, knowledge: t.knowledge, assistants: t.assistants, playground: t.playground, integration: t.integration }
+  const sections = { home: t.home, knowledge: t.knowledge, assistants: t.assistants, playground: t.playground, integration: t.integration, conversations: t.conversations, usage: t.usage }
   const playgroundBlocked = !selected || selected.role === 'VIEWER'
   const integrationBlocked = !selected || !['OWNER', 'ADMIN'].includes(selected.role)
   return <div className="dashboard">
@@ -170,6 +171,8 @@ export function App() {
         <button disabled={!selected} aria-current={view==='assistants'?'page':undefined} onClick={()=>setView('assistants')}><Icon name="bot" />{t.assistants}</button>
         <button disabled={playgroundBlocked} aria-current={view==='playground'?'page':undefined} onClick={()=>setView('playground')}><Icon name="chat" />{t.playground}</button>
         <button disabled={integrationBlocked} aria-current={view==='integration'?'page':undefined} onClick={()=>setView('integration')}><Icon name="key" />{t.integration}</button>
+        <button disabled={integrationBlocked} aria-current={view==='conversations'?'page':undefined} onClick={()=>setView('conversations')}><Icon name="history" />{t.conversations}</button>
+        <button disabled={integrationBlocked} aria-current={view==='usage'?'page':undefined} onClick={()=>setView('usage')}><Icon name="chart" />{t.usage}</button>
       </nav>
       {account && <div className="sidebar-user"><span className="avatar" aria-hidden="true">{account.email.slice(0, 1).toUpperCase()}</span>
         <span dir="ltr">{account.email}</span></div>}
@@ -188,6 +191,11 @@ export function App() {
               {selected ? view === 'knowledge' ? <KnowledgeWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
                 locale={locale} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
                 view === 'integration' ? <IntegrationWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
+                  locale={locale} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
+                (view === 'conversations' || view === 'usage') && integrationBlocked ? <section className="card empty"><p>{t.denied}</p></section> :
+                view === 'conversations' ? <ConversationsWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
+                  locale={locale} me={account?.id} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
+                view === 'usage' ? <UsageWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
                   locale={locale} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
                 view==='assistants'||view==='playground' ? <AssistantWorkspace key={`${selected.id}:${selected.role}:${view}`} session={session} organization={selected}
                   locale={locale} initialPlayground={view==='playground'} onFailure={error=>{if(error instanceof ApiError&&error.status===401)fail(error,false)}}/> :
@@ -246,6 +254,8 @@ const paths: Record<string, string> = {
   lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
   spark: 'M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M18 6l-2.5 2.5M8.5 15.5 6 18',
   doc: 'M7 3h7l4 4v14H7zM14 3v4h4',
+  history: 'M3 12a9 9 0 1 0 3-6.7M3 4v4h4M12 7.5V12l3 2',
+  chart: 'M4 20V4M4 20h16M8 16v-4M12 16V8M16 16v-6',
   key: 'M14.5 9.5a4.5 4.5 0 1 1-1.3-3.2 4.5 4.5 0 0 1 1.3 3.2zM13.2 12.7 21 20.5M17.5 17l2-2M15 14.5l2-2',
 }
 function Icon({ name }: { name: keyof typeof paths }) {

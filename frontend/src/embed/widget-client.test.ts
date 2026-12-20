@@ -1,0 +1,102 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { WidgetClient, WidgetError } from './widget-client'
+import { isInit, widgetIdFrom } from './handshake'
+
+const token = (c: string) => `mr_ws_${c.repeat(43)}`
+const conv = '00000000-0000-4000-8000-000000000001'
+const msg = '00000000-0000-4000-8000-000000000002'
+const config = { name: 'Nour', welcome_message: 'Hi', primary_color: '#123456', position: 'left', language: 'ar', citations: 'title' }
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
+const session = (t = token('a'), expires_in = 900) => json({ session_token: t, expires_in, conversation_id: conv, config }, 201)
+const answer = { conversation_id: conv, message_id: msg, status: 'answered', answer: 'Sunday', sources: [{ document_name: 'faq.pdf', page: 2 }] }
+afterEach(() => vi.useRealTimers())
+
+it('opens with the browser-verified parent origin and never sends credentials or storage', async () => {
+  const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(session())
+  const client = new WidgetClient('w_demo01', 'https://shop.example.com', transport)
+  expect(await client.open()).toMatchObject({ name: 'Nour', language: 'ar', position: 'left' })
+  const [url, init] = transport.mock.calls[0]
+  expect(url).toBe('/api/v1/widget/session')
+  expect(JSON.parse(init!.body as string)).toEqual({ widget_id: 'w_demo01', parent_origin: 'https://shop.example.com' })
+  expect(init!.credentials).toBe('omit')
+  expect(init!.headers).not.toHaveProperty('Authorization')
+  expect(client.conversationId).toBe(conv)
+  client.end()
+})
+
+it('rejects malformed session, config and replies', async () => {
+  for (const bad of [{ session_token: 'mr_live_x' }, { session_token: token('a'), expires_in: 900, conversation_id: conv, config: { ...config, primary_color: 'red' } }]) {
+    const client = new WidgetClient('w_demo01', 'https://a.com', vi.fn<typeof fetch>().mockResolvedValueOnce(json(bad, 201)))
+    await expect(client.open()).rejects.toMatchObject({ status: 502 })
+  }
+  const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(session()).mockResolvedValueOnce(json({ ...answer, sources: [{ text: 'excerpt' }] }))
+  const client = new WidgetClient('w_demo01', 'https://a.com', transport)
+  await client.open()
+  await expect(client.chat('q', 'm1')).rejects.toMatchObject({ status: 502 })
+  client.end()
+})
+
+it('sends the bearer token, keeps one message id and renews once after a 401', async () => {
+  const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(session(token('a')))
+    .mockResolvedValueOnce(json({ error: { code: 'invalid_session' } }, 401))
+    .mockResolvedValueOnce(json({ session_token: token('b'), expires_in: 900, conversation_id: conv }))
+    .mockResolvedValueOnce(json(answer))
+  const client = new WidgetClient('w_demo01', 'https://a.com', transport)
+  await client.open()
+  expect((await client.chat(' When? ', 'm-1')).sources).toEqual([{ document_name: 'faq.pdf', page: 2 }])
+  const calls = transport.mock.calls.map(([url, init]) => [url, (init!.headers as Record<string, string>).Authorization ?? null, init!.body ?? null])
+  expect(calls[1]).toEqual(['/api/v1/widget/chat', `Bearer ${token('a')}`, JSON.stringify({ message: 'When?', client_message_id: 'm-1' })])
+  expect(calls[2]).toEqual(['/api/v1/widget/session/refresh', `Bearer ${token('a')}`, null])
+  expect(calls[3]).toEqual(['/api/v1/widget/chat', `Bearer ${token('b')}`, JSON.stringify({ message: 'When?', client_message_id: 'm-1' })])
+  client.end()
+})
+
+it('reports an ended session when renewal fails and maps server codes', async () => {
+  const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(session())
+    .mockResolvedValueOnce(json({ error: { code: 'session_expired' } }, 401))
+    .mockResolvedValueOnce(json({ error: { code: 'session_expired' } }, 401))
+  const client = new WidgetClient('w_demo01', 'https://a.com', transport)
+  await client.open()
+  await expect(client.chat('q', 'm1')).rejects.toEqual(new WidgetError(401, 'session_ended'))
+  expect(client.active).toBe(false)
+  const busy = new WidgetClient('w_demo01', 'https://a.com', vi.fn<typeof fetch>().mockResolvedValueOnce(json({ error: { code: 'rate_limited' } }, 429)))
+  await expect(busy.open()).rejects.toMatchObject({ status: 429, code: 'rate_limited' })
+  const offline = new WidgetClient('w_demo01', 'https://a.com', vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('Failed')))
+  await expect(offline.open()).rejects.toMatchObject({ status: 0, code: 'network_error' })
+})
+
+it('renews before expiry on a timer, sharing one in-flight refresh', async () => {
+  vi.useFakeTimers()
+  const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(session(token('a'), 120))
+    .mockResolvedValue(json({ session_token: token('c'), expires_in: 900, conversation_id: conv }))
+  const client = new WidgetClient('w_demo01', 'https://a.com', transport)
+  await client.open()
+  await vi.advanceTimersByTimeAsync(59_000)
+  expect(transport).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(transport).toHaveBeenCalledTimes(2)
+  expect(String(transport.mock.calls[1][0])).toContain('session/refresh')
+  client.end()
+})
+
+it('validates input locally before any request', async () => {
+  const transport = vi.fn<typeof fetch>()
+  expect(() => new WidgetClient('nope', 'https://a.com', transport)).toThrow()
+  const client = new WidgetClient('w_demo01', 'https://a.com', transport)
+  await expect(client.chat('q', 'm1')).rejects.toMatchObject({ code: 'session_ended' })
+  await expect(client.chat(' ', 'm1')).rejects.toMatchObject({ status: 422 })
+  await expect(client.chat('q', 'bad id/')).rejects.toMatchObject({ status: 422 })
+  expect(transport).not.toHaveBeenCalled()
+})
+
+it('accepts INIT only once-shaped, from the real parent, and reads a valid widget id', () => {
+  const parent = {}
+  const ok = { data: { type: 'SANAD_INIT', v: 1 }, source: parent, origin: 'https://shop.example.com' }
+  expect(isInit(ok, parent)).toBe(true)
+  expect(isInit({ ...ok, source: {} }, parent)).toBe(false)
+  expect(isInit({ ...ok, origin: 'null' }, parent)).toBe(false)
+  expect(isInit({ ...ok, data: { type: 'SANAD_INIT', v: 1, parent_origin: 'https://evil.com' } }, parent)).toBe(false)
+  expect(isInit({ ...ok, data: 'SANAD_INIT' }, parent)).toBe(false)
+  expect(widgetIdFrom('?widget=w_demo01&lang=ar')).toBe('w_demo01')
+  expect(widgetIdFrom('?widget=<script>')).toBeNull()
+})

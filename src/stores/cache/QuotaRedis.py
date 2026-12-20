@@ -13,6 +13,12 @@ redis.call('EXPIRE',KEYS[1],tonumber(ARGV[15])+3600)
 return 0
 """
 
+HIT = """
+local n = redis.call('INCR',KEYS[1])
+if n == 1 then redis.call('EXPIRE',KEYS[1],tonumber(ARGV[1])) end
+return n
+"""
+
 
 class QuotaRedis:
     def __init__(self, settings):
@@ -30,6 +36,11 @@ class QuotaRedis:
             limits.concurrency_limit, limits.rate_limit, limits.actor_rate_limit,
             limits.max_request_tokens, limits.max_request_cost_micro, limits.period_seconds]
         return await asyncio.wait_for(self.client.eval(RESERVE,1,f"mr:v1:quota:{org_id}",*args),1)
+
+    async def hit(self, key, window):
+        """Fixed-window counter for cheap guest admission limits; returns the new count."""
+        await self.verify()
+        return await asyncio.wait_for(self.client.eval(HIT,1,key,int(window)),1)
 
     async def touch(self):
         await self.verify()
