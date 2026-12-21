@@ -30,6 +30,35 @@ class AssistantReadTool(Entity):
     config: Mapped[dict] = mapped_column(JSONB)
 
 
+class OrgTool(Entity):
+    __tablename__ = "org_tools"
+    __table_args__ = (
+        sa.UniqueConstraint("org_id", "id"),
+        sa.UniqueConstraint("org_id", "name"),
+        sa.CheckConstraint("revision > 0", name="ck_org_tools_revision"),
+        sa.CheckConstraint("name ~ '^[a-z][a-z0-9_]{0,63}$'", name="ck_org_tools_name"),
+    )
+    org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"))
+    name: Mapped[str] = mapped_column(sa.String(64))
+    description: Mapped[str] = mapped_column(sa.String(500))
+    enabled: Mapped[bool] = mapped_column(server_default=sa.false())
+    revision: Mapped[int] = mapped_column(server_default="1")
+    definition: Mapped[dict] = mapped_column(JSONB)
+
+
+class AssistantToolGrant(Entity):
+    __tablename__ = "assistant_tool_grants"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["org_id", "assistant_id"], ["assistants.org_id", "assistants.id"]),
+        sa.ForeignKeyConstraint(["org_id", "tool_id"], ["org_tools.org_id", "org_tools.id"]),
+        sa.UniqueConstraint("org_id", "assistant_id", "tool_id"),
+        sa.Index("ix_assistant_tool_grants_tool", "org_id", "tool_id"),
+    )
+    org_id: Mapped[UUID]
+    assistant_id: Mapped[UUID]
+    tool_id: Mapped[UUID]
+
+
 class UsagePolicy(Base):
     __tablename__ = "usage_policies"
     org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"), primary_key=True)

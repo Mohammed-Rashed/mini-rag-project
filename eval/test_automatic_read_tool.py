@@ -2,6 +2,7 @@
 import os
 import asyncio
 import unittest
+from postgres_fixture import migration_head
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, patch
 from types import SimpleNamespace
@@ -203,7 +204,7 @@ class AutomaticReadToolTests(ReadToolTests):
         self.assertEqual(self.ask().status_code,200)
         with self.assertRaisesRegex(Exception,"Refusing to discard message tool evidence"):
             self.migrate(command.downgrade,"0018")
-        self.assertEqual(self.sql("SELECT version_num FROM alembic_version"),"0019")
+        self.assertEqual(self.sql("SELECT version_num FROM alembic_version"),migration_head())  # refused downgrade rolls back to head
         self.assertEqual(self.sql("SELECT count(*) FROM messages WHERE tool_results <> '[]'::jsonb"),"1")
 
 

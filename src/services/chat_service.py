@@ -105,7 +105,8 @@ class WidgetAccess(AssistantAccess):
         pass  # Guest sessions expire by time; no per-use write is needed.
 
 
-async def resolve_dashboard(session, tenant, token, assistant_id, *, lock=False):
+async def resolve_member(session, tenant, token, *, lock=False):
+    """Revalidate the dashboard session and membership, then bind the tenant (shared with EXT-01.3)."""
     await session.execute(text("RESET ROLE"))
     user = await authenticate(session,token)
     if user.id != tenant.user_id:
@@ -125,6 +126,11 @@ async def resolve_dashboard(session, tenant, token, assistant_id, *, lock=False)
         if locked is None:
             raise HTTPException(409,"Access changed")
     await bind_tenant(session,current)
+    return current
+
+
+async def resolve_dashboard(session, tenant, token, assistant_id, *, lock=False):
+    current = await resolve_member(session, tenant, token, lock=lock)
     query=AssistantRepository(session,current.org_id).visible().where(Assistant.id==assistant_id)
     if lock:
         query=query.with_for_update(read=True,of=[Assistant,KnowledgeBase])
@@ -164,6 +170,11 @@ class ChatService:
         # Explicit first-stage execution; no prompt parsing or second agent engine.
         from services.assistant_read_tool import execute
         return await execute(self,tenant,token,assistant_id,usage_ticket)
+
+    async def preview_tool(self,tenant,token,tool_id,body,*,usage_ticket):
+        # EXT-01.3.A explicit catalog preview; same egress, ledger and replay guards as chat.
+        from services.tool_catalog import preview
+        return await preview(self,tenant,token,tool_id,body,usage_ticket)
 
     async def answer(self, secret, body, *, usage_ticket=None):
         async with self.sessions() as session:

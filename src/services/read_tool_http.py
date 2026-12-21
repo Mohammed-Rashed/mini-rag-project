@@ -6,7 +6,7 @@ import re
 import socket
 from dataclasses import dataclass, field
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpcore
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
@@ -25,16 +25,21 @@ class ReadToolConfig(BaseModel):
     @field_validator("url")
     @classmethod
     def fixed_https(cls,value):
-        if any(ord(char)<33 or ord(char)>126 for char in value):
-            raise ValueError("Endpoint must contain only printable ASCII without whitespace")
-        parsed=urlsplit(value)
-        host=parsed.hostname or ""
-        if (parsed.scheme!="https" or parsed.username is not None or parsed.password is not None or
-            parsed.port not in (None,443) or parsed.query or parsed.fragment or not value.isascii() or
-            not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}",host) or
-            not re.fullmatch(r"/[A-Za-z0-9/_~.\-]*",parsed.path or "/") or ".." in (parsed.path or "/")):
-            raise ValueError("Expected a fixed approved HTTPS endpoint without parameters")
-        return "https://"+host+(parsed.path or "/")
+        return fixed_https_url(value)
+
+
+def fixed_https_url(value):
+    """Shared by phase-1 approvals and the EXT-01.3 catalog: a fixed public HTTPS endpoint."""
+    if any(ord(char)<33 or ord(char)>126 for char in value):
+        raise ValueError("Endpoint must contain only printable ASCII without whitespace")
+    parsed=urlsplit(value)
+    host=parsed.hostname or ""
+    if (parsed.scheme!="https" or parsed.username is not None or parsed.password is not None or
+        parsed.port not in (None,443) or parsed.query or parsed.fragment or not value.isascii() or
+        not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}",host) or
+        not re.fullmatch(r"/[A-Za-z0-9/_~.\-]*",parsed.path or "/") or ".." in (parsed.path or "/")):
+        raise ValueError("Expected a fixed approved HTTPS endpoint without parameters")
+    return "https://"+host+(parsed.path or "/")
 
 
 class ServiceInfo(BaseModel):
@@ -110,6 +115,10 @@ class PinnedBackend(httpcore.AnyIOBackend):
         return await super().connect_tcp(self.ip,port,timeout,local_address,socket_options)
 
 
+def reject_constant(value):
+    raise ValueError("Non-standard JSON constant")
+
+
 def unique_object(pairs):
     result={}
     for key,value in pairs:
@@ -121,7 +130,22 @@ def unique_object(pairs):
 
 class ServiceInfoReader:
     async def read(self,config,settings,secret):
+        try:
+            data=await JsonReader().read(config,settings,secret)
+            return ServiceInfo.model_validate(data)
+        except QuotaError:
+            raise
+        except Exception:
+            raise QuotaError(502,"tool_invalid_response") from None
+
+
+class JsonReader:
+    """One pinned GET of a fixed endpoint; query values must already be validated/declared."""
+    async def read(self,config,settings,secret,query=()):
         host=approved_host(config,settings)
+        url=config.url+("?"+urlencode(list(query)) if query else "")
+        if len(url)>4096:
+            raise QuotaError(422,"tool_arguments_invalid")
         try:
             async with asyncio.timeout(config.timeout_seconds):
                 ip=await resolve_public(host)
@@ -130,7 +154,7 @@ class ServiceInfoReader:
                     headers.append((b"Authorization",("Bearer "+secret.token.get_secret_value()).encode("ascii")))
                 async with httpcore.AsyncConnectionPool(network_backend=PinnedBackend(host,ip),
                     retries=0,max_connections=1,max_keepalive_connections=0,http2=False) as pool:
-                    async with pool.stream("GET",config.url,headers=headers,extensions={"timeout":dict.fromkeys(("connect","read","write","pool"),config.timeout_seconds)}) as response:
+                    async with pool.stream("GET",url,headers=headers,extensions={"timeout":dict.fromkeys(("connect","read","write","pool"),config.timeout_seconds)}) as response:
                         values={}
                         if response.status!=200 or sum(len(k)+len(v) for k,v in response.headers)>8192:
                             raise QuotaError(502,"tool_upstream_error")
@@ -149,7 +173,7 @@ class ServiceInfoReader:
                             if len(data)+len(block)>config.max_response_bytes:
                                 raise ValueError()
                             data.extend(block)
-                return ServiceInfo.model_validate(json.loads(data.decode("utf-8"),object_pairs_hook=unique_object))
+                return json.loads(data.decode("utf-8"),object_pairs_hook=unique_object,parse_constant=reject_constant)
         except (QuotaError,asyncio.CancelledError):
             raise
         except TimeoutError:
