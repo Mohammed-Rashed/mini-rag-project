@@ -6,18 +6,20 @@ import type { Assistant } from './assistant-api'
 import { CodeBlock } from './CodeBlock'
 import { errorText, useMutation } from './KnowledgeWorkspace'
 import type { integrationCopy } from './integration-copy'
-import { installSnippet, originList, WidgetAdminApi } from './widget-admin-api'
+import { costCap, dollars, installSnippet, messageCap, originList, WidgetAdminApi } from './widget-admin-api'
+import { money } from './insights-api'
 import type { WidgetSettings } from './widget-admin-api'
 
 type Labels = typeof integrationCopy.en
 type Form = { enabled: boolean; origins: string; name: string; welcome: string; color: string; position: 'right' | 'left';
-  citations: 'none' | 'title' | 'page' }
+  citations: 'none' | 'title' | 'page'; dailyMessages: string; dailyCost: string }
 
 function formFrom(value: WidgetSettings | null, assistant?: Assistant): Form {
   return value ? { enabled: value.enabled, origins: value.allowed_origins.join('\n'), name: value.theme.name,
-      welcome: value.theme.welcome_message, color: value.theme.primary_color, position: value.theme.position, citations: value.citations }
+      welcome: value.theme.welcome_message, color: value.theme.primary_color, position: value.theme.position, citations: value.citations,
+      dailyMessages: value.daily_message_limit === null ? '' : String(value.daily_message_limit), dailyCost: dollars(value.daily_cost_limit_micro) }
     : { enabled: false, origins: '', name: (assistant?.name || 'Support').slice(0, 60), welcome: '', color: '#0e7490',
-      position: 'right', citations: 'none' }
+      position: 'right', citations: 'none', dailyMessages: '500', dailyCost: '' }
 }
 
 export function testPage(snippet: string) {
@@ -47,6 +49,7 @@ export function WidgetPanel({ session, organization, assistants, locale, t, onFa
   const [revision, setRevision] = useState(0)
   const [confirming, setConfirming] = useState(false)
   const [revoked, setRevoked] = useState<number | null>(null)
+  const [budgetError, setBudgetError] = useState(false)
   const mutation = useMutation(onFailure)
 
   useEffect(() => {
@@ -68,8 +71,12 @@ export function WidgetPanel({ session, organization, assistants, locale, t, onFa
   function save(event: FormEvent) {
     event.preventDefault()
     if (settings === undefined || !assistantId) return
+    const daily_message_limit = messageCap(form.dailyMessages), daily_cost_limit_micro = costCap(form.dailyCost)
+    if (daily_message_limit === undefined || daily_cost_limit_micro === undefined) { setBudgetError(true); return }
+    setBudgetError(false)
     void mutation.run(signal => api.save(assistantId, settings?.revision ?? 0, {
       enabled: form.enabled, allowed_origins: originList(form.origins), citations: form.citations,
+      daily_message_limit, daily_cost_limit_micro,
       theme: { name: form.name.trim(), welcome_message: form.welcome.trim(), primary_color: form.color, position: form.position },
     }, signal), value => { setSettings(value); setForm(formFrom(value)) }, t.widgetSaved)
   }
@@ -121,6 +128,24 @@ export function WidgetPanel({ session, organization, assistants, locale, t, onFa
           </div>
           <label htmlFor="widget-welcome">{t.widgetWelcome}</label>
           <textarea id="widget-welcome" dir="auto" rows={2} maxLength={300} value={form.welcome} onChange={e => set('welcome', e.target.value)} />
+          <fieldset className="widget-budget">
+            <legend>{t.widgetBudget}</legend>
+            <p className="muted small">{t.widgetBudgetHint}</p>
+            <div className="settings-grid">
+              <div><label htmlFor="widget-daily-messages">{t.widgetDailyMessages}</label>
+                <input id="widget-daily-messages" inputMode="numeric" dir="ltr" placeholder={t.widgetNoCap} value={form.dailyMessages}
+                  aria-invalid={budgetError && messageCap(form.dailyMessages) === undefined}
+                  onChange={e => set('dailyMessages', e.target.value)} /></div>
+              <div><label htmlFor="widget-daily-cost">{t.widgetDailyCost}</label>
+                <input id="widget-daily-cost" inputMode="decimal" dir="ltr" placeholder={t.widgetNoCap} value={form.dailyCost}
+                  aria-invalid={budgetError && costCap(form.dailyCost) === undefined}
+                  onChange={e => set('dailyCost', e.target.value)} /></div>
+            </div>
+            {budgetError && <p role="alert" className="alert">{t.widgetBudgetInvalid}</p>}
+            {settings && <p className="muted small" role="status">{t.widgetToday} {settings.today.messages}
+              {settings.daily_message_limit !== null && ` / ${settings.daily_message_limit}`} · {money(settings.today.cost_micro, locale)}
+              {settings.daily_cost_limit_micro !== null && ` / ${money(settings.daily_cost_limit_micro, locale)}`}</p>}
+          </fieldset>
           <div className="row-actions">
             <button className="primary">{settings === null ? t.widgetCreate : t.widgetSave}</button>
             {settings && !confirming && <button type="button" className="danger" onClick={() => { mutation.reset(); setRevoked(null); setConfirming(true) }}>{t.widgetRevoke}</button>}

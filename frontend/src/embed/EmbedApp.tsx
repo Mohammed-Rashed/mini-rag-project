@@ -13,6 +13,7 @@ function problem(error: unknown, t: EmbedLabels) {
   if (!(error instanceof WidgetError)) return t.failed
   if (error.status === 0) return t.offline
   if (error.code === 'session_limit_reached') return t.limit
+  if (error.code === 'widget_daily_limit') return t.daily
   if (error.status === 429 || error.status === 503) return t.busy
   if (error.status === 401) return t.ended
   return t.failed

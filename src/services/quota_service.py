@@ -2,14 +2,14 @@
 import hashlib
 import hmac
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 from fastapi import HTTPException
 from sqlalchemy import func, select, update, null
 from sqlalchemy.dialects.postgresql import insert
 from db.tenant import bind_tenant
-from models.relational import UsagePolicy, UsageBucket, IdempotencyRecord, UsageEvent
+from models.relational import UsagePolicy, UsageBucket, IdempotencyRecord, UsageEvent, WidgetConfig, WidgetUsageDay
 from services.usage_policy import UsageLimits
 from stores.cache.QuotaRedis import QuotaRedis
 
@@ -96,7 +96,28 @@ class QuotaService:
             IdempotencyRecord.state!="PENDING",IdempotencyRecord.expires_at<=func.clock_timestamp()).values(response=null()))
         return len(expired)
 
-    async def reserve(self, org_id, actor, route, key, payload, stamp, *, rate_scope=None):
+    async def widget_day(self, session, org_id, widget_id, timestamp, limits):
+        """EXT-09.A: lock today's (UTC) counter for this widget and check its caps before any work.
+
+        Runs inside the reservation transaction, after the org policy row lock, so concurrent
+        reservations for one org (and therefore one widget) are serialized. Pending reservations
+        count at their reserved maximum cost, exactly like the org bucket."""
+        caps = (await session.execute(select(WidgetConfig.daily_message_limit, WidgetConfig.daily_cost_limit_micro)
+            .where(WidgetConfig.org_id==org_id,WidgetConfig.id==widget_id))).one_or_none()
+        if caps is None:
+            raise QuotaError(401,"widget_session_invalid")
+        day = timestamp.astimezone(timezone.utc).date()
+        await session.execute(insert(WidgetUsageDay).values(org_id=org_id,widget_id=widget_id,day=day)
+            .on_conflict_do_nothing(index_elements=["widget_id","day"]))
+        row = await session.scalar(select(WidgetUsageDay).where(WidgetUsageDay.widget_id==widget_id,
+            WidgetUsageDay.day==day).with_for_update())
+        messages, cost = caps
+        if (messages is not None and row.messages+1>messages) or (
+                cost is not None and row.cost_micro+limits.max_request_cost_micro>cost):
+            raise QuotaError(429,"widget_daily_limit")
+        return row
+
+    async def reserve(self, org_id, actor, route, key, payload, stamp, *, rate_scope=None, widget_id=None):
         actor_hash, key_hash, payload_hash = map(self.fingerprint,(actor,key,payload))
         rate_hash=self.fingerprint(actor if rate_scope is None else rate_scope)
         # Commit recovery independently: a subsequent rejected admission must not undo it.
@@ -135,6 +156,8 @@ class QuotaService:
                 rate = await session.scalar(select(func.count()).select_from(recent.subquery()))
                 actor_rate = await session.scalar(select(func.count()).select_from(recent.where(
                     IdempotencyRecord.context["rate_scope"].astext==rate_hash).subquery()))
+                # Widget caps are checked before the org counters so a refused widget message spends nothing.
+                widget_day = await self.widget_day(session,org_id,widget_id,timestamp,limits) if widget_id is not None else None
                 try:
                     result = await self.control.reserve(org_id,[bucket.requests,bucket.tokens,bucket.cost_micro,pending,rate,actor_rate],limits)
                 except Exception:
@@ -146,12 +169,17 @@ class QuotaService:
                 bucket.requests += 1
                 bucket.tokens += limits.max_request_tokens
                 bucket.cost_micro += limits.max_request_cost_micro
+                context={"stamp":stamp,"pricing":limits.pricing.model_dump(),"rate_scope":rate_hash}
+                if widget_day is not None:
+                    widget_day.messages += 1
+                    widget_day.cost_micro += limits.max_request_cost_micro
+                    context["widget_budget"]={"widget_id":str(widget_id),"day":widget_day.day.isoformat()}
                 record = IdempotencyRecord(id=uuid4(),created_at=timestamp,org_id=org_id,actor_scope=actor_hash,route=route,
                     key_digest=key_hash,payload_hash=payload_hash,period_start=start,
                     lease_until=timestamp+timedelta(seconds=getattr(self.settings,"USAGE_LEASE_SECONDS",600)),
                     expires_at=timestamp+timedelta(seconds=getattr(self.settings,"USAGE_REPLAY_SECONDS",86400)),
                     reserved_tokens=limits.max_request_tokens,reserved_cost_micro=limits.max_request_cost_micro,
-                    context={"stamp":stamp,"pricing":limits.pricing.model_dump(),"rate_scope":rate_hash})
+                    context=context)
                 session.add(record)
                 await session.flush()
                 ticket = UsageTicket(self,record)
@@ -174,6 +202,13 @@ class QuotaService:
         bucket = await session.get(UsageBucket,(org_id,record.period_start))
         bucket.tokens += tokens-record.reserved_tokens
         bucket.cost_micro += cost-record.reserved_cost_micro
+        budget = record.context.get("widget_budget")
+        if budget:
+            # Settle the widget day the request was admitted on (like period_start for the org bucket).
+            day = await session.scalar(select(WidgetUsageDay).where(WidgetUsageDay.widget_id==UUID(budget["widget_id"]),
+                WidgetUsageDay.day==date.fromisoformat(budget["day"])).with_for_update())
+            if day is not None:
+                day.cost_micro += cost-record.reserved_cost_micro
         record.response = reply
         record.state = "COMPLETED" if reply["status"]<400 else "FAILED"
         if tokens>record.reserved_tokens or cost>record.reserved_cost_micro:

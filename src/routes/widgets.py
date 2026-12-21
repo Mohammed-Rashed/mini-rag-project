@@ -4,13 +4,13 @@ from typing import Literal, Optional
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from db.session import get_session
 from db.tenant import bind_tenant
 from helpers.origins import normalize_origin
-from models.relational import WidgetConfig, WidgetSession
+from models.relational import WidgetConfig, WidgetSession, WidgetUsageDay
 from repositories.assistant_repository import AssistantRepository
 from routes.auth import PrivateValidationRoute, tenant_context
 from routes.projects import require_writable
@@ -20,6 +20,8 @@ from services.widget_service import new_public_id
 router = APIRouter(prefix="/api/v1/organizations/{org_id}/assistants/{assistant_id}/widget", tags=["widget"],
                    route_class=PrivateValidationRoute)
 TEXT = r"^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$"
+# EXT-09.A: new widgets start with a daily message cap; admins can raise, lower or clear it.
+DEFAULT_DAILY_MESSAGES = 500
 
 
 class WidgetTheme(BaseModel):
@@ -37,6 +39,9 @@ class UpdateWidget(BaseModel):
     allowed_origins: Optional[list[str]] = Field(default=None, max_length=20)
     theme: Optional[WidgetTheme] = None
     citations: Optional[Literal["none", "title", "page"]] = None
+    # Omitted keeps the current cap; an explicit null removes it (org limits still apply).
+    daily_message_limit: Optional[int] = Field(default=None, ge=1, le=1_000_000, strict=True)
+    daily_cost_limit_micro: Optional[int] = Field(default=None, ge=1, le=1_000_000_000_000, strict=True)
 
     @field_validator("allowed_origins")
     @classmethod
@@ -53,10 +58,17 @@ class UpdateWidget(BaseModel):
         return normalized
 
 
-def serialize(value):
+async def serialize(session, value):
+    # Today's usage is read-only here: config edits never reset it.
+    day = await session.scalar(select(func.timezone("UTC", func.now())))
+    usage = await session.scalar(select(WidgetUsageDay).where(WidgetUsageDay.widget_id == value.id,
+                                                              WidgetUsageDay.day == day.date()))
     return {"id": value.id, "assistant_id": value.assistant_id, "public_id": value.public_id, "enabled": value.enabled,
             "allowed_origins": value.allowed_origins, "theme": value.theme, "citations": value.citations,
-            "revision": value.revision, "created_at": value.created_at, "updated_at": value.updated_at}
+            "revision": value.revision, "created_at": value.created_at, "updated_at": value.updated_at,
+            "daily_message_limit": value.daily_message_limit, "daily_cost_limit_micro": value.daily_cost_limit_micro,
+            "today": {"day": day.date().isoformat(), "messages": usage.messages if usage else 0,
+                      "cost_micro": usage.cost_micro if usage else 0}}
 
 
 async def context(assistant_id: UUID, tenant=Depends(tenant_context), session: AsyncSession = Depends(get_session)):
@@ -83,7 +95,7 @@ async def get_widget(response: Response, ctx=Depends(context)):
     value = await current(session, tenant, assistant_id)
     if value is None:
         raise HTTPException(404, "Widget not configured")
-    return serialize(value)
+    return await serialize(session, value)
 
 
 @router.patch("", dependencies=[Depends(require_writable)])
@@ -99,7 +111,7 @@ async def save_widget(body: UpdateWidget, response: Response, ctx=Depends(contex
     if value is None:
         value = WidgetConfig(org_id=tenant.org_id, assistant_id=assistant_id, issuer_id=tenant.user_id,
             public_id=new_public_id(), enabled=False, allowed_origins=[], citations="none", revision=1,
-            theme=WidgetTheme(name=assistant.name[:60]).model_dump())
+            theme=WidgetTheme(name=assistant.name[:60]).model_dump(), daily_message_limit=DEFAULT_DAILY_MESSAGES)
         session.add(value)
     else:
         value.revision += 1
@@ -111,6 +123,9 @@ async def save_widget(body: UpdateWidget, response: Response, ctx=Depends(contex
             setattr(value, name, getattr(body, name))
     if body.theme is not None:
         value.theme = body.theme.model_dump()
+    for name in ("daily_message_limit", "daily_cost_limit_micro"):
+        if name in body.model_fields_set:
+            setattr(value, name, getattr(body, name))
     if value.enabled and not value.allowed_origins:
         raise HTTPException(422, "Add at least one allowed origin before enabling the widget")
     if value.enabled and assistant.status != "PUBLISHED":
@@ -120,8 +135,10 @@ async def save_widget(body: UpdateWidget, response: Response, ctx=Depends(contex
     except IntegrityError:
         await session.rollback()
         raise HTTPException(409, "Widget changed; reload before saving") from None
+    # Commit ended the tenant-bound transaction; bind again so today's usage is read under RLS.
+    await bind_tenant(session, tenant)
     await session.refresh(value)
-    return serialize(value)
+    return await serialize(session, value)
 
 
 @router.post("/sessions/revoke", dependencies=[Depends(require_writable)])

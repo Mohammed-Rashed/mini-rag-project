@@ -5,11 +5,42 @@ export type WidgetTheme = { name: string; welcome_message: string; primary_color
 export type WidgetSettings = {
   id: string; assistant_id: string; public_id: string; enabled: boolean; allowed_origins: string[];
   theme: WidgetTheme; citations: 'none' | 'title' | 'page'; revision: number
+  /** EXT-09.A: UTC-day caps; null means only the organization limits apply. */
+  daily_message_limit: number | null; daily_cost_limit_micro: number | null
+  today: { day: string; messages: number; cost_micro: number }
 }
-export type WidgetChanges = Partial<Pick<WidgetSettings, 'enabled' | 'allowed_origins' | 'theme' | 'citations'>>
+export type WidgetChanges = Partial<Pick<WidgetSettings, 'enabled' | 'allowed_origins' | 'theme' | 'citations' |
+  'daily_message_limit' | 'daily_cost_limit_micro'>>
 
 export const PUBLIC_ID = /^w_[A-Za-z0-9_-]{2,80}$/
 const COLOR = /^#[0-9a-fA-F]{6}$/
+export const MAX_DAILY_MESSAGES = 1_000_000
+export const MAX_DAILY_COST_MICRO = 1_000_000_000_000
+const count = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0
+const cap = (v: unknown, max: number) => v === null || (Number.isSafeInteger(v) && (v as number) >= 1 && (v as number) <= max)
+
+/** Blank means no cap. Whole messages only. */
+export function messageCap(text: string): number | null | undefined {
+  const v = text.trim()
+  if (!v) return null
+  if (!/^\d{1,7}$/.test(v)) return undefined
+  const n = Number(v)
+  return n >= 1 && n <= MAX_DAILY_MESSAGES ? n : undefined
+}
+
+/** Dollars (up to 4 decimals) to micro-USD; blank means no cap. */
+export function costCap(text: string): number | null | undefined {
+  const v = text.trim()
+  if (!v) return null
+  const m = /^(\d{1,6})(?:\.(\d{1,4}))?$/.exec(v)
+  if (!m) return undefined
+  const micro = Number(m[1]) * 1e6 + Number((m[2] ?? '').padEnd(4, '0')) * 100
+  return micro >= 1 && micro <= MAX_DAILY_COST_MICRO ? micro : undefined
+}
+
+export function dollars(micro: number | null): string {
+  return micro === null ? '' : String(micro / 1e6)
+}
 
 function decode(value: unknown): WidgetSettings {
   const w = value as WidgetSettings
@@ -19,9 +50,13 @@ function decode(value: unknown): WidgetSettings {
       !w.allowed_origins.every(o => typeof o === 'string' && /^https?:\/\/[^/?#\s]+$/.test(o)) ||
       !t || typeof t.name !== 'string' || typeof t.welcome_message !== 'string' || !COLOR.test(t.primary_color) ||
       !['right', 'left'].includes(t.position) || !['none', 'title', 'page'].includes(w.citations) ||
-      !Number.isSafeInteger(w.revision) || w.revision < 1) throw new ApiError(502)
+      !Number.isSafeInteger(w.revision) || w.revision < 1 || !cap(w.daily_message_limit, MAX_DAILY_MESSAGES) ||
+      !cap(w.daily_cost_limit_micro, MAX_DAILY_COST_MICRO) || !w.today || typeof w.today.day !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(w.today.day) || !count(w.today.messages) || !count(w.today.cost_micro)) throw new ApiError(502)
   return { id: w.id, assistant_id: w.assistant_id, public_id: w.public_id, enabled: w.enabled,
     allowed_origins: [...w.allowed_origins], citations: w.citations, revision: w.revision,
+    daily_message_limit: w.daily_message_limit, daily_cost_limit_micro: w.daily_cost_limit_micro,
+    today: { day: w.today.day, messages: w.today.messages, cost_micro: w.today.cost_micro },
     theme: { name: t.name, welcome_message: t.welcome_message, primary_color: t.primary_color, position: t.position } }
 }
 

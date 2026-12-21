@@ -108,8 +108,9 @@ async def admission(body: WidgetChatRequest, request: Request, token=Depends(gue
         principal, _, stamp = await authorize_chat(quota.sessions, settings, token)
         actor = {"widget_session": str(principal.session_id)}
         # client_message_id is the idempotency key: a resent message replays, never re-runs.
+        # EXT-09.A: the widget's UTC-day caps are enforced in the same admission transaction.
         ticket = await quota.reserve(principal.tenant.org_id, actor, "widget-chat", body.client_message_id,
-                                     body.model_dump(mode="json"), stamp, rate_scope=actor)
+                                     body.model_dump(mode="json"), stamp, rate_scope=actor, widget_id=principal.widget_id)
         request.state.request_id = str(ticket.id)
         request.state.usage_ticket = ticket
         yield ticket

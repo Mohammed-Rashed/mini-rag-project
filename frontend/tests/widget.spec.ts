@@ -151,7 +151,9 @@ test('owner creates, enables and revokes a widget from Integration', async ({ pa
       const body = req.postDataJSON(); writes.push(body)
       if (body.allowed_origins.some((o: string) => o.startsWith('http://shop'))) return route.fulfill({ status: 422, json: {} })
       saved = { id: id(5), assistant_id: assistant.id, public_id: WIDGET, enabled: body.enabled, allowed_origins: body.allowed_origins,
-        theme: body.theme, citations: body.citations, revision: (saved?.revision ?? 0) + 1, created_at: '2026-12-20T00:00:00Z', updated_at: '2026-12-20T00:00:00Z' }
+        theme: body.theme, citations: body.citations, revision: (saved?.revision ?? 0) + 1, created_at: '2026-12-20T00:00:00Z', updated_at: '2026-12-20T00:00:00Z',
+        daily_message_limit: body.daily_message_limit, daily_cost_limit_micro: body.daily_cost_limit_micro,
+        today: { day: '2026-12-21', messages: 7, cost_micro: 1500 } }
       return route.fulfill({ json: saved })
     }
     if (path.endsWith('/widget/sessions/revoke')) { writes.push('revoke'); return route.fulfill({ json: { revoked: 3 } }) }
@@ -174,7 +176,9 @@ test('owner creates, enables and revokes a widget from Integration', async ({ pa
   await panel.getByRole('button', { name: 'Create widget' }).click()
   await expect(panel.getByText('Widget saved.')).toBeVisible()
   expect(writes[1]).toMatchObject({ expected_revision: 0, enabled: true, allowed_origins: ['https://Shop.example.com', 'http://localhost:8080'],
-    citations: 'none', theme: { name: 'Support', welcome_message: 'أهلاً!', primary_color: '#0e7490', position: 'right' } })
+    citations: 'none', theme: { name: 'Support', welcome_message: 'أهلاً!', primary_color: '#0e7490', position: 'right' },
+    daily_message_limit: 500, daily_cost_limit_micro: null })
+  await expect(panel.getByText('Used today (UTC): 7 / 500', { exact: false })).toBeVisible()
   await expect(panel.locator('pre').first()).toHaveText(
     `<script src="${EMBED}/widget/v1/widget.js" data-widget-id="${WIDGET}" data-color="#0e7490" data-position="right" data-lang="ar" defer></script>`)
   await panel.getByRole('button', { name: 'End all visitor chats' }).click()
@@ -185,4 +189,15 @@ test('owner creates, enables and revokes a widget from Integration', async ({ pa
   await panel.getByRole('button', { name: 'Save widget' }).click()
   await expect(panel.getByText('The widget is disabled', { exact: false })).toBeVisible()
   expect(writes.at(-1)).toMatchObject({ expected_revision: 1, enabled: false })
+  // EXT-09.A daily budget: invalid input is caught locally, blank clears a cap, dollars become micro-USD.
+  const count = writes.length
+  await panel.getByLabel('Estimated cost per day (USD)').fill('1.234567')
+  await panel.getByRole('button', { name: 'Save widget' }).click()
+  await expect(panel.getByText('Use a whole number of messages', { exact: false })).toBeVisible()
+  expect(writes.length).toBe(count)
+  await panel.getByLabel('Messages per day').fill('')
+  await panel.getByLabel('Estimated cost per day (USD)').fill('2.5')
+  await panel.getByRole('button', { name: 'Save widget' }).click()
+  await expect(panel.getByText('Used today (UTC): 7 ·', { exact: false })).toContainText('$2.50')
+  expect(writes.at(-1)).toMatchObject({ expected_revision: 2, daily_message_limit: null, daily_cost_limit_micro: 2_500_000 })
 })
