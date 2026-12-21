@@ -19,6 +19,9 @@ async function setup(page: Page, role = 'OWNER', options: { createGate?: Promise
     if (path.endsWith('/me')) return route.fulfill({ json: { id: id(9), email: 'owner@example.test', memberships: [{ ...org, role }, other] } })
     if (path.endsWith('/assistants')) return route.fulfill({ json: pageOf([published, draft]) })
     if (path.endsWith('/api-keys') && req.method() === 'GET') return route.fulfill({ json: pageOf(keys) })
+    // EXT-01.3.B/D panels on the same page.
+    if (path.endsWith('/tools')) return route.fulfill({ json: pageOf([]) })
+    if (path.endsWith('/credentials')) return route.fulfill({ json: { items: [] } })
     if (path.endsWith('/api-keys') && req.method() === 'POST') {
       const body = req.postDataJSON(); writes.push({ method: 'POST', path, body })
       if (options.createGate) await options.createGate

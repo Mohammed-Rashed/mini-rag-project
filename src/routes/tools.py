@@ -14,7 +14,7 @@ from routes.projects import require_writable
 from services import tool_catalog
 from services.chat_service import ChatService
 from services.quota_service import QuotaError, QuotaService
-from services.read_tool_http import credential
+from services.credential_store import resolve as resolve_credential
 
 router = APIRouter(prefix="/api/v1/organizations/{org_id}", tags=["tools"], route_class=ChatRoute)
 NO_STORE = {"Cache-Control": "no-store"}
@@ -104,8 +104,9 @@ async def admission(tool_id: UUID, body: PreviewTool, request: Request, tenant=D
     await session.rollback()
     async with request.app.state.postgres_sessions() as current:
         tenant, tool = await tool_catalog.authorize(current, tenant, credentials.credentials, settings, tool_id, body.assistant_id)
+        secret = await resolve_credential(current, settings, tenant.org_id, tool.definition)
     tool.definition.query(body.arguments)  # Invalid arguments are rejected before any reservation or charge.
-    expected = tool_catalog.stamp(tool, credential(tool.definition, settings, tenant.org_id), settings, body.arguments)
+    expected = tool_catalog.stamp(tool, secret, settings, body.arguments)
     quota = QuotaService(request.app.state.postgres_sessions, settings)
     try:
         ticket = await quota.reserve(tenant.org_id, {"dashboard_user": str(tenant.user_id)}, "tool-preview",
@@ -117,8 +118,8 @@ async def admission(tool_id: UUID, body: PreviewTool, request: Request, tenant=D
             async with quota.sessions() as current:
                 tenant, tool = await tool_catalog.authorize(current, tenant, credentials.credentials, settings, tool_id,
                                                             body.assistant_id)
-            if tool_catalog.stamp(tool, credential(tool.definition, settings, tenant.org_id), settings,
-                                  body.arguments) != expected:
+                secret = await resolve_credential(current, settings, tenant.org_id, tool.definition)
+            if tool_catalog.stamp(tool, secret, settings, body.arguments) != expected:
                 raise QuotaError(409, "replay_context_changed")
         yield ticket
     finally:

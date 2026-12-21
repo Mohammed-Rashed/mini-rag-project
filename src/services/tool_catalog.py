@@ -17,7 +17,8 @@ from repositories.assistant_repository import AssistantRepository
 from services.auth import Role
 from services.chat_service import resolve_dashboard, resolve_member
 from services.quota_service import QuotaError
-from services.read_tool_http import JsonReader, approved_host, credential
+from services.credential_store import resolve as resolve_credential
+from services.read_tool_http import JsonReader, approved_host
 from services.tool_contract import ToolDefinition, project
 from services.usage_meter import UsageMeter
 
@@ -98,7 +99,7 @@ async def create(session, tenant, token, settings, body):
     current = await admin(session, tenant, token, lock=True)
     definition = parse_definition(body.definition)
     if body.enabled:
-        credential(definition, settings, current.org_id)
+        await resolve_credential(session, settings, current.org_id, definition)
     count = await session.scalar(select(func.count()).select_from(OrgTool).where(OrgTool.org_id == current.org_id))
     if count >= MAX_TOOLS_PER_ORG:
         raise QuotaError(409, "tool_limit_reached")
@@ -119,7 +120,7 @@ async def update(session, tenant, token, settings, tool_id, body):
     definition = parse_definition(body.definition if body.definition is not None else value.definition)
     enabled = value.enabled if body.enabled is None else body.enabled
     if enabled:
-        credential(definition, settings, current.org_id)
+        await resolve_credential(session, settings, current.org_id, definition)
     changes = {"name": body.name or value.name, "description": value.description if body.description is None else body.description,
                "enabled": enabled, "definition": definition.model_dump()}
     if any(getattr(value, key) != change for key, change in changes.items()):
@@ -226,7 +227,7 @@ async def preview(service, tenant, token, tool_id, body, ticket):
     expected = ticket.context["stamp"]
     async with service.sessions() as session:
         current, tool = await authorize(session, tenant, token, settings, tool_id, body.assistant_id)
-    secret = credential(tool.definition, settings, current.org_id)
+        secret = await resolve_credential(session, settings, current.org_id, tool.definition)
     if stamp(tool, secret, settings, body.arguments) != expected:
         raise QuotaError(409, "replay_context_changed")
     query = tool.definition.query(body.arguments)
@@ -244,7 +245,8 @@ async def preview(service, tenant, token, tool_id, body, ticket):
     async with service.sessions.begin() as session:
         # Revalidate access, grant and revision under lock before the stored reply becomes replayable.
         current, fresh = await authorize(session, tenant, token, settings, tool_id, body.assistant_id, lock=True)
-        if stamp(fresh, credential(fresh.definition, settings, current.org_id), settings, body.arguments) != expected:
+        fresh_secret = await resolve_credential(session, settings, current.org_id, fresh.definition, lock=True)
+        if stamp(fresh, fresh_secret, settings, body.arguments) != expected:
             raise QuotaError(409, "replay_context_changed")
         await ticket.finish(reply, session=session)
     ticket.completed = True

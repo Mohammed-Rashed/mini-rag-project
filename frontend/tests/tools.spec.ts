@@ -16,6 +16,7 @@ const definition = (url: string) => ({ url, credential_ref: null, timeout_second
 type Call = { method: string; path: string; body: any; key?: string }
 async function setup(page: Page, role = 'OWNER', options: { preview?: (call: Call, n: number) => any } = {}) {
   const tools: any[] = []
+  const credentials: any[] = []
   const grants = new Set<string>()
   const calls: Call[] = []
   let previews = 0
@@ -29,6 +30,22 @@ async function setup(page: Page, role = 'OWNER', options: { preview?: (call: Cal
     if (path.endsWith('/assistants')) return route.fulfill({ json: pageOf([assistant]) })
     if (path.endsWith(`/assistants/${assistant.id}`)) return route.fulfill({ json: assistant })
     if (path.endsWith('/api-keys')) return route.fulfill({ json: pageOf([]) })
+    if (path.endsWith('/credentials') && method === 'GET') return route.fulfill({ json: { items: credentials } })
+    if (path.endsWith('/credentials') && method === 'POST') {
+      calls.push({ method, path, body })
+      const created = { id: id(80 + credentials.length), name: body.name, origin: body.origin, version: 1, status: 'active',
+        created_at: '2026-12-21T09:00:00Z', updated_at: '2026-12-21T09:00:00Z', revoked_at: null }
+      credentials.push(created)
+      return route.fulfill({ status: 201, json: created })
+    }
+    const credentialMatch = path.match(/\/credentials\/([0-9a-f-]+)\/(rotate|revoke)$/)
+    if (credentialMatch) {
+      calls.push({ method, path, body })
+      const current = credentials.find(c => c.id === credentialMatch[1])
+      current.version += 1
+      if (credentialMatch[2] === 'revoke') Object.assign(current, { status: 'revoked', revoked_at: '2026-12-21T10:00:00Z' })
+      return route.fulfill({ json: current })
+    }
     if (path.endsWith('/tools') && method === 'GET') return route.fulfill({ json: pageOf(tools) })
     if (path.endsWith('/tools') && method === 'POST') {
       calls.push({ method, path, body })
@@ -70,7 +87,7 @@ async function setup(page: Page, role = 'OWNER', options: { preview?: (call: Cal
   await page.getByLabel('Password', { exact: true }).fill('synthetic-password')
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await page.getByLabel('Organization', { exact: true }).selectOption(org.id)
-  return { tools, calls }
+  return { tools, calls, credentials }
 }
 const panel = (page: Page) => page.getByRole('region', { name: 'Tools', exact: true })
 async function openTools(page: Page) {
@@ -188,4 +205,43 @@ test('editors see neither the tool catalog nor grants', async ({ page }) => {
   await page.getByRole('button', { name: 'Configure', exact: true }).click()
   await expect(page.getByLabel('Assistant name')).toHaveValue('Support')
   await expect(page.getByRole('region', { name: 'Tools this assistant may use' })).toHaveCount(0)
+})
+
+test('owner adds a write-only credential, replaces and revokes it', async ({ page }) => {
+  const { calls } = await setup(page)
+  await openTools(page)
+  const region = page.getByRole('region', { name: 'API credentials', exact: true })
+  await expect(region.getByRole('heading', { name: 'No credentials yet' })).toBeVisible()
+  await region.getByRole('button', { name: 'New credential' }).click()
+  const form = page.getByRole('form', { name: 'New credential' })
+  await form.getByLabel('Reference name').fill('crm_read')
+  await form.getByLabel('Allowed host').fill('http://api.example.com')
+  await form.getByLabel('Secret (bearer token)').fill('synthetic-secret-1')
+  await expect(form.getByLabel('Secret (bearer token)')).toHaveAttribute('type', 'password')
+  await form.getByRole('button', { name: 'Save credential' }).click()
+  await expect(form.getByRole('alert')).toHaveText('Enter a host like api.example.com.')
+  expect(calls).toHaveLength(0)
+  await form.getByLabel('Allowed host').fill('API.example.com')
+  await form.getByRole('button', { name: 'Save credential' }).click()
+  await expect(region.getByText('Credential saved.', { exact: false })).toBeVisible()
+  expect(calls[0].body).toEqual({ name: 'crm_read', origin: 'https://api.example.com', token: 'synthetic-secret-1' })
+  await expect(page.getByText('synthetic-secret-1')).toHaveCount(0)
+  const card = region.getByRole('listitem').filter({ hasText: 'crm_read' })
+  await expect(card.getByText('https://api.example.com')).toBeVisible()
+
+  // The tool editor suggests active credential names.
+  await panel(page).getByRole('button', { name: 'New tool', exact: true }).click()
+  await expect(page.getByRole('form', { name: 'New tool' }).locator('datalist option')).toHaveAttribute('value', 'crm_read')
+  await panel(page).getByRole('button', { name: 'Cancel', exact: true }).first().click()
+
+  await card.getByRole('button', { name: 'Replace secret' }).click()
+  await card.getByLabel('Secret (bearer token)').fill('synthetic-secret-2')
+  await card.getByRole('button', { name: 'Replace secret' }).click()
+  await expect(region.getByText(/Secret replaced/)).toBeVisible()
+  expect(calls.at(-1)!.body).toEqual({ expected_version: 1, token: 'synthetic-secret-2' })
+  await card.getByRole('button', { name: 'Revoke', exact: true }).click()
+  await card.getByRole('group', { name: 'Revoke this credential?' }).getByRole('button', { name: 'Confirm' }).click()
+  await expect(card.getByText('Revoked', { exact: true })).toBeVisible()
+  expect(calls.at(-1)).toMatchObject({ path: expect.stringMatching(/\/revoke$/), body: { expected_version: 2 } })
+  await expect(card.getByRole('button', { name: 'Replace secret' })).toHaveCount(0)
 })

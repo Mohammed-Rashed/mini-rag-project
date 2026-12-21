@@ -12,7 +12,8 @@ from sqlalchemy import select
 from models.relational import AssistantToolGrant, OrgTool
 from services.chat_service import resolve_dashboard
 from services.quota_service import QuotaError
-from services.read_tool_http import JsonReader, approved_host, credential
+from services.credential_store import resolve as resolve_credential
+from services.read_tool_http import JsonReader, approved_host
 from services.tool_messages import CatalogEvidence
 from services.tool_contract import ToolDefinition, project
 from services.usage_meter import UsageMeter
@@ -43,7 +44,7 @@ async def catalog_context(session, tenant, assistant, settings, *, lock=False):
         try:
             # Unapproved destinations or unavailable credentials are simply not offered to the model.
             approved_host(definition, settings)
-            secret = credential(definition, settings, tenant.org_id)
+            secret = await resolve_credential(session, settings, tenant.org_id, definition, lock=lock)
         except QuotaError:
             continue
         tools.append({"tool_id": str(row.id), "name": row.name, "revision": row.revision,
@@ -95,7 +96,7 @@ class CatalogBinding:
             current, assistant = await resolve_dashboard(session, tenant, token, assistant_id)
             if await catalog_context(session, current, assistant, settings) != expected:
                 raise QuotaError(409, "replay_context_changed")
-        secret = credential(self.definition, settings, current.org_id)
+            secret = await resolve_credential(session, settings, current.org_id, self.definition)
         tool_id, revision = self.item["tool_id"], self.item["revision"]
 
         async def call(usage):

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional, Sequence
 from uuid import UUID
 
@@ -44,6 +44,31 @@ class OrgTool(Entity):
     enabled: Mapped[bool] = mapped_column(server_default=sa.false())
     revision: Mapped[int] = mapped_column(server_default="1")
     definition: Mapped[dict] = mapped_column(JSONB)
+
+
+class OrgCredential(Entity):
+    """EXT-01.3.D: write-only secret sealed with AES-GCM; the key lives outside the database."""
+    __tablename__ = "org_credentials"
+    __table_args__ = (
+        sa.UniqueConstraint("org_id", "name"),
+        sa.CheckConstraint("version > 0", name="ck_org_credentials_version"),
+        sa.CheckConstraint("name ~ '^[A-Za-z0-9_-]{1,64}$'", name="ck_org_credentials_name"),
+        sa.CheckConstraint("origin ~ '^https://[a-z0-9.-]{1,253}$'", name="ck_org_credentials_origin"),
+        sa.CheckConstraint("(revoked_at IS NULL AND key_id IS NOT NULL AND octet_length(nonce) = 12 AND ciphertext IS NOT NULL)"
+                           " OR (revoked_at IS NOT NULL AND key_id IS NULL AND nonce IS NULL AND ciphertext IS NULL)",
+                           name="ck_org_credentials_sealed"),
+    )
+    org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"))
+    name: Mapped[str] = mapped_column(sa.String(64))
+    origin: Mapped[str] = mapped_column(sa.String(264))
+    version: Mapped[int] = mapped_column(server_default="1")
+    key_id: Mapped[Optional[str]] = mapped_column(sa.String(64))
+    nonce: Mapped[Optional[bytes]] = mapped_column(sa.LargeBinary)
+    ciphertext: Mapped[Optional[bytes]] = mapped_column(sa.LargeBinary)
+    created_by: Mapped[UUID]
+    updated_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.text("now()"))
+    updated_by: Mapped[UUID]
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))
 
 
 class AssistantToolGrant(Entity):
@@ -186,6 +211,10 @@ class WidgetConfig(Entity):
         sa.CheckConstraint("jsonb_typeof(theme) = 'object'", name="ck_widget_configs_theme"),
         sa.CheckConstraint("citations IN ('none', 'title', 'page')", name="ck_widget_configs_citations"),
         sa.CheckConstraint("revision >= 1", name="ck_widget_configs_revision"),
+        sa.CheckConstraint("daily_message_limit IS NULL OR daily_message_limit BETWEEN 1 AND 1000000",
+                           name="ck_widget_configs_daily_messages"),
+        sa.CheckConstraint("daily_cost_limit_micro IS NULL OR daily_cost_limit_micro BETWEEN 1 AND 1000000000000",
+                           name="ck_widget_configs_daily_cost"),
     )
     org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"))
     assistant_id: Mapped[UUID]
@@ -197,6 +226,22 @@ class WidgetConfig(Entity):
     citations: Mapped[str] = mapped_column(sa.String(8), server_default="none")
     revision: Mapped[int] = mapped_column(server_default="1")
     updated_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())
+    daily_message_limit: Mapped[Optional[int]] = mapped_column(sa.Integer())
+    daily_cost_limit_micro: Mapped[Optional[int]] = mapped_column(sa.BigInteger())
+
+
+class WidgetUsageDay(Base):
+    """EXT-09.A: admitted messages and reserved/settled cost per widget per UTC day."""
+    __tablename__ = "widget_usage_days"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["org_id", "widget_id"], ["widget_configs.org_id", "widget_configs.id"]),
+        sa.CheckConstraint("messages >= 0", name="ck_widget_usage_days_messages"),
+    )
+    widget_id: Mapped[UUID] = mapped_column(primary_key=True)
+    day: Mapped[date] = mapped_column(sa.Date(), primary_key=True)
+    org_id: Mapped[UUID]
+    messages: Mapped[int] = mapped_column(sa.BigInteger(), server_default="0")
+    cost_micro: Mapped[int] = mapped_column(sa.BigInteger(), server_default="0")
 
 
 class WidgetSession(Entity):

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { ApiError } from './session'
 import type { DashboardSession, Organization } from './session'
@@ -7,6 +7,7 @@ import type { Assistant } from './assistant-api'
 import { DraftError, emptyField, emptyParameter, fromDraft, previewArguments, toDraft, ToolsApi } from './tools-api'
 import type { FieldDraft, ParameterDraft, PreviewResult, Tool, ToolDraft } from './tools-api'
 import { toolsCopy } from './tools-copy'
+import { CredentialsApi } from './credentials-api'
 import type { ToolsLabels } from './tools-copy'
 
 type Failure = (error: unknown) => void
@@ -29,8 +30,8 @@ function uncertain(error: unknown) {
   return !(error instanceof ApiError) || error.status === 0 || (error.status >= 500 && !error.code)
 }
 
-export function ToolsPanel({ session, organization, assistants, locale, onFailure }: {
-  session: DashboardSession; organization: Organization; assistants: Assistant[]; locale: 'en' | 'ar'; onFailure: Failure
+export function ToolsPanel({ session, organization, assistants, locale, onFailure, credentialRevision = 0 }: {
+  session: DashboardSession; organization: Organization; assistants: Assistant[]; locale: 'en' | 'ar'; onFailure: Failure; credentialRevision?: number
 }) {
   const t = toolsCopy[locale]
   const api = useMemo(() => new ToolsApi(session, organization.id), [session, organization.id])
@@ -41,6 +42,15 @@ export function ToolsPanel({ session, organization, assistants, locale, onFailur
   // One open panel at a time: the editor (new or existing tool) or the test panel.
   const [open, setOpen] = useState<{ mode: 'edit' | 'test'; tool: Tool | null } | null>(null)
   const busy = list.loading || mutation.busy
+  // Suggestions only (EXT-01.3.D): active credential names for the editor; failures just hide them.
+  const [credentialNames, setCredentialNames] = useState<string[]>([])
+  useEffect(() => {
+    const controller = new AbortController()
+    void new CredentialsApi(session, organization.id).list(controller.signal)
+      .then(items => { if (!controller.signal.aborted) setCredentialNames(items.filter(c => c.status === 'active').map(c => c.name)) })
+      .catch(() => { if (!controller.signal.aborted) setCredentialNames([]) })
+    return () => controller.abort()
+  }, [session, organization.id, credentialRevision])
   const replace = (tool: Tool) => { setOpen(o => o && o.tool?.id === tool.id ? { ...o, tool } : o); list.refresh() }
 
   return <section className="card tools-panel" aria-label={t.title}>
@@ -57,7 +67,7 @@ export function ToolsPanel({ session, organization, assistants, locale, onFailur
     {list.error != null && <p role="alert" className="alert">{toolErrorText(list.error, t)}</p>}
     {mutation.error != null && <p role="alert" className="alert">{toolErrorText(mutation.error, t, true)}</p>}
     {mutation.notice && <p role="status" className="notice">{mutation.notice}</p>}
-    {open?.mode === 'edit' && !open.tool && <ToolEditor key="new" t={t} busy={mutation.busy} onCancel={() => setOpen(null)}
+    {open?.mode === 'edit' && !open.tool && <ToolEditor key="new" t={t} credentials={credentialNames} busy={mutation.busy} onCancel={() => setOpen(null)}
       onSubmit={body => void mutation.run(signal => api.create(body, signal), () => { setOpen(null); setPage(1); list.refresh() }, t.created)} />}
     {list.data && (list.data.items.length ? <ul className="tool-list">{list.data.items.map(tool => <li key={tool.id} className="card tool-card">
       <div className="key-main">
@@ -78,7 +88,7 @@ export function ToolsPanel({ session, organization, assistants, locale, onFailur
         <button disabled={mutation.busy} onClick={() => void mutation.run(signal => api.update(tool.id, tool.revision, { enabled: !tool.enabled }, signal),
           replace, t.saved)}>{tool.enabled ? t.disable : t.enable}</button>
       </div>
-      {open?.tool?.id === tool.id && open.mode === 'edit' && <ToolEditor key={`${tool.id}:${tool.revision}`} tool={tool} t={t} busy={mutation.busy}
+      {open?.tool?.id === tool.id && open.mode === 'edit' && <ToolEditor key={`${tool.id}:${tool.revision}`} tool={tool} t={t} credentials={credentialNames} busy={mutation.busy}
         onCancel={() => setOpen(null)} onSubmit={body => void mutation.run(signal => api.update(tool.id, tool.revision, body, signal), next => { setOpen(null); replace(next) }, t.saved)} />}
       {open?.tool?.id === tool.id && open.mode === 'test' && <ToolPreview key={`${tool.id}:${tool.revision}`} api={api} tool={tool} assistants={assistants} t={t} onFailure={onFailure} />}
     </li>)}</ul> : <section className="card empty"><h3>{t.empty}</h3><p className="muted">{t.emptyHint}</p></section>)}
@@ -86,8 +96,8 @@ export function ToolsPanel({ session, organization, assistants, locale, onFailur
   </section>
 }
 
-function ToolEditor({ tool, t, busy, onSubmit, onCancel }: {
-  tool?: Tool; t: ToolsLabels; busy: boolean; onSubmit: (body: ReturnType<typeof fromDraft>) => void; onCancel: () => void
+function ToolEditor({ tool, t, credentials, busy, onSubmit, onCancel }: {
+  tool?: Tool; t: ToolsLabels; credentials: string[]; busy: boolean; onSubmit: (body: ReturnType<typeof fromDraft>) => void; onCancel: () => void
 }) {
   const [draft, setDraft] = useState<ToolDraft>(() => toDraft(tool))
   const [problem, setProblem] = useState<unknown>(null)
@@ -121,7 +131,8 @@ function ToolEditor({ tool, t, busy, onSubmit, onCancel }: {
           <input id={`tool-bytes-${id}`} inputMode="numeric" value={draft.max_bytes} onChange={e => set('max_bytes', e.target.value)} /></div>
       </div>
       <label htmlFor={`tool-credential-${id}`}>{t.credential}</label>
-      <input id={`tool-credential-${id}`} dir="ltr" maxLength={64} autoComplete="off" value={draft.credential_ref} onChange={e => set('credential_ref', e.target.value)} />
+      <input id={`tool-credential-${id}`} dir="ltr" maxLength={64} autoComplete="off" list={`tool-credentials-${id}`} value={draft.credential_ref} onChange={e => set('credential_ref', e.target.value)} />
+      <datalist id={`tool-credentials-${id}`}>{credentials.map(name => <option key={name} value={name} />)}</datalist>
       <small className="muted">{t.credentialHint}</small>
 
       <h4>{t.inputs}</h4><p className="muted small">{t.inputsHint}</p>

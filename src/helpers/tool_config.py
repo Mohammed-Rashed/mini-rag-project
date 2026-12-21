@@ -9,3 +9,5 @@ class ToolOptions(BaseModel):
     READ_TOOL_ALLOWED_HOSTS: list[str] = Field(default_factory=list)
     READ_TOOL_CREDENTIALS_FILE: Path | None = Field(default=None, repr=False, exclude=True)
     READ_TOOL_COST_MICRO: int = Field(default=0, ge=0, le=1000000)
+    # EXT-01.3.D: operator-managed key file for dashboard credentials, kept outside the database.
+    TOOL_CREDENTIAL_KEYS_FILE: Path | None = Field(default=None, repr=False, exclude=True)

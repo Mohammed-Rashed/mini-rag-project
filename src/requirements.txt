@@ -20,6 +20,7 @@ alembic==1.14.1; python_version < "3.10"
 pgvector==0.5.1; python_version >= "3.10"
 pgvector==0.3.6; python_version < "3.10"
 openai==1.82.0
+cryptography==44.0.3  # AES-GCM for org tool credentials (EXT-01.3.D)
 httpcore==1.0.9  # existing HTTP stack; explicit pin for the approved read-tool transport
 cohere==5.13.2
 tokenizers==0.19.1  # cohere dependency; newer versions have no Python 3.8 wheel and need Rust to build

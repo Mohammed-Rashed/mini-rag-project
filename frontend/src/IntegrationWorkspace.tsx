@@ -11,6 +11,7 @@ import { baseUrl, curlSnippet, laravelSnippets, nodeSnippet } from './snippets'
 import { CodeBlock } from './CodeBlock'
 import { WidgetPanel } from './WidgetPanel'
 import { ToolsPanel } from './ToolsPanel'
+import { CredentialsPanel } from './CredentialsPanel'
 import type { Snippet } from './snippets'
 
 type Labels = typeof integrationCopy.en
@@ -27,6 +28,7 @@ export function IntegrationWorkspace({ session, organization, locale, onFailure 
   const readAssistants = useCallback((signal: AbortSignal) => assistants.list(1, signal), [assistants])
   const assistantPage = useCollection(readAssistants, noPolling, onFailure)
   const names = useMemo(() => new Map((assistantPage.data?.items || []).map(a => [a.id, a.name])), [assistantPage.data])
+  const [credentialRevision, setCredentialRevision] = useState(0)
   if (!['OWNER', 'ADMIN'].includes(organization.role))
     return <section className="card empty" aria-label={t.title}><h2>{t.title}</h2><p className="muted">{t.adminOnly}</p></section>
   return <section className="integration" aria-label={t.title}>
@@ -35,7 +37,8 @@ export function IntegrationWorkspace({ session, organization, locale, onFailure 
     <KeyManager api={keys} assistants={assistantPage.data?.items || []} names={names} locale={locale} t={t} onFailure={onFailure} />
     <Snippets assistants={assistantPage.data?.items || []} t={t} />
     <WidgetPanel session={session} organization={organization} assistants={assistantPage.data?.items || []} locale={locale} t={t} onFailure={onFailure} />
-    <ToolsPanel session={session} organization={organization} assistants={assistantPage.data?.items || []} locale={locale} onFailure={onFailure} />
+    <ToolsPanel session={session} organization={organization} assistants={assistantPage.data?.items || []} locale={locale} onFailure={onFailure} credentialRevision={credentialRevision} />
+    <CredentialsPanel session={session} organization={organization} locale={locale} onFailure={onFailure} onChange={() => setCredentialRevision(v => v + 1)} />
   </section>
 }
 
