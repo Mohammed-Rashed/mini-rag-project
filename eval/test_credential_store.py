@@ -228,6 +228,22 @@ class CredentialApiTests(ToolCatalogTests):
         self.assertEqual(self.sql("SELECT key_id FROM org_credentials WHERE name='crm_read'"), "k2")
         self.assertEqual(self.sent_token(), TOKEN)
 
+    def test_mvp_plain_storage_without_key_file_then_encrypts_on_replace(self):
+        self.settings.TOOL_CREDENTIAL_KEYS_FILE = None  # MVP: no key file configured
+        first = self.add().json()
+        self.assertNotIn(TOKEN, json.dumps(first))  # still write-only through the API
+        self.assertEqual(self.sql("SELECT key_id || '/' || (nonce IS NULL)::text FROM org_credentials"), "plain/true")
+        tool = self.protected_tool()
+        self.assertEqual(self.preview(tool["id"], "plain", {"branch_code": 7}).status_code, 200)
+        self.assertEqual(self.sent_token(), TOKEN)
+        self.settings.TOOL_CREDENTIAL_KEYS_FILE = self.keys  # key file added later: old row keeps working
+        self.assertEqual(self.preview(tool["id"], "plain-with-keys", {"branch_code": 7}).status_code, 200)
+        rotate = self.client.post(f"{self.path}/{first['id']}/rotate", headers=self.auth(), json={"expected_version": 1, "token": NEW_TOKEN})
+        self.assertEqual(rotate.status_code, 200, rotate.text)
+        self.assertEqual(self.sql("SELECT key_id FROM org_credentials"), "k1")  # replace re-encrypts
+        self.assertEqual(self.preview(tool["id"], "sealed", {"branch_code": 7}).status_code, 200)
+        self.assertEqual(self.sent_token(), NEW_TOKEN)
+
 
 class CredentialMigrationTests(PostgresFixture, unittest.TestCase):
     def test_round_trip_rls_and_populated_downgrade_guard(self):
@@ -242,6 +258,10 @@ class CredentialMigrationTests(PostgresFixture, unittest.TestCase):
                  f"('{org}','x','https://a.test','{org}','{org}',now())")
         with self.assertRaises(Exception):
             self.migrate(command.downgrade, "0020")
+        self.sql(f"INSERT INTO org_credentials(org_id,name,origin,created_by,updated_by,key_id,ciphertext) VALUES "
+                 f"('{org}','p','https://a.test','{org}','{org}','plain','\\x41')")
+        with self.assertRaises(Exception):  # unencrypted rows must be replaced before dropping plain support
+            self.migrate(command.downgrade, "0022")
         self.sql("DELETE FROM org_credentials")
         self.sql(f"DELETE FROM organizations WHERE id='{org}'")
 

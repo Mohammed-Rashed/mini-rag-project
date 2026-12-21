@@ -54,7 +54,9 @@ class OrgCredential(Entity):
         sa.CheckConstraint("version > 0", name="ck_org_credentials_version"),
         sa.CheckConstraint("name ~ '^[A-Za-z0-9_-]{1,64}$'", name="ck_org_credentials_name"),
         sa.CheckConstraint("origin ~ '^https://[a-z0-9.-]{1,253}$'", name="ck_org_credentials_origin"),
-        sa.CheckConstraint("(revoked_at IS NULL AND key_id IS NOT NULL AND octet_length(nonce) = 12 AND ciphertext IS NOT NULL)"
+        # key_id 'plain' (MVP, no key file): stored unencrypted, no nonce. See migration 0023.
+        sa.CheckConstraint("(revoked_at IS NULL AND key_id = 'plain' AND nonce IS NULL AND ciphertext IS NOT NULL)"
+                           " OR (revoked_at IS NULL AND key_id <> 'plain' AND octet_length(nonce) = 12 AND ciphertext IS NOT NULL)"
                            " OR (revoked_at IS NOT NULL AND key_id IS NULL AND nonce IS NULL AND ciphertext IS NULL)",
                            name="ck_org_credentials_sealed"),
     )

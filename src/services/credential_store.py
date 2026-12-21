@@ -9,6 +9,11 @@ New writes use the active key; older key ids stay listed until every row is rota
 additional authenticated data binds each ciphertext to its org, row, name, origin, version and
 key id, so a ciphertext copied to another row or organization fails to decrypt. Plaintext is
 only ever produced for the outbound request; no API returns it, and it is never logged.
+
+MVP fallback: when TOOL_CREDENTIAL_KEYS_FILE is not set, secrets are stored UNENCRYPTED with
+key_id 'plain' (anyone with database or backup access can read them). They are still write-only
+through the API. Once a key file is configured, new writes and "Replace secret" are encrypted.
+A key file that is set but unreadable still fails closed; it never falls back to plain storage.
 """
 import base64
 import json
@@ -33,6 +38,7 @@ TOKEN = re.compile(r"^[\x21-\x7e]{1,2048}$")
 KEY_ID = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 MAX_PER_ORG = 50
 AAD_PREFIX = "mini-rag/org-credential/v1"
+PLAIN = "plain"
 
 
 def unavailable():
@@ -45,7 +51,9 @@ class KeyRing:
         self.active, self.keys = active, keys
 
     @classmethod
-    def load(cls, settings):
+    def load(cls, settings, *, optional=False):
+        if optional and settings.TOOL_CREDENTIAL_KEYS_FILE is None:
+            return None  # MVP: no key file configured, store without encryption
         try:
             path = settings.TOOL_CREDENTIAL_KEYS_FILE
             if path is None or not path.is_file() or path.stat().st_size > 65536:
@@ -55,7 +63,7 @@ class KeyRing:
             keys = {}
             for key_id, encoded in data["keys"].items():
                 key = base64.b64decode(encoded, validate=True)
-                if not KEY_ID.fullmatch(key_id) or len(key) != 32:
+                if not KEY_ID.fullmatch(key_id) or key_id == PLAIN or len(key) != 32:
                     raise ValueError()
                 keys[key_id] = key
             if data["active"] not in keys:
@@ -70,6 +78,9 @@ def aad(org_id, credential_id, name, origin, version, key_id):
 
 
 def seal(ring, row, token):
+    if ring is None:
+        row.key_id, row.nonce, row.ciphertext = PLAIN, None, token.encode("ascii")
+        return
     nonce = os.urandom(12)
     row.key_id, row.nonce = ring.active, nonce
     row.ciphertext = AESGCM(ring.keys[ring.active]).encrypt(
@@ -78,6 +89,11 @@ def seal(ring, row, token):
 
 def unseal(ring, row):
     try:
+        if row.key_id == PLAIN:
+            value = row.ciphertext.decode("ascii")
+            if not TOKEN.fullmatch(value):
+                raise ValueError()
+            return value
         key = ring.keys[row.key_id]
         value = AESGCM(key).decrypt(row.nonce, row.ciphertext,
                                     aad(row.org_id, row.id, row.name, row.origin, row.version, row.key_id)).decode("ascii")
@@ -119,7 +135,7 @@ async def create(session, current, settings, body):
     if not NAME.fullmatch(body.name) or not ORIGIN.fullmatch(body.origin):
         raise QuotaError(422, "credential_invalid")
     token = check_token(body.token.get_secret_value())
-    ring = KeyRing.load(settings)
+    ring = KeyRing.load(settings, optional=True)
     count = await session.scalar(select(func.count()).select_from(OrgCredential).where(OrgCredential.org_id == current.org_id))
     if count >= MAX_PER_ORG:
         raise QuotaError(409, "credential_limit_reached")
@@ -134,7 +150,7 @@ async def create(session, current, settings, body):
 
 async def rotate(session, current, settings, credential_id, body):
     token = check_token(body.token.get_secret_value())
-    ring = KeyRing.load(settings)
+    ring = KeyRing.load(settings, optional=True)
     row = await load(session, current.org_id, credential_id, lock=True)
     if row.revoked_at is not None:
         raise QuotaError(409, "credential_revoked")
@@ -174,7 +190,7 @@ async def resolve(session, settings, org_id, definition, *, lock=False):
     if row.revoked_at is not None or row.origin != "https://" + (urlsplit(definition.url).hostname or ""):
         raise unavailable()  # origin-bound: a credential is only ever sent to its own host
     try:
-        ring = KeyRing.load(settings)
+        ring = None if row.key_id == PLAIN else KeyRing.load(settings)
     except QuotaError:
         raise unavailable() from None
     return Credential(f"db:{row.id}:v{row.version}", SecretStr(unseal(ring, row)))
