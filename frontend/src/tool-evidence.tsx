@@ -40,20 +40,20 @@ export function ToolEvidenceView({values,arabic=false}:{values:ToolEvidence[];ar
   return <>{values.map(e=>{
     if(e.tool==='service_info'){
       const label=arabic?'نتيجة API الخدمة':'Service API result'
-      return <section key={`${e.tool_id}:${e.executed_at}`} className="tool-evidence" aria-label={label}><h4>{label}</h4><article>
+      return <section key={`${e.tool_id}:${e.executed_at}`} className="tool-evidence" aria-label={label}><details><summary>{label}</summary><article>
         <p dir="auto"><strong>{e.result.service_name}</strong> · <span className="badge">{e.result.status}</span></p>
         <p className="source-text" dir="auto">{e.result.message}</p>{fetched(e)}
-      </article></section>
+      </article></details></section>
     }
     const label=arabic?'نتيجة الأداة':'Tool result'
     const args=Object.entries(e.arguments)
     // Third-party data: rendered only as text, never as HTML or links.
-    return <section key={`${e.tool_id}:${e.executed_at}`} className="tool-evidence" aria-label={label}><h4>{label}</h4><article>
+    return <section key={`${e.tool_id}:${e.executed_at}`} className="tool-evidence" aria-label={label}><details><summary>{label}</summary><article>
       <p><strong dir="ltr">{e.tool_name}</strong> · <span className="badge">{arabic?'المراجعة':'Revision'} {e.revision}</span></p>
       {args.length>0 && <p className="small" dir="ltr">{args.map(([k,v])=>`${k}=${JSON.stringify(v)}`).join(', ')}</p>}
       <pre className="source-text" dir="ltr">{JSON.stringify(e.result,null,2)}</pre>
       {e.truncated.length>0 && <p className="small muted">{arabic?'تم الاختصار حسب الحدود المحددة:':'Shortened to the configured limits:'} <span dir="ltr">{e.truncated.join(', ')}</span></p>}
       {fetched(e)}
-    </article></section>
+    </article></details></section>
   })}</>
 }
