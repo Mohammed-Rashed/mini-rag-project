@@ -6,10 +6,14 @@ export const WIDGET_ID = /^w_[A-Za-z0-9_-]{2,80}$/
 const TOKEN = /^mr_ws_[A-Za-z0-9_-]{43}$/
 const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i
 const COLOR = /^#[0-9a-fA-F]{6}$/
+/** Compact JWS (header.payload.signature); the server verifies everything else. */
+export const ASSERTION = /^[A-Za-z0-9_-]{2,1024}\.[A-Za-z0-9_-]{2,2048}\.[A-Za-z0-9_-]{2,1024}$/
 
 export type WidgetConfig = {
   name: string; welcome_message: string; primary_color: string; position: 'right' | 'left';
   language: string; citations: 'none' | 'title' | 'page'
+  /** EXT-09.C: the page may hand over a signed assertion for its logged-in customer. */
+  customer_verification: boolean
 }
 export type Source = { document_name: string; page: number | null }
 export type WidgetReply = {
@@ -26,9 +30,10 @@ const text = (v: unknown, max: number, min = 0) => typeof v === 'string' && v.le
 function config(value: unknown): WidgetConfig {
   const c = value as WidgetConfig
   if (!c || !text(c.name, 60, 1) || !text(c.welcome_message ?? '', 300) || !COLOR.test(c.primary_color ?? '') ||
-      !['right', 'left'].includes(c.position) || !['none', 'title', 'page'].includes(c.citations)) throw new WidgetError(502, 'bad_response')
+      !['right', 'left'].includes(c.position) || !['none', 'title', 'page'].includes(c.citations) ||
+      !(c.customer_verification === undefined || typeof c.customer_verification === 'boolean')) throw new WidgetError(502, 'bad_response')
   return { name: c.name, welcome_message: c.welcome_message ?? '', primary_color: c.primary_color, position: c.position,
-    language: c.language === 'ar' ? 'ar' : 'en', citations: c.citations }
+    language: c.language === 'ar' ? 'ar' : 'en', citations: c.citations, customer_verification: c.customer_verification === true }
 }
 
 function reply(value: unknown): WidgetReply {
@@ -115,6 +120,21 @@ export class WidgetClient {
       if (!await this.refresh()) throw new WidgetError(401, 'session_ended')
       return reply(await this.#post('chat', body, signal, true))
     }
+  }
+
+  /** EXT-09.C: exchange the page's assertion; resolves to the proof lifetime in seconds. */
+  async verify(assertion: string, signal?: AbortSignal): Promise<number> {
+    if (!ASSERTION.test(assertion)) throw new WidgetError(422, 'verification_failed')
+    if (!this.#token) throw new WidgetError(401, 'session_ended')
+    const value = await this.#post('verification', { assertion }, signal, true) as { verified?: unknown; expires_in?: unknown }
+    if (value?.verified !== true || !Number.isInteger(value.expires_in) || (value.expires_in as number) < 1 ||
+        (value.expires_in as number) > 86400) throw new WidgetError(502, 'bad_response')
+    return value.expires_in as number
+  }
+
+  /** The customer signed out on the page: end this conversation's proof. */
+  async signOut(): Promise<void> {
+    if (this.#token) await this.#post('verification/revoke', undefined, undefined, true)
   }
 
   get active() { return this.#token !== null }

@@ -9,7 +9,7 @@ const EMBED = 'http://127.0.0.1:5177'
 const TOKEN = `mr_ws_${'T'.repeat(43)}`
 const WIDGET = 'w_demoWidget01'
 
-type Options = { origin?: string; answer?: string; chatStatus?: number }
+type Options = { origin?: string; answer?: string; chatStatus?: number; identity?: boolean }
 async function widgetApi(page: Page, options: Options = {}) {
   const calls: { path: string; auth: string | null; body: any; origin: string | null }[] = []
   await page.route(`${EMBED}/api/v1/widget/**`, async (route: Route) => {
@@ -19,8 +19,11 @@ async function widgetApi(page: Page, options: Options = {}) {
     if (path.endsWith('/session')) {
       if (req.postDataJSON().parent_origin !== (options.origin ?? SHOP)) return route.fulfill({ status: 403, json: { error: { code: 'origin_not_allowed' } } })
       return route.fulfill({ status: 201, json: { session_token: TOKEN, expires_in: 900, conversation_id: id(7),
-        config: { name: 'Nour Support', welcome_message: 'أهلاً! كيف أساعدك؟', primary_color: '#7c3aed', position: 'left', language: 'ar', citations: 'page' } } })
+        config: { name: 'Nour Support', welcome_message: 'أهلاً! كيف أساعدك؟', primary_color: '#7c3aed', position: 'left', language: 'ar', citations: 'page',
+          ...(options.identity ? { customer_verification: true } : {}) } } })
     }
+    if (path.endsWith('/verification')) return route.fulfill({ status: 201, json: { verified: true, expires_in: 1800 } })
+    if (path.endsWith('/verification/revoke')) return route.fulfill({ json: { verified: false } })
     if (path.endsWith('/chat')) {
       if (options.chatStatus) return route.fulfill({ status: options.chatStatus, json: { error: { code: 'rate_limited' } } })
       return route.fulfill({ json: { request_id: id(8), conversation_id: id(7), message_id: id(9), status: 'answered',
@@ -200,4 +203,26 @@ test('owner creates, enables and revokes a widget from Integration', async ({ pa
   await panel.getByRole('button', { name: 'Save widget' }).click()
   await expect(panel.getByText('Used today (UTC): 7 ·', { exact: false })).toContainText('$2.50')
   expect(writes.at(-1)).toMatchObject({ expected_revision: 2, daily_message_limit: null, daily_cost_limit_micro: 2_500_000 })
+})
+
+test('identified visitor: the page hands a signed assertion to the iframe, then signs out (EXT-09.C)', async ({ page }) => {
+  const calls = await widgetApi(page, { identity: true })
+  const assertion = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJjdXN0LTEifQ.c2lnbmF0dXJlLXZhbHVl'
+  await page.addInitScript(value => { (window as any).SanadIdentity = () => Promise.resolve(value) }, assertion)
+  await shop(page)
+  await launcher(page).click()
+  await expect(chat(page).getByText('تم تسجيل الدخول')).toBeVisible()
+  expect(calls.find(c => c.path === '/api/v1/widget/verification')).toMatchObject({ auth: `Bearer ${TOKEN}`, body: { assertion } })
+  await page.evaluate(() => (window as any).SanadWidget.signOut())
+  await expect(chat(page).getByText('تم تسجيل الدخول')).toHaveCount(0)
+  await expect.poll(() => calls.some(c => c.path === '/api/v1/widget/verification/revoke')).toBe(true)
+})
+
+test('anonymous widget never asks the page for identity', async ({ page }) => {
+  const calls = await widgetApi(page)
+  await page.addInitScript(() => { (window as any).SanadIdentity = () => { throw new Error('must not be called') } })
+  await shop(page)
+  await launcher(page).click()
+  await expect(chat(page).getByText('أهلاً! كيف أساعدك؟')).toBeVisible()
+  expect(calls.some(c => c.path.includes('/verification'))).toBe(false)
 })

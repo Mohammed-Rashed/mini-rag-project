@@ -63,6 +63,8 @@ class WidgetPrincipal:
     citations: str
     renew_until: object
     token_digest: str
+    public_id: str = ""
+    verification_issuer_id: UUID | None = None  # EXT-09.C: identified visitors enabled with this issuer
 
 
 @dataclass(frozen=True)
@@ -105,7 +107,8 @@ def public_config(widget, assistant):
     theme = widget.theme or {}
     return {"name": theme.get("name"), "welcome_message": theme.get("welcome_message", ""),
             "primary_color": theme.get("primary_color"), "position": theme.get("position", "right"),
-            "language": assistant.settings.get("language"), "citations": widget.citations}
+            "language": assistant.settings.get("language"), "citations": widget.citations,
+            "customer_verification": widget.verification_issuer_id is not None}
 
 
 async def open_session(sessions, settings, public_id, origin):
@@ -175,14 +178,14 @@ async def resolve_session(session, token, *, lock=False):
             WidgetConfig.id == widget.id).with_for_update(read=True).execution_options(populate_existing=True))
         if (current is None or current.token_digest != hashed or current.revoked_at is not None
                 or current.expires_at <= await clock(session) or not usable(config, current.parent_origin)
-                or config.revision != widget.revision):
+                or config.revision != widget.revision or config.verification_issuer_id != widget.verification_issuer_id):
             raise WidgetError(401, "invalid_session")
     assistant = await published_assistant(session, tenant.org_id, widget.assistant_id, lock=lock)
     if assistant is None:
         raise WidgetError(401, "invalid_session")
     scope = ConversationScope(tenant.org_id, "VISITOR", guest.visitor_id, str(widget.id), CHANNEL)
     principal = WidgetPrincipal(guest.id, widget.id, widget.revision, tenant, scope, guest.conversation_id,
-                                widget.citations, guest.renew_until, hashed)
+                                widget.citations, guest.renew_until, hashed, widget.public_id, widget.verification_issuer_id)
     return principal, assistant
 
 
@@ -216,9 +219,45 @@ async def authorize_chat(sessions, settings, token):
             raise WidgetError(401, "invalid_session")
         if (conversation.next_sequence - 1) // 2 >= settings.WIDGET_MAX_TURNS_PER_SESSION:
             raise WidgetError(429, "session_limit_reached")
+        if principal.verification_issuer_id is not None:
+            # EXT-09.C: an identified visitor gets the same private-tool offer as the Chat API (EXT-02.B);
+            # the proof id is stamped, so sign-out or expiry changes the replay context.
+            from services.catalog_routing import catalog_context
+            tools = await catalog_context(session, principal.tenant, assistant, settings,
+                                          verification=(principal.scope, principal.conversation_id))
+        else:
+            tools = None
         stamp = await knowledge_stamp(session, settings, assistant)
     stamp["widget_revision"] = principal.widget_revision
+    if tools:
+        stamp["tool_catalog"] = tools
     return principal, assistant, stamp
+
+
+async def verify_visitor(sessions, settings, token, assertion):
+    """EXT-09.C: exchange the page's signed assertion for a proof bound to this visitor's conversation."""
+    from services.customer_verification import exchange, failed
+    async with sessions() as session:
+        principal, _ = await resolve_session(session, token, lock=True)
+        if principal.verification_issuer_id is None:
+            raise failed()
+        await bind_conversation(session, principal.tenant, principal.scope)
+        proof = await exchange(session, settings, principal.scope, principal.conversation_id, assertion,
+                               binding={"widget_id": principal.public_id}, issuer_id=principal.verification_issuer_id)
+        expires_in = max(1, int((proof.expires_at - await clock(session)).total_seconds()))
+        await session.commit()
+    # The visitor's customer ID stays server-side; the iframe learns only how long the proof lasts.
+    return {"verified": True, "expires_in": expires_in}
+
+
+async def sign_out_visitor(sessions, token):
+    from services.customer_verification import revoke_conversation
+    async with sessions() as session:
+        principal, _ = await resolve_session(session, token, lock=True)
+        await bind_conversation(session, principal.tenant, principal.scope)
+        await revoke_conversation(session, principal.scope, principal.conversation_id)
+        await session.commit()
+    return {"verified": False}
 
 
 def widget_reply(request_id, conversation_id, message_id, answer, *, citations):

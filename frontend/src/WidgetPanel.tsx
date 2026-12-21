@@ -6,20 +6,23 @@ import type { Assistant } from './assistant-api'
 import { CodeBlock } from './CodeBlock'
 import { errorText, useMutation } from './KnowledgeWorkspace'
 import type { integrationCopy } from './integration-copy'
-import { costCap, dollars, installSnippet, messageCap, originList, WidgetAdminApi } from './widget-admin-api'
+import { costCap, dollars, identitySnippet, installSnippet, messageCap, originList, WidgetAdminApi } from './widget-admin-api'
+import { VerificationApi } from './verification-api'
+import type { VerificationIssuer } from './verification-api'
 import { money } from './insights-api'
 import type { WidgetSettings } from './widget-admin-api'
 
 type Labels = typeof integrationCopy.en
 type Form = { enabled: boolean; origins: string; name: string; welcome: string; color: string; position: 'right' | 'left';
-  citations: 'none' | 'title' | 'page'; dailyMessages: string; dailyCost: string }
+  citations: 'none' | 'title' | 'page'; dailyMessages: string; dailyCost: string; issuer: string }
 
 function formFrom(value: WidgetSettings | null, assistant?: Assistant): Form {
   return value ? { enabled: value.enabled, origins: value.allowed_origins.join('\n'), name: value.theme.name,
       welcome: value.theme.welcome_message, color: value.theme.primary_color, position: value.theme.position, citations: value.citations,
-      dailyMessages: value.daily_message_limit === null ? '' : String(value.daily_message_limit), dailyCost: dollars(value.daily_cost_limit_micro) }
+      dailyMessages: value.daily_message_limit === null ? '' : String(value.daily_message_limit), dailyCost: dollars(value.daily_cost_limit_micro),
+      issuer: value.verification_issuer_id ?? '' }
     : { enabled: false, origins: '', name: (assistant?.name || 'Support').slice(0, 60), welcome: '', color: '#0e7490',
-      position: 'right', citations: 'none', dailyMessages: '500', dailyCost: '' }
+      position: 'right', citations: 'none', dailyMessages: '500', dailyCost: '', issuer: '' }
 }
 
 export function testPage(snippet: string) {
@@ -51,6 +54,15 @@ export function WidgetPanel({ session, organization, assistants, locale, t, onFa
   const [revoked, setRevoked] = useState<number | null>(null)
   const [budgetError, setBudgetError] = useState(false)
   const mutation = useMutation(onFailure)
+  const [issuers, setIssuers] = useState<VerificationIssuer[]>([])
+
+  useEffect(() => {
+    // EXT-09.C: issuers for identified visitors; failure just leaves the option off.
+    const controller = new AbortController()
+    new VerificationApi(session, organization.id).list(controller.signal)
+      .then(items => { if (!controller.signal.aborted) setIssuers(items) }).catch(() => undefined)
+    return () => controller.abort()
+  }, [session, organization.id, revision])
 
   useEffect(() => {
     if (!assistantId) return
@@ -76,7 +88,7 @@ export function WidgetPanel({ session, organization, assistants, locale, t, onFa
     setBudgetError(false)
     void mutation.run(signal => api.save(assistantId, settings?.revision ?? 0, {
       enabled: form.enabled, allowed_origins: originList(form.origins), citations: form.citations,
-      daily_message_limit, daily_cost_limit_micro,
+      daily_message_limit, daily_cost_limit_micro, verification_issuer_id: form.issuer || null,
       theme: { name: form.name.trim(), welcome_message: form.welcome.trim(), primary_color: form.color, position: form.position },
     }, signal), value => { setSettings(value); setForm(formFrom(value)) }, t.widgetSaved)
   }
@@ -145,6 +157,21 @@ export function WidgetPanel({ session, organization, assistants, locale, t, onFa
             {settings && <p className="muted small" role="status">{t.widgetToday} {settings.today.messages}
               {settings.daily_message_limit !== null && ` / ${settings.daily_message_limit}`} · {money(settings.today.cost_micro, locale)}
               {settings.daily_cost_limit_micro !== null && ` / ${money(settings.daily_cost_limit_micro, locale)}`}</p>}
+          </fieldset>
+          <fieldset className="widget-identity">
+            <legend>{t.widgetIdentity}</legend>
+            <p className="muted small">{t.widgetIdentityHint}</p>
+            <label htmlFor="widget-issuer">{t.widgetIdentity}</label>
+            <select id="widget-issuer" value={form.issuer} onChange={e => set('issuer', e.target.value)}>
+              <option value="">{t.widgetIdentityOff}</option>
+              {issuers.filter(i => i.status === 'active' || i.id === form.issuer).map(i =>
+                <option key={i.id} value={i.id} disabled={i.status !== 'active'}>{i.name} ({i.issuer})</option>)}
+            </select>
+            {!issuers.some(i => i.status === 'active') && <p className="muted small">{t.widgetIdentityNone}</p>}
+            {settings?.verification_issuer_id && <>
+              <p className="muted small">{t.widgetIdentityPage} <code dir="ltr">{settings.public_id}</code></p>
+              <CodeBlock code={identitySnippet()} label={t.widgetIdentity} t={t} />
+            </>}
           </fieldset>
           <div className="row-actions">
             <button className="primary">{settings === null ? t.widgetCreate : t.widgetSave}</button>

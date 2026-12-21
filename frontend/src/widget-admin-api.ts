@@ -8,8 +8,10 @@ export type WidgetSettings = {
   /** EXT-09.A: UTC-day caps; null means only the organization limits apply. */
   daily_message_limit: number | null; daily_cost_limit_micro: number | null
   today: { day: string; messages: number; cost_micro: number }
+  /** EXT-09.C: verification issuer for identified visitors; null keeps the widget anonymous-only. */
+  verification_issuer_id: string | null
 }
-export type WidgetChanges = Partial<Pick<WidgetSettings, 'enabled' | 'allowed_origins' | 'theme' | 'citations' |
+export type WidgetChanges = Partial<Pick<WidgetSettings, 'enabled' | 'allowed_origins' | 'theme' | 'citations' | 'verification_issuer_id' |
   'daily_message_limit' | 'daily_cost_limit_micro'>>
 
 export const PUBLIC_ID = /^w_[A-Za-z0-9_-]{2,80}$/
@@ -52,11 +54,13 @@ function decode(value: unknown): WidgetSettings {
       !['right', 'left'].includes(t.position) || !['none', 'title', 'page'].includes(w.citations) ||
       !Number.isSafeInteger(w.revision) || w.revision < 1 || !cap(w.daily_message_limit, MAX_DAILY_MESSAGES) ||
       !cap(w.daily_cost_limit_micro, MAX_DAILY_COST_MICRO) || !w.today || typeof w.today.day !== 'string' ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(w.today.day) || !count(w.today.messages) || !count(w.today.cost_micro)) throw new ApiError(502)
+      !/^\d{4}-\d{2}-\d{2}$/.test(w.today.day) || !count(w.today.messages) || !count(w.today.cost_micro) ||
+      !(w.verification_issuer_id == null || uuid(w.verification_issuer_id))) throw new ApiError(502)
   return { id: w.id, assistant_id: w.assistant_id, public_id: w.public_id, enabled: w.enabled,
     allowed_origins: [...w.allowed_origins], citations: w.citations, revision: w.revision,
     daily_message_limit: w.daily_message_limit, daily_cost_limit_micro: w.daily_cost_limit_micro,
     today: { day: w.today.day, messages: w.today.messages, cost_micro: w.today.cost_micro },
+    verification_issuer_id: w.verification_issuer_id ?? null,
     theme: { name: t.name, welcome_message: t.welcome_message, primary_color: t.primary_color, position: t.position } }
 }
 
@@ -71,6 +75,18 @@ export function installSnippet(host: string, widget: WidgetSettings, language: s
   return `<script src="${base}/widget/v1/widget.js" data-widget-id="${widget.public_id}" ` +
     `data-color="${widget.theme.primary_color}" data-position="${widget.theme.position}" ` +
     `data-lang="${language === 'ar' ? 'ar' : 'en'}" defer></script>`
+}
+
+/** EXT-09.C: what the customer's page adds for logged-in shoppers; the assertion is signed on their server. */
+export function identitySnippet(): string {
+  return `<script>
+  // Only for logged-in customers. Your server signs a fresh assertion each call (see the claims example);
+  // never put the issuer secret in the page.
+  window.SanadIdentity = function () {
+    return fetch('/sanad/identity', { credentials: 'same-origin' }).then(function (r) { return r.text(); });
+  };
+  // On logout: SanadWidget.signOut();
+</script>`
 }
 
 export class WidgetAdminApi {

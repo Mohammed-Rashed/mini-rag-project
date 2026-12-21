@@ -99,7 +99,14 @@ class AssistantAccess(RAGRepository):
 class WidgetAccess(AssistantAccess):
     """Revalidates the guest session around retrieval and again under lock before persisting."""
     async def tool_scope(self, session):
-        raise QuotaError(403, "tool_call_denied")  # widget visitors never run catalog tools
+        """EXT-09.C: only identified widgets run (private) catalog tools, bound to this visitor's conversation."""
+        principal, assistant = await resolve_session(session, self.token)
+        if principal.verification_issuer_id is None:
+            raise QuotaError(403, "tool_call_denied")  # anonymous widgets never run catalog tools
+        if (principal.session_id, principal.widget_revision) != (self.principal.session_id, self.principal.widget_revision):
+            raise WidgetError(409, "widget_changed")
+        await bind_conversation(session, principal.tenant, principal.scope)
+        return principal.tenant, assistant, (principal.scope, principal.conversation_id)
 
     def __init__(self, sessions, principal, assistant, token, stamp):
         RAGRepository.__init__(self, sessions, principal.tenant, assistant.kb_id, token)
@@ -107,8 +114,9 @@ class WidgetAccess(AssistantAccess):
 
     async def check(self, session, *, lock=False):
         principal, assistant = await resolve_session(session, self.token, lock=lock)
-        if (principal.session_id, principal.widget_revision, principal.citations) != (
-                self.principal.session_id, self.principal.widget_revision, self.principal.citations) or assistant != self.assistant:
+        if (principal.session_id, principal.widget_revision, principal.citations, principal.verification_issuer_id) != (
+                self.principal.session_id, self.principal.widget_revision, self.principal.citations,
+                self.principal.verification_issuer_id) or assistant != self.assistant:
             raise WidgetError(409, "widget_changed")
         return principal.tenant
 
@@ -246,7 +254,8 @@ class ChatService:
         result=None
         planner_usage=None
         stamp=usage_ticket.context["stamp"] if usage_ticket else {}
-        # Dashboard: legacy/public catalog tools. Chat API: only private tools stamped at admission (EXT-02.B).
+        # Dashboard: legacy/public catalog tools. Chat API and identified widgets: only private tools stamped at
+        # admission (EXT-02.B, EXT-09.C).
         if stamp.get("tool_catalog") or (playground and stamp.get("read_tool")):
             from services.automatic_read_tool import answer_with_tool
             result,planner_usage=await answer_with_tool(self,tenant,assistant,access,body.message,history,usage_ticket)

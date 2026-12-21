@@ -10,12 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from db.session import get_session
 from db.tenant import bind_tenant
 from helpers.origins import normalize_origin
-from models.relational import WidgetConfig, WidgetSession, WidgetUsageDay
+from models.relational import CustomerVerification, VerificationIssuer, WidgetConfig, WidgetSession, WidgetUsageDay
 from repositories.assistant_repository import AssistantRepository
 from routes.auth import PrivateValidationRoute, tenant_context
 from routes.projects import require_writable
 from services.auth import Role
-from services.widget_service import new_public_id
+from services.widget_service import CHANNEL, new_public_id
 
 router = APIRouter(prefix="/api/v1/organizations/{org_id}/assistants/{assistant_id}/widget", tags=["widget"],
                    route_class=PrivateValidationRoute)
@@ -42,6 +42,8 @@ class UpdateWidget(BaseModel):
     # Omitted keeps the current cap; an explicit null removes it (org limits still apply).
     daily_message_limit: Optional[int] = Field(default=None, ge=1, le=1_000_000, strict=True)
     daily_cost_limit_micro: Optional[int] = Field(default=None, ge=1, le=1_000_000_000_000, strict=True)
+    # EXT-09.C: an active verification issuer of this org enables identified visitors; explicit null disables.
+    verification_issuer_id: Optional[UUID] = None
 
     @field_validator("allowed_origins")
     @classmethod
@@ -67,6 +69,7 @@ async def serialize(session, value):
             "allowed_origins": value.allowed_origins, "theme": value.theme, "citations": value.citations,
             "revision": value.revision, "created_at": value.created_at, "updated_at": value.updated_at,
             "daily_message_limit": value.daily_message_limit, "daily_cost_limit_micro": value.daily_cost_limit_micro,
+            "verification_issuer_id": value.verification_issuer_id,
             "today": {"day": day.date().isoformat(), "messages": usage.messages if usage else 0,
                       "cost_micro": usage.cost_micro if usage else 0}}
 
@@ -126,6 +129,18 @@ async def save_widget(body: UpdateWidget, response: Response, ctx=Depends(contex
     for name in ("daily_message_limit", "daily_cost_limit_micro"):
         if name in body.model_fields_set:
             setattr(value, name, getattr(body, name))
+    if "verification_issuer_id" in body.model_fields_set and body.verification_issuer_id != value.verification_issuer_id:
+        if body.verification_issuer_id is not None:
+            issuer = await session.scalar(select(VerificationIssuer).where(VerificationIssuer.org_id == tenant.org_id,
+                VerificationIssuer.id == body.verification_issuer_id).with_for_update(read=True))
+            if issuer is None or issuer.revoked_at is not None:
+                raise HTTPException(422, "Choose an active verification issuer")
+        if value.id is not None:
+            # Changing or disabling the issuer ends every visitor proof minted for this widget.
+            await session.execute(update(CustomerVerification).where(CustomerVerification.org_id == tenant.org_id,
+                CustomerVerification.integration_id == str(value.id), CustomerVerification.channel == CHANNEL,
+                CustomerVerification.revoked_at.is_(None)).values(revoked_at=func.now()))
+        value.verification_issuer_id = body.verification_issuer_id
     if value.enabled and not value.allowed_origins:
         raise HTTPException(422, "Add at least one allowed origin before enabling the widget")
     if value.enabled and assistant.status != "PUBLISHED":

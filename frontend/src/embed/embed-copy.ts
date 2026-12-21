@@ -5,7 +5,7 @@ export const embedCopy = {
     you: 'You', assistant: 'Assistant', retry: 'Try again', newChat: 'New conversation',
     unavailable: 'Chat is not available on this website.', busy: 'The assistant is busy. Please try again in a minute.',
     failed: 'Something went wrong. Please try again.', ended: 'This conversation has ended.', offline: 'You appear to be offline.',
-    limit: 'This conversation reached its message limit.', daily: 'The assistant reached its limit for today. Please try again tomorrow.', powered: 'Answers come from this website’s documents and may be imperfect.',
+    verified: 'Signed in', limit: 'This conversation reached its message limit.', daily: 'The assistant reached its limit for today. Please try again tomorrow.', powered: 'Answers come from this website’s documents and may be imperfect.',
   },
   ar: {
     close: 'إغلاق المحادثة', placeholder: 'اكتب سؤالك…', send: 'إرسال', typing: 'المساعد يكتب…',
@@ -13,7 +13,7 @@ export const embedCopy = {
     you: 'أنت', assistant: 'المساعد', retry: 'حاول مرة أخرى', newChat: 'محادثة جديدة',
     unavailable: 'المحادثة غير متاحة على هذا الموقع.', busy: 'المساعد مشغول. حاول مرة أخرى بعد دقيقة.',
     failed: 'حدث خطأ. حاول مرة أخرى.', ended: 'انتهت هذه المحادثة.', offline: 'يبدو أنك غير متصل بالإنترنت.',
-    limit: 'وصلت هذه المحادثة إلى الحد الأقصى للرسائل.', daily: 'وصل المساعد إلى حده اليومي. حاول مرة أخرى غدًا.', powered: 'الإجابات من مستندات هذا الموقع وقد لا تكون دقيقة دائمًا.',
+    verified: 'تم تسجيل الدخول', limit: 'وصلت هذه المحادثة إلى الحد الأقصى للرسائل.', daily: 'وصل المساعد إلى حده اليومي. حاول مرة أخرى غدًا.', powered: 'الإجابات من مستندات هذا الموقع وقد لا تكون دقيقة دائمًا.',
   },
 }
 export type EmbedLabels = typeof embedCopy.en

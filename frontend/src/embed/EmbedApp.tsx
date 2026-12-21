@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { embedCopy } from './embed-copy'
 import type { EmbedLabels } from './embed-copy'
-import { isInit, widgetIdFrom } from './handshake'
+import { identityMessage, isInit, widgetIdFrom } from './handshake'
 import { WidgetClient, WidgetError } from './widget-client'
 import type { WidgetConfig, WidgetReply } from './widget-client'
 
@@ -28,6 +28,8 @@ export function EmbedApp() {
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [verified, setVerified] = useState(false)
+  const identityTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const client = useRef<WidgetClient | null>(null)
   const parentOrigin = useRef<string | null>(null)
   const list = useRef<HTMLOListElement>(null)
@@ -35,10 +37,38 @@ export function EmbedApp() {
   const locale = (config?.language ?? hinted) === 'ar' ? 'ar' : 'en'
   const t = embedCopy[locale]
 
+  function requestIdentity() {
+    // EXT-09.C: ask the verified parent page for a fresh signed assertion; without one the visitor stays anonymous.
+    if (parentOrigin.current) window.parent.postMessage({ type: 'SANAD_IDENTITY_REQUEST', v: 1 }, parentOrigin.current)
+  }
+
+  async function identify(assertion: string) {
+    const current = client.current
+    if (!current?.active) return
+    try {
+      const seconds = await current.verify(assertion)
+      if (client.current !== current) return
+      setVerified(true)
+      clearTimeout(identityTimer.current)
+      // Ask again a minute before the proof ends, so a long conversation keeps its private answers.
+      identityTimer.current = setTimeout(requestIdentity, Math.max(30, seconds - 60) * 1000)
+    } catch {
+      if (client.current === current) setVerified(false)
+    }
+  }
+
+  async function signOut() {
+    clearTimeout(identityTimer.current)
+    setVerified(false)
+    try { await client.current?.signOut() } catch { /* the proof also expires on its own */ }
+  }
+
   async function start() {
     const origin = parentOrigin.current
     if (!origin || !widgetId.current) return
     client.current?.end()
+    clearTimeout(identityTimer.current)
+    setVerified(false)
     const next = new WidgetClient(widgetId.current, origin)
     client.current = next
     setPhase('connecting'); setTurns([]); setError('')
@@ -48,6 +78,7 @@ export function EmbedApp() {
       setConfig(value); setPhase('ready')
       // Only non-sensitive presentation data goes to the verified parent origin.
       window.parent.postMessage({ type: 'SANAD_THEME', v: 1, primary_color: value.primary_color, position: value.position }, origin)
+      if (value.customer_verification) requestIdentity()
       setTimeout(() => input.current?.focus(), 0)
     } catch (failure) {
       if (client.current !== next) return
@@ -61,6 +92,8 @@ export function EmbedApp() {
     if (!widgetId.current || window.parent === window) { setPhase('unavailable'); return }
     let started = false
     function onMessage(event: MessageEvent) {
+      const identity = identityMessage(event, window.parent, parentOrigin.current)
+      if (identity) { void (identity.type === 'SANAD_IDENTITY' ? identify(identity.assertion) : signOut()); return }
       if (started || !isInit(event, window.parent)) return
       started = true
       parentOrigin.current = event.origin
@@ -69,7 +102,7 @@ export function EmbedApp() {
     window.addEventListener('message', onMessage)
     // Subscribe first, then announce. READY carries no data, so '*' is safe here only.
     window.parent.postMessage({ type: 'SANAD_READY', v: 1 }, '*')
-    return () => { window.removeEventListener('message', onMessage); client.current?.end() }
+    return () => { window.removeEventListener('message', onMessage); clearTimeout(identityTimer.current); client.current?.end() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -121,6 +154,7 @@ export function EmbedApp() {
     <header className="embed-head">
       <span className="embed-avatar" aria-hidden="true">{(config?.name ?? 'S').slice(0, 1)}</span>
       <h1 dir="auto">{config?.name ?? '\u00a0'}</h1>
+      {verified && <span className="embed-verified" role="status">{t.verified}</span>}
       <button type="button" className="embed-close" onClick={close} aria-label={t.close}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
     </header>

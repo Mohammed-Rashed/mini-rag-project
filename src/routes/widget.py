@@ -12,7 +12,7 @@ from routes.projects import require_writable
 from services.chat_service import ChatService
 from services.quota_service import QuotaError, QuotaService
 from services.widget_service import (TOKEN, WidgetError, authorize_chat, digest, open_session,
-                                     refresh_session)
+                                     refresh_session, sign_out_visitor, verify_visitor)
 
 router = APIRouter(prefix="/api/v1/widget", tags=["widget"], route_class=ChatRoute)
 WINDOW = 60
@@ -29,6 +29,12 @@ class WidgetChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     message: str = Field(min_length=1, max_length=1000, pattern=r"^[^\x00]+$")
     client_message_id: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+
+
+class VisitorAssertion(BaseModel):
+    # EXT-09.C: signed by the customer's server for its logged-in shopper; handed over by the page.
+    model_config = ConfigDict(extra="forbid")
+    assertion: SecretStr = Field(min_length=1, max_length=4096)
 
 
 def no_store(status, body):
@@ -99,6 +105,25 @@ async def renew_session(request: Request, token=Depends(guest_token), settings=D
     finally:
         await quota.close()
     return no_store(200, result)
+
+
+@router.post("/verification", dependencies=GUARDS)
+async def verify(body: VisitorAssertion, request: Request, token=Depends(guest_token), settings=Depends(get_settings)):
+    require_enforcement(settings)
+    quota = QuotaService(request.app.state.postgres_sessions, settings)
+    try:
+        await throttle(quota, (("ip", client_address(request, settings), settings.WIDGET_SESSION_RATE_PER_IP),
+            ("verify", digest(token.get_secret_value()), settings.WIDGET_REFRESH_RATE_PER_SESSION)))
+    finally:
+        await quota.close()
+    return no_store(201, await verify_visitor(request.app.state.postgres_sessions, settings, token,
+                                              body.assertion.get_secret_value()))
+
+
+@router.post("/verification/revoke", dependencies=GUARDS)
+async def sign_out(request: Request, token=Depends(guest_token), settings=Depends(get_settings)):
+    require_enforcement(settings)
+    return no_store(200, await sign_out_visitor(request.app.state.postgres_sessions, token))
 
 
 async def admission(body: WidgetChatRequest, request: Request, token=Depends(guest_token), settings=Depends(get_settings)):

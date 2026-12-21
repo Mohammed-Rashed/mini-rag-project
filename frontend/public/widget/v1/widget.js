@@ -3,6 +3,13 @@
  *   <script src="https://YOUR-SANAD-HOST/widget/v1/widget.js" data-widget-id="w_..." defer></script>
  * Optional: data-color="#0e7490" data-position="right|left" data-lang="en|ar".
  * The widget ID is public; this file never contains or receives a secret.
+ *
+ * Optional identified visitors (EXT-09.C, enabled per widget in the dashboard): your server signs a
+ * short-lived assertion for the logged-in customer with your verification issuer secret, and the page
+ * provides it before or after this script loads:
+ *   window.SanadIdentity = "eyJ...";                       // or
+ *   window.SanadIdentity = function () { return fetch('/sanad/identity').then(function (r) { return r.text(); }); };
+ * Call SanadWidget.signOut() when the customer logs out. Never put the issuer secret in the page.
  */
 (function () {
   'use strict';
@@ -62,6 +69,17 @@
   }
   place();
 
+  var JWS = /^[A-Za-z0-9_-]{2,1024}\.[A-Za-z0-9_-]{2,2048}\.[A-Za-z0-9_-]{2,1024}$/;
+  function sendIdentity() {
+    // Asked by the iframe only when the widget is configured for identified visitors.
+    var provider = window.SanadIdentity;
+    if (!provider) return;
+    Promise.resolve(typeof provider === 'function' ? provider() : provider).then(function (value) {
+      value = typeof value === 'string' ? value.trim() : '';
+      if (JWS.test(value) && frame.contentWindow) frame.contentWindow.postMessage({ type: 'SANAD_IDENTITY', v: 1, assertion: value }, origin);
+    }, function () { /* no identity: the visitor stays anonymous */ });
+  }
+
   var loaded = false;
   var ready = false;
   function setOpen(open) {
@@ -85,6 +103,8 @@
     if (data.type === 'SANAD_READY' && !ready) {
       ready = true;
       frame.contentWindow.postMessage({ type: 'SANAD_INIT', v: 1 }, origin);
+    } else if (data.type === 'SANAD_IDENTITY_REQUEST' && ready) {
+      sendIdentity();
     } else if (data.type === 'SANAD_CLOSE') {
       setOpen(false);
     } else if (data.type === 'SANAD_THEME') {
@@ -107,6 +127,10 @@
   window.SanadWidget = Object.freeze({
     open: function () { setOpen(true); },
     close: function () { if (!frame.hidden) setOpen(false); },
+    signOut: function () {
+      try { delete window.SanadIdentity; } catch (e) { window.SanadIdentity = undefined; }
+      if (ready && frame.contentWindow) frame.contentWindow.postMessage({ type: 'SANAD_SIGN_OUT', v: 1 }, origin);
+    },
     destroy: function () { host.remove(); try { delete window.SanadWidget; } catch (e) { window.SanadWidget = undefined; } }
   });
 })();

@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { WidgetClient, WidgetError } from './widget-client'
-import { isInit, widgetIdFrom } from './handshake'
+import { identityMessage, isInit, widgetIdFrom } from './handshake'
 
 const token = (c: string) => `mr_ws_${c.repeat(43)}`
 const conv = '00000000-0000-4000-8000-000000000001'
@@ -99,4 +99,33 @@ it('accepts INIT only once-shaped, from the real parent, and reads a valid widge
   expect(isInit({ ...ok, data: 'SANAD_INIT' }, parent)).toBe(false)
   expect(widgetIdFrom('?widget=w_demo01&lang=ar')).toBe('w_demo01')
   expect(widgetIdFrom('?widget=<script>')).toBeNull()
+})
+
+it('exchanges a page assertion with the session token and signs out (EXT-09.C)', async () => {
+  const jws = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl'
+  const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(json({ ...JSON.parse(await session().text()), config: { ...config, customer_verification: true } }, 201))
+    .mockResolvedValueOnce(json({ verified: true, expires_in: 1800 }, 201)).mockResolvedValueOnce(json({ verified: false }))
+  const client = new WidgetClient('w_demo01', 'https://shop.example.com', transport)
+  expect((await client.open()).customer_verification).toBe(true)
+  expect(await client.verify(jws)).toBe(1800)
+  const [url, init] = transport.mock.calls[1]
+  expect(url).toBe('/api/v1/widget/verification')
+  expect(JSON.parse(init!.body as string)).toEqual({ assertion: jws })
+  expect((init!.headers as Record<string, string>).Authorization).toBe(`Bearer ${token('a')}`)
+  await client.signOut()
+  expect(transport.mock.calls[2][0]).toBe('/api/v1/widget/verification/revoke')
+  await expect(client.verify('not-a-jws')).rejects.toMatchObject({ code: 'verification_failed' })
+  expect(transport).toHaveBeenCalledTimes(3)
+  client.end()
+})
+
+it('accepts identity messages only from the parent at the verified origin', () => {
+  const parent = {}
+  const ok = { source: parent, origin: 'https://shop.example.com', data: { type: 'SANAD_IDENTITY', v: 1, assertion: 'a.b.c' } }
+  expect(identityMessage(ok, parent, 'https://shop.example.com')).toEqual(ok.data)
+  expect(identityMessage({ ...ok, data: { type: 'SANAD_SIGN_OUT', v: 1 } }, parent, 'https://shop.example.com')).toEqual({ type: 'SANAD_SIGN_OUT', v: 1 })
+  expect(identityMessage(ok, parent, null)).toBeNull()
+  expect(identityMessage({ ...ok, origin: 'https://evil.example' }, parent, 'https://shop.example.com')).toBeNull()
+  expect(identityMessage({ ...ok, source: {} }, parent, 'https://shop.example.com')).toBeNull()
+  expect(identityMessage({ ...ok, data: { ...ok.data, extra: 1 } }, parent, 'https://shop.example.com')).toBeNull()
 })

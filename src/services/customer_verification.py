@@ -7,7 +7,9 @@ The customer's own authenticated backend signs a short-lived assertion (a JWT, c
      "external_user_id": "<same value sent to /api/v1/chat>", "scope": ["orders.read"],
      "iat": now, "exp": now + <= 5 min, "jti": "<unique nonce>"}
 
-and exchanges it once through the server-side Chat API. The result is a server-side proof bound to
+and exchanges it once through the server-side Chat API. EXT-09.C: for an identified widget visitor the
+assertion carries "widget_id": "<public widget id>" instead of external_user_id (the page cannot know the
+visitor's random id), and only the issuer the widget is configured with is accepted. The result is a server-side proof bound to
 org, issuer (and its secret version), customer subject, integration, channel, conversation and the
 allowed operations. An order number, external_user_id or phone number is never proof on its own.
 Every failure returns the same neutral error, so callers learn nothing about which check failed.
@@ -131,8 +133,10 @@ def operations_of(claims):
     return sorted(values)
 
 
-async def decode(session, settings, org_id, assertion, actor_id):
-    """Verified claims and issuer row; one neutral error for every failure."""
+async def decode(session, settings, org_id, assertion, binding, issuer_id=None):
+    """Verified claims and issuer row; one neutral error for every failure.
+
+    binding maps claim -> required value (who the assertion was issued for); issuer_id restricts the issuer."""
     if not isinstance(assertion, str) or len(assertion) > 4096:
         raise failed()
     try:
@@ -144,7 +148,7 @@ async def decode(session, settings, org_id, assertion, actor_id):
         raise failed()
     row = await session.scalar(select(VerificationIssuer).where(VerificationIssuer.org_id == org_id,
         VerificationIssuer.public_id == issuer).with_for_update(read=True))
-    if row is None or row.revoked_at is not None:
+    if row is None or row.revoked_at is not None or (issuer_id is not None and row.id != issuer_id):
         raise failed()
     try:
         secret = open_value(ring_for(settings, row.key_id), row.key_id, row.nonce, row.ciphertext,
@@ -160,20 +164,21 @@ async def decode(session, settings, org_id, assertion, actor_id):
             or claims["exp"] - claims["iat"] > limit or claims["iat"] > now + LEEWAY
             or not isinstance(subject, str) or not 1 <= len(subject) <= 255 or "\x00" in subject
             or not isinstance(jti, str) or not JTI.fullmatch(jti)
-            # Binds the assertion to the actor the integration chats as; it cannot be reused for another user.
-            or claims.get("external_user_id") != actor_id):
+            # Binds the assertion to the actor (Chat API) or widget it was issued for; no reuse elsewhere.
+            or any(claims.get(name) != value for name, value in binding.items())):
         raise failed()
     return row, claims, operations_of(claims)
 
 
-async def exchange(session, settings, scope, conversation_id, assertion):
+async def exchange(session, settings, scope, conversation_id, assertion, *, binding=None, issuer_id=None):
     """Mint (or, for an identical retry, return) the proof for one conversation. Session is conversation-bound."""
     conversation = await session.scalar(select(Conversation.id).where(Conversation.org_id == scope.org_id,
         Conversation.id == conversation_id, Conversation.actor_kind == scope.actor_kind, Conversation.actor_id == scope.actor_id,
         Conversation.integration_id == scope.integration_id, Conversation.channel == scope.channel))
     if conversation is None:
         raise failed()
-    row, claims, operations = await decode(session, settings, scope.org_id, assertion, scope.actor_id)
+    binding = {"external_user_id": scope.actor_id} if binding is None else binding
+    row, claims, operations = await decode(session, settings, scope.org_id, assertion, binding, issuer_id)
     digest = hashlib.sha256(f"{row.id}|{claims['jti']}".encode()).hexdigest()
     now = await database_now(session)
     existing = await session.scalar(select(CustomerVerification).where(CustomerVerification.org_id == scope.org_id,

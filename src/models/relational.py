@@ -263,6 +263,8 @@ class WidgetConfig(Entity):
         sa.UniqueConstraint("org_id", "id"),
         sa.UniqueConstraint("org_id", "assistant_id"),
         sa.ForeignKeyConstraint(["org_id", "assistant_id"], ["assistants.org_id", "assistants.id"]),
+        sa.ForeignKeyConstraint(["org_id", "verification_issuer_id"], ["verification_issuers.org_id", "verification_issuers.id"],
+                                name="fk_widget_configs_verification_issuer"),
         sa.CheckConstraint("jsonb_typeof(allowed_origins) = 'array'", name="ck_widget_configs_origins"),
         sa.CheckConstraint("jsonb_typeof(theme) = 'object'", name="ck_widget_configs_theme"),
         sa.CheckConstraint("citations IN ('none', 'title', 'page')", name="ck_widget_configs_citations"),
@@ -284,6 +286,8 @@ class WidgetConfig(Entity):
     updated_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())
     daily_message_limit: Mapped[Optional[int]] = mapped_column(sa.Integer())
     daily_cost_limit_micro: Mapped[Optional[int]] = mapped_column(sa.BigInteger())
+    # EXT-09.C: when set, a page may hand the widget a signed assertion from this issuer.
+    verification_issuer_id: Mapped[Optional[UUID]]
 
 
 class WidgetUsageDay(Base):
