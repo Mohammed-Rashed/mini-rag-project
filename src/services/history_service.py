@@ -108,8 +108,9 @@ class HistoryService:
             .offset((page - 1) * size).limit(size))).all()
         return [self._item(row) for row in rows], total
 
-    async def detail(self, conversation_id, after, size):
-        await bind_reader(self.session, self.tenant)
+    async def detail(self, conversation_id, after, size, *, bound=False):
+        if not bound:  # EXT-03.B: the staff inbox binds its own reader after its own authorization
+            await bind_reader(self.session, self.tenant)
         row = (await self.session.execute(self._query().where(Conversation.id == conversation_id))).first()
         if row is None:
             raise HTTPException(404, "Conversation not found")
@@ -120,32 +121,17 @@ class HistoryService:
         messages = messages[:size]
         return {**self._item(row), "messages": [{"id": m.id, "sequence": m.sequence, "role": m.role,
                 "text": m.text, "status": m.status, "created_at": m.created_at,
-                "sources": public_sources(m.sources),"tool_results":m.tool_results} for m in messages],
+                "sources": public_sources(m.sources),"tool_results":m.tool_results,
+                "author_user_id": m.author_user_id} for m in messages],
             "has_more": more, "next_after": messages[-1].sequence if more else None}
 
 
 async def move_conversation(session, tenant, conversation_id, to_state, expected_revision):
-    """EXT-03.A staff path: OWNER/ADMIN change who answers. The org-wide reader only finds the conversation;
-    the write then runs under that conversation's own actor scope, so actor RLS is never relaxed."""
-    from services.conversation_scope import ConversationScope, bind_conversation
+    """EXT-03.A staff path: OWNER/ADMIN change who answers, through the EXT-03.B staff-write path."""
     from services.handoff import staff_transition
+    from services.staff_inbox import finish, locate
     tenant.require(Role.OWNER, Role.ADMIN)
-    await bind_tenant(session, tenant)
-    await session.execute(text("SELECT set_config('mini_rag.history_reader', 'on', true)"))
-    found = (await session.execute(select(Conversation.actor_kind, Conversation.actor_id, Conversation.integration_id,
-        Conversation.channel).where(Conversation.org_id == tenant.org_id, Conversation.id == conversation_id))).first()
-    await session.execute(text("SELECT set_config('mini_rag.history_reader', '', true)"))
-    if found is None:
-        raise HTTPException(404, "Conversation not found")
-    if found.channel == "dashboard":
-        raise HTTPException(409, "Playground conversations are never handed off")
-    await bind_conversation(session, tenant, ConversationScope(tenant.org_id, *found))
-    value = await session.scalar(select(Conversation).where(Conversation.org_id == tenant.org_id,
-        Conversation.id == conversation_id).with_for_update().execution_options(populate_existing=True))
-    if value is None:
-        raise HTTPException(404, "Conversation not found")
+    value = await locate(session, tenant, conversation_id)
     staff_transition(session, value, to_state, expected_revision, tenant.user_id)
-    result = {"id": value.id, "handoff": {"state": value.handoff_state, "revision": value.handoff_revision,
-              "reason": value.handoff_reason, "at": value.handoff_at}}
-    await session.commit()
-    return result
+    result = await finish(session, tenant, value)
+    return {"id": result["id"], "handoff": {k: result["handoff"][k] for k in ("state", "revision", "reason", "at")}}

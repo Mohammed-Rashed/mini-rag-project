@@ -1,4 +1,4 @@
-export type Organization = { id: string; name: string; slug: string; role: 'OWNER' | 'ADMIN' | 'EDITOR' | 'VIEWER' }
+export type Organization = { id: string; name: string; slug: string; role: 'OWNER' | 'ADMIN' | 'EDITOR' | 'VIEWER' | 'AGENT' }
 export type Identity = { id: string; email: string; memberships: Organization[] }
 type Tokens = { access_token: string; token_type: string; expires_in: number }
 /** Error-envelope codes the dashboard can explain (EXT-01.3.B tools). */
@@ -30,7 +30,7 @@ function identity(value: unknown): Identity {
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
   if (!data || !uuid.test(data.id) || typeof data.email !== 'string' || !Array.isArray(data.memberships) ||
       data.memberships.some(o => !o || !uuid.test(o.id) || typeof o.name !== 'string' ||
-        typeof o.slug !== 'string' || !['OWNER', 'ADMIN', 'EDITOR', 'VIEWER'].includes(o.role)) ||
+        typeof o.slug !== 'string' || !['OWNER', 'ADMIN', 'EDITOR', 'VIEWER', 'AGENT'].includes(o.role)) ||
       new Set(data.memberships.map(o => o.id)).size !== data.memberships.length) throw new ApiError(502)
   return data
 }

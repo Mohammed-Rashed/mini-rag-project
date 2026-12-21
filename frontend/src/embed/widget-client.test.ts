@@ -129,3 +129,26 @@ it('accepts identity messages only from the parent at the verified origin', () =
   expect(identityMessage({ ...ok, source: {} }, parent, 'https://shop.example.com')).toBeNull()
   expect(identityMessage({ ...ok, data: { ...ok.data, extra: 1 } }, parent, 'https://shop.example.com')).toBeNull()
 })
+
+it('polls staff replies with the bearer token and validates their order (EXT-03.B)', async () => {
+  const staff = (sequence: number, text = 'أهلاً') => ({ id: `00000000-0000-4000-8000-${String(sequence).padStart(12, '0')}`, sequence, text,
+    created_at: '2026-12-21T10:00:00Z' })
+  const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(session())
+    .mockResolvedValueOnce(json({ handoff: 'staff', messages: [staff(3), staff(5)] }))
+  const client = new WidgetClient('w_demo01', 'https://shop.example.com', transport)
+  await client.open()
+  const update = await client.staffMessages(2)
+  expect(update).toEqual({ handoff: 'staff', messages: [{ id: staff(3).id, sequence: 3, text: 'أهلاً' }, { id: staff(5).id, sequence: 5, text: 'أهلاً' }] })
+  const [url, init] = transport.mock.calls[1]
+  expect(url).toBe('/api/v1/widget/messages?after=2')
+  expect(init!.method).toBe('GET')
+  expect(init!.headers).toHaveProperty('Authorization', `Bearer ${token('a')}`)
+  for (const bad of [{ handoff: 'human', messages: [] }, { handoff: 'staff', messages: [staff(2)] }, { handoff: 'staff', messages: [staff(4), staff(3)] },
+                     { handoff: 'staff', messages: [staff(3, '')] }]) {
+    transport.mockResolvedValueOnce(json(bad))
+    await expect(client.staffMessages(2)).rejects.toMatchObject({ status: 502 })
+  }
+  await expect(client.staffMessages(-1)).rejects.toMatchObject({ status: 400 })
+  client.end()
+  await expect(client.staffMessages(0)).rejects.toMatchObject({ status: 401 })
+})

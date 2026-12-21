@@ -1,6 +1,6 @@
 """Public guest widget API: session bootstrap, renewal and bounded chat (MR-29)."""
 import asyncio
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from helpers.client_address import client_address as forwarded_client, trusted_networks
@@ -141,6 +141,15 @@ async def admission(body: WidgetChatRequest, request: Request, token=Depends(gue
         yield ticket
     finally:
         await quota.close()
+
+
+@router.get("/messages", dependencies=[Depends(require_embed_origin)])
+async def staff_messages(request: Request, after: int = Query(0, ge=0, le=2**62), token=Depends(guest_token),
+                         settings=Depends(get_settings)):
+    """EXT-03.B: staff replies in this visitor's conversation; polled only while the chat is with staff."""
+    require_enforcement(settings)
+    from services.staff_inbox import widget_staff_messages
+    return no_store(200, await widget_staff_messages(request.app.state.postgres_sessions, token, after))
 
 
 @router.post("/chat", dependencies=GUARDS)

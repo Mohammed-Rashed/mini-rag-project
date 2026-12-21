@@ -212,6 +212,27 @@ class WhatsAppMessageTests(Base):
         self.assertEqual(self.sql("SELECT string_agg(role, ',' ORDER BY sequence) FROM messages"), "user,assistant,user")
         self.assertEqual(self.sql("SELECT count(*) FROM whatsapp_contacts WHERE conversation_id IS NOT NULL"), "1")
 
+    def test_staff_inbox_reply_is_sent_on_the_same_number(self):
+        # EXT-03.B: a staff reply goes out through the fenced send path, even while the bot is paused.
+        from routes import inbox
+        self.client.app.include_router(inbox.router)
+        self.hook(message("When do you open?", mid="S1"))
+        self.drain()
+        conversation = self.sql("SELECT id FROM conversations")
+        self.sql(f"UPDATE conversations SET handoff_state = 'staff', handoff_revision = 2, assigned_user_id = '{self.user}'")
+        self.sql("UPDATE whatsapp_contacts SET bot_paused_until = now() + interval '1 hour'")
+        reply = self.client.post(f"/api/v1/organizations/{self.org}/inbox/conversations/{conversation}/reply",
+                                 headers=self.headers, json={"expected_revision": 2, "text": "Hi, this is Mona from support"})
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(self.drain(), ["sent"])
+        self.sent.assert_awaited_with(self.number["instance"], JID, "Hi, this is Mona from support",
+                                      self.settings.WHATSAPP_REPLY_DELAY_MS)
+        self.sql("UPDATE whatsapp_numbers SET status = 'paused'")
+        refused = self.client.post(f"/api/v1/organizations/{self.org}/inbox/conversations/{conversation}/reply",
+                                   headers=self.headers, json={"expected_revision": 3, "text": "again"})
+        self.assertEqual(refused.status_code, 409)
+        self.assertEqual(self.sql("SELECT count(*) FROM messages WHERE role = 'staff'"), "1")
+
     def test_burst_is_debounced_into_one_answer(self):
         self.settings.WHATSAPP_DEBOUNCE_SECONDS = 2
         self.hook(message("Hello", mid="B1"))

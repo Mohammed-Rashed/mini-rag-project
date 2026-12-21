@@ -5,7 +5,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 
 from db.session import postgres_lifespan
 from helpers.config import Settings, get_settings
-from routes import answers, api_keys, assistants, assistant_tools, auth, base, chat, conversations, credentials, data, documents, health, history, knowledge_bases, nlp, playground, tools, usage, verification, whatsapp, widget, widgets
+from routes import answers, api_keys, assistants, assistant_tools, auth, base, chat, conversations, credentials, data, documents, health, history, inbox, knowledge_bases, nlp, playground, tools, usage, verification, whatsapp, widget, widgets
 from services.mongo_catalog import MongoCatalog
 from services.staging_index import StagingIndex
 from services.postgres_catalog import LEGACY_ORG_ID, PostgresCatalog
@@ -104,6 +104,7 @@ app.include_router(widget.router)
 app.include_router(widgets.router)
 app.include_router(conversations.router)
 app.include_router(history.router)
+app.include_router(inbox.router)
 app.include_router(knowledge_bases.router)
 app.include_router(documents.router)
 app.include_router(answers.router)

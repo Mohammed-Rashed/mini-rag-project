@@ -1,7 +1,7 @@
 export const embedCopy = {
   en: {
     close: 'Close chat', placeholder: 'Type your question…', send: 'Send', typing: 'Assistant is typing…',
-    connecting: 'Connecting…', sources: 'Sources', page: 'page', notFound: 'Not found in the documents',
+    connecting: 'Connecting…', sources: 'Sources', page: 'page', notFound: 'Not found in the documents', staff: 'Support team', withStaff: 'With our team',
     you: 'You', assistant: 'Assistant', retry: 'Try again', newChat: 'New conversation',
     unavailable: 'Chat is not available on this website.', busy: 'The assistant is busy. Please try again in a minute.',
     failed: 'Something went wrong. Please try again.', ended: 'This conversation has ended.', offline: 'You appear to be offline.',
@@ -9,7 +9,7 @@ export const embedCopy = {
   },
   ar: {
     close: 'إغلاق المحادثة', placeholder: 'اكتب سؤالك…', send: 'إرسال', typing: 'المساعد يكتب…',
-    connecting: 'جارٍ الاتصال…', sources: 'المصادر', page: 'صفحة', notFound: 'غير موجود في المستندات',
+    connecting: 'جارٍ الاتصال…', sources: 'المصادر', page: 'صفحة', notFound: 'غير موجود في المستندات', staff: 'فريق الدعم', withStaff: 'مع فريق الدعم',
     you: 'أنت', assistant: 'المساعد', retry: 'حاول مرة أخرى', newChat: 'محادثة جديدة',
     unavailable: 'المحادثة غير متاحة على هذا الموقع.', busy: 'المساعد مشغول. حاول مرة أخرى بعد دقيقة.',
     failed: 'حدث خطأ. حاول مرة أخرى.', ended: 'انتهت هذه المحادثة.', offline: 'يبدو أنك غير متصل بالإنترنت.',

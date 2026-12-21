@@ -23,6 +23,7 @@ class Role(str, Enum):
     ADMIN = "ADMIN"
     EDITOR = "EDITOR"
     VIEWER = "VIEWER"
+    AGENT = "AGENT"  # EXT-03.B: support inbox only
 
 
 @dataclass(frozen=True)

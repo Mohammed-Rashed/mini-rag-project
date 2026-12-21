@@ -8,6 +8,10 @@ import { IntegrationWorkspace, integrationPages } from './IntegrationWorkspace'
 import type { IntegrationPage } from './IntegrationWorkspace'
 import { integrationCopy } from './integration-copy'
 import { ConversationsWorkspace, UsageWorkspace } from './InsightsWorkspace'
+import { InboxWorkspace } from './InboxWorkspace'
+import { TeamWorkspace } from './TeamWorkspace'
+import { InboxApi } from './inbox-api'
+import { inboxCopy } from './inbox-copy'
 
 const copy = {
   en: {
@@ -23,7 +27,7 @@ const copy = {
     ready: 'Your workspace is ready', readyHint: 'You are signed in to the organization below.',
     role: 'Your role', name: 'Organization name', slug: 'Workspace identifier',
     next: 'What’s next', nextHint: 'Manage documents, configure an assistant and test its saved answers in the playground.',
-    knowledge: 'Knowledge bases', assistants: 'Assistants', playground: 'Playground', integration: 'Integration', conversations: 'Conversations', usage: 'Usage', soon: 'Coming soon',
+    knowledge: 'Knowledge bases', assistants: 'Assistants', playground: 'Playground', integration: 'Integration', conversations: 'Conversations', usage: 'Usage', team: 'Team', soon: 'Coming soon',
     session: 'You stay signed in on this browser until you sign out or the session expires (7 days).',
     footer: 'SANAD CONNECT · GROUNDED AI WORKSPACE', choose: 'Choose your organization', home: 'Overview',
     pillars: ['Grounded answers', 'Arabic & English', 'Every source cited'],
@@ -44,7 +48,7 @@ const copy = {
     ready: 'مساحة عملك جاهزة', readyHint: 'أنت مسجّل الدخول إلى الشركة الموضّحة أدناه.',
     role: 'دورك', name: 'اسم الشركة', slug: 'معرّف مساحة العمل',
     next: 'الخطوة القادمة', nextHint: 'أدِر المستندات واضبط مساعدًا واختبر إجاباته المحفوظة في تجربة المحادثة.',
-    knowledge: 'قواعد المعرفة', assistants: 'المساعدون', playground: 'تجربة المحادثة', integration: 'التكاملات', conversations: 'المحادثات', usage: 'الاستهلاك', soon: 'قريبًا',
+    knowledge: 'قواعد المعرفة', assistants: 'المساعدون', playground: 'تجربة المحادثة', integration: 'التكاملات', conversations: 'المحادثات', usage: 'الاستهلاك', team: 'الفريق', soon: 'قريبًا',
     session: 'تظل مسجّل الدخول على هذا المتصفح حتى تسجّل الخروج أو تنتهي الجلسة (7 أيام).',
     footer: 'سَنَد كونكت · مساحة ذكاء اصطناعي موثّقة', choose: 'اختر شركتك', home: 'نظرة عامة',
     pillars: ['إجابات من مستنداتك', 'عربي وإنجليزي', 'لكل إجابة مصدر'],
@@ -76,10 +80,24 @@ export function App() {
   // settles we show a neutral splash, never the sign-in form (no login flash).
   const [restoring, setRestoring] = useState(true)
   const [message, setMessage] = useState<Message | null>(null)
-  const [view, setView] = useState<'home' | 'knowledge' | 'assistants' | 'playground' | 'integration' | 'conversations' | 'usage'>('home')
+  const [view, setView] = useState<'home' | 'knowledge' | 'assistants' | 'playground' | 'integration' | 'conversations' | 'usage' | 'inbox' | 'team'>('home')
+  const [waiting, setWaiting] = useState(0)
   const [integrationPage, setIntegrationPage] = useState<IntegrationPage>('api')
   const request = useRef(0)
   const selected = account?.memberships.find(o => o.id === orgId)
+  const staffOrg = selected && ['OWNER', 'ADMIN', 'AGENT'].includes(selected.role) ? selected.id : null
+
+  useEffect(() => {
+    // EXT-03.B: new-handoff notification — the sidebar shows how many conversations wait for a person.
+    setWaiting(0)
+    if (!staffOrg) return
+    const api = new InboxApi(session, staffOrg)
+    const controller = new AbortController()
+    const read = () => api.summary(controller.signal).then(s => { if (!controller.signal.aborted) setWaiting(s.waiting) }).catch(() => undefined)
+    void read()
+    const timer = setInterval(read, 20000)
+    return () => { controller.abort(); clearInterval(timer) }
+  }, [session, staffOrg])
 
   useEffect(() => {
     document.documentElement.lang = locale
@@ -174,16 +192,21 @@ export function App() {
       </form><p className="privacy"><Icon name="lock" />{t.session}</p></div></section>
   </main>
 
-  const sections = { home: t.home, knowledge: t.knowledge, assistants: t.assistants, playground: t.playground, integration: t.integration, conversations: t.conversations, usage: t.usage }
-  const playgroundBlocked = !selected || selected.role === 'VIEWER'
+  const sections = { home: t.home, knowledge: t.knowledge, assistants: t.assistants, playground: t.playground, integration: t.integration, conversations: t.conversations, usage: t.usage, inbox: inboxCopy[locale].inbox, team: t.team }
+  // EXT-03.B: a support agent works the inbox only; everything else stays closed to them.
+  const agent = selected?.role === 'AGENT'
+  const inboxBlocked = !selected || !['OWNER', 'ADMIN', 'AGENT'].includes(selected.role)
+  const playgroundBlocked = !selected || !['OWNER', 'ADMIN', 'EDITOR'].includes(selected.role)
   const integrationBlocked = !selected || !['OWNER', 'ADMIN'].includes(selected.role)
   return <div className="dashboard">
     <aside className="sidebar"><div className="aurora" aria-hidden="true" />
       <div className="brand"><Logo size={34} /><Wordmark locale={locale} /></div>
       <p className="eyebrow">{t.workspace}</p><nav aria-label={t.workspace}>
         <button aria-current={view === 'home' ? 'page' : undefined} onClick={() => setView('home')}><Icon name="home" />{t.workspace}</button>
-        <button disabled={!selected} aria-current={view === 'knowledge' ? 'page' : undefined} onClick={() => setView('knowledge')}><Icon name="book" />{t.knowledge}</button>
-        <button disabled={!selected} aria-current={view==='assistants'?'page':undefined} onClick={()=>setView('assistants')}><Icon name="bot" />{t.assistants}</button>
+        <button disabled={inboxBlocked} aria-current={view==='inbox'?'page':undefined} onClick={()=>setView('inbox')}><Icon name="inbox" />{inboxCopy[locale].inbox}
+          {waiting > 0 && <span className="nav-badge" aria-label={`${waiting} ${inboxCopy[locale].newWaiting}`}>{waiting}</span>}</button>
+        <button disabled={!selected || agent} aria-current={view === 'knowledge' ? 'page' : undefined} onClick={() => setView('knowledge')}><Icon name="book" />{t.knowledge}</button>
+        <button disabled={!selected || agent} aria-current={view==='assistants'?'page':undefined} onClick={()=>setView('assistants')}><Icon name="bot" />{t.assistants}</button>
         <button disabled={playgroundBlocked} aria-current={view==='playground'?'page':undefined} onClick={()=>setView('playground')}><Icon name="chat" />{t.playground}</button>
         <button disabled={integrationBlocked} aria-current={view==='integration'?'page':undefined} aria-expanded={view==='integration'}
           onClick={()=>setView('integration')}><Icon name="key" />{t.integration}<Icon name="chevron" /></button>
@@ -192,6 +215,7 @@ export function App() {
             onClick={() => setIntegrationPage(id)}>{integrationCopy[locale].pages[id]}</button>)}</div>}
         <button disabled={integrationBlocked} aria-current={view==='conversations'?'page':undefined} onClick={()=>setView('conversations')}><Icon name="history" />{t.conversations}</button>
         <button disabled={integrationBlocked} aria-current={view==='usage'?'page':undefined} onClick={()=>setView('usage')}><Icon name="chart" />{t.usage}</button>
+        <button disabled={integrationBlocked} aria-current={view==='team'?'page':undefined} onClick={()=>setView('team')}><Icon name="team" />{t.team}</button>
       </nav>
       {account && <div className="sidebar-user"><span className="avatar" aria-hidden="true">{account.email.slice(0, 1).toUpperCase()}</span>
         <span dir="ltr">{account.email}</span></div>}
@@ -208,7 +232,14 @@ export function App() {
             <><div className="org-picker"><label htmlFor="organization">{t.organization}</label><select id="organization" value={orgId}
               onChange={e => setOrgId(e.target.value)}><option value="">{t.choose}</option>
               {account.memberships.map(org => <option key={org.id} value={org.id}>{org.name} · {org.role}</option>)}</select></div>
-              {selected ? view === 'knowledge' ? <KnowledgeWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
+              {selected ? view === 'inbox' ? inboxBlocked ? <section className="card empty"><p>{t.denied}</p></section> :
+                <InboxWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
+                  locale={locale} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
+                agent && view !== 'home' ? <section className="card empty"><p>{t.denied}</p></section> :
+                view === 'team' ? integrationBlocked ? <section className="card empty"><p>{t.denied}</p></section> :
+                <TeamWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected} locale={locale} me={account?.id}
+                  onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
+                view === 'knowledge' ? <KnowledgeWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
                 locale={locale} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
                 view === 'integration' ? <IntegrationWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
                   locale={locale} page={integrationPage} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
@@ -276,6 +307,8 @@ const paths: Record<string, string> = {
   logout: 'M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10',
   refresh: 'M20 11a8 8 0 0 0-14.6-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5L20 16M20 20v-4h-4',
   check: 'M5 12.5 10 17 19 7',
+  inbox: 'M4 13h4l2 3h4l2-3h4M4 13l2.5-8h11L20 13v6H4z',
+  team: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14a6 6 0 0 1 3.5 6',
   lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
   spark: 'M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M18 6l-2.5 2.5M8.5 15.5 6 18',
   doc: 'M7 3h7l4 4v14H7zM14 3v4h4',

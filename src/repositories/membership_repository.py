@@ -48,6 +48,15 @@ class MembershipRepository:
         ))
         return result.rowcount == 1
 
+    async def add_member(self, tenant, email, role):
+        """EXT-03.B: add an existing active account by email. None: no such account; False: already a member."""
+        user = await self.session.scalar(select(User.id).where(User.email == email, User.status == "ACTIVE"))
+        if user is None:
+            return None
+        stmt = insert(Membership).values(org_id=tenant.org_id, user_id=user, role=role.value)
+        result = await self.session.execute(stmt.on_conflict_do_nothing(index_elements=["org_id", "user_id"]))
+        return user if result.rowcount == 1 else False
+
     async def remove_member(self, tenant, user_id):
         result = await self.session.execute(delete(Membership).where(
             Membership.org_id == tenant.org_id, Membership.user_id == user_id,

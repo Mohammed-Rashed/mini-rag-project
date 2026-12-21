@@ -137,8 +137,9 @@ class ConversationService:
         for role, content in rows:
             if budget <= 0:
                 break
-            if role not in ("user", "assistant"):
+            if role not in ("user", "assistant", "staff"):
                 raise ValueError("Invalid stored history role")
+            # EXT-03.B: after a resume the bot sees what staff told the customer as its own side of the chat.
             content = content[-budget:]
             result.append((HumanMessage if role == "user" else AIMessage)(content=content))
             budget -= len(content)

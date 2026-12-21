@@ -20,6 +20,10 @@ export type WidgetReply = {
   conversation_id: string; message_id: string; status: 'answered' | 'answer_not_found' | 'handed_off' | 'with_staff'; answer: string; sources: Source[]
 }
 
+/** EXT-03.B: a staff reply in this visitor's conversation. */
+export type StaffMessage = { id: string; sequence: number; text: string }
+export type StaffUpdate = { handoff: 'bot' | 'waiting_for_staff' | 'staff' | 'closed'; messages: StaffMessage[] }
+
 export class WidgetError extends Error {
   constructor(readonly status: number, readonly code: string) { super(code) }
 }
@@ -58,11 +62,11 @@ export class WidgetClient {
     if (!WIDGET_ID.test(widgetId)) throw new WidgetError(400, 'invalid_widget')
   }
 
-  async #post(path: string, body: unknown, signal?: AbortSignal, auth = false): Promise<unknown> {
+  async #post(path: string, body: unknown, signal?: AbortSignal, auth = false, method = 'POST'): Promise<unknown> {
     let response: Response
     try {
       response = await this.transport(`/api/v1/widget/${path}`, {
-        method: 'POST', credentials: 'omit', cache: 'no-store', signal, body: body === undefined ? undefined : JSON.stringify(body),
+        method, credentials: 'omit', cache: 'no-store', signal, body: body === undefined ? undefined : JSON.stringify(body),
         headers: { 'Content-Type': 'application/json', ...(auth && this.#token ? { Authorization: `Bearer ${this.#token}` } : {}) },
       })
     } catch (error) {
@@ -120,6 +124,23 @@ export class WidgetClient {
       if (!await this.refresh()) throw new WidgetError(401, 'session_ended')
       return reply(await this.#post('chat', body, signal, true))
     }
+  }
+
+  /** EXT-03.B: staff replies after `after` (a message sequence); polled only while the chat is with staff. */
+  async staffMessages(after: number, signal?: AbortSignal): Promise<StaffUpdate> {
+    if (!Number.isInteger(after) || after < 0) throw new WidgetError(400, 'invalid_request')
+    if (!this.#token) throw new WidgetError(401, 'session_ended')
+    const value = await this.#post(`messages?after=${after}`, undefined, signal, true, 'GET') as StaffUpdate
+    if (!value || !['bot', 'waiting_for_staff', 'staff', 'closed'].includes(value.handoff) || !Array.isArray(value.messages) ||
+        value.messages.length > 20) throw new WidgetError(502, 'bad_response')
+    let last = after
+    const messages = value.messages.map(m => {
+      if (!m || !UUID.test(m.id) || !Number.isInteger(m.sequence) || m.sequence <= last || !text(m.text, 2000, 1))
+        throw new WidgetError(502, 'bad_response')
+      last = m.sequence
+      return { id: m.id, sequence: m.sequence, text: m.text }
+    })
+    return { handoff: value.handoff, messages }
   }
 
   /** EXT-09.C: exchange the page's assertion; resolves to the proof lifetime in seconds. */

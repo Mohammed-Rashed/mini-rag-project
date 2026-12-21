@@ -160,8 +160,8 @@ class TurnProcessor:
             contact = await session.get(WhatsAppContact, turn.contact_id)
             if number is None or number.status == "paused":
                 return None, "number_paused"
-            if contact.bot_paused_until is not None and contact.bot_paused_until > now:
-                return None, "staff_active"
+            if turn.kind != "STAFF" and contact.bot_paused_until is not None and contact.bot_paused_until > now:
+                return None, "staff_active"  # a staff reply (EXT-03.B) is sent even while the bot is paused
             tenant = await issuer_tenant(session, number)
             if tenant is None:
                 return None, "no_acting_admin"
@@ -227,7 +227,8 @@ class TurnProcessor:
             contact = await session.get(WhatsAppContact, turn.contact_id, populate_existing=True)
             number = await session.scalar(select(WhatsAppNumber).where(WhatsAppNumber.id == turn.number_id))
             # Late suppression: staff took over or the number was paused while the answer was generated.
-            if number is None or number.status == "paused" or (contact.bot_paused_until and contact.bot_paused_until > now):
+            if number is None or number.status == "paused" or (turn.kind != "STAFF" and contact.bot_paused_until
+                                                                and contact.bot_paused_until > now):
                 turn.state, turn.error_code, turn.lease_token, turn.lease_until = "SUPPRESSED", "staff_active", None, None
                 await session.commit()
                 return "suppressed"

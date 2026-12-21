@@ -471,3 +471,25 @@ label.check span:first-of-type { flex: 1; overflow-wrap: anywhere; }
 .tool-result pre { background: var(--surface-2); padding: .8rem 1rem; border-radius: 8px; overflow: auto; max-height: 22rem;
   font-size: .8rem; white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; }
 .tool-grants { margin-block-start: 1rem; }
+
+/* EXT-03.B staff inbox */
+.nav-badge { margin-inline-start: auto; min-inline-size: 1.4rem; padding: 0 .4rem; border-radius: 999px; background: var(--accent); color: #fff; font-size: .72rem; font-weight: 700; line-height: 1.4rem; text-align: center; }
+.segmented { display: inline-flex; gap: .25rem; padding: .25rem; margin-block-end: .75rem; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); }
+.segmented button { border: 0; background: transparent; border-radius: 999px; padding: .35rem .9rem; font: inherit; color: var(--ink-2); cursor: pointer; }
+.segmented button[aria-selected="true"] { background: var(--surface); color: var(--ink); box-shadow: var(--shadow); font-weight: 600; }
+.turn-staff { justify-self: end; background: var(--accent-soft); border: 1px solid var(--accent); }
+.turn-author { display: block; font-size: .72rem; font-weight: 600; color: var(--muted); margin-block-end: .2rem; }
+.turn-user .turn-author { color: #ccfbf1; }
+.inbox-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-block: .75rem; }
+.inbox-actions label.inline { display: inline-flex; gap: .4rem; align-items: center; font-size: .85rem; }
+.inbox-reply { display: grid; gap: .5rem; }
+.inbox-empty { padding: 1rem; }
+
+/* EXT-03.B team */
+.team-form { display: grid; gap: .6rem; margin-block-end: 1rem; }
+.team-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
+.team-row { display: flex; gap: 1rem; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.team-row > div:first-child { display: grid; gap: .2rem; min-inline-size: 0; }
+.team-row strong { overflow-wrap: anywhere; }
+.team-actions { display: flex; gap: .5rem; align-items: center; }
+.confirm { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin-block-start: 1rem; }

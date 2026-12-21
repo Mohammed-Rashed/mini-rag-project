@@ -68,6 +68,7 @@ class WhatsAppTurn(Entity):
         sa.CheckConstraint("reply_text IS NULL OR length(reply_text) <= 4096", name="ck_whatsapp_turns_reply"),
         sa.Index("ux_whatsapp_turns_collecting", "contact_id", unique=True, postgresql_where=sa.text("state = 'PENDING'")),
         sa.Index("ix_whatsapp_turns_due", "state", "due_at"),
+        sa.CheckConstraint("kind IN ('BOT', 'STAFF')", name="ck_whatsapp_turns_kind"),
     )
     updated_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())
     org_id: Mapped[UUID]
@@ -83,6 +84,7 @@ class WhatsAppTurn(Entity):
     reply_text: Mapped[Optional[str]] = mapped_column(sa.Text())
     provider_reply_id: Mapped[Optional[str]] = mapped_column(sa.String(128))
     error_code: Mapped[Optional[str]] = mapped_column(sa.String(64))
+    kind: Mapped[str] = mapped_column(sa.String(8), server_default="BOT")  # EXT-03.B: STAFF = staff reply send
 
 
 class WhatsAppMessage(Entity):
@@ -332,6 +334,8 @@ class Conversation(Entity):
         sa.Index("ix_conversations_owner", "org_id", "actor_kind", "actor_id", "integration_id", "channel", "created_at", "id"),
         sa.Index("ix_conversations_handoff", "org_id", "handoff_state", "handoff_at",
                  postgresql_where=sa.text("handoff_state IN ('waiting_for_staff', 'staff')")),
+        sa.Index("ix_conversations_assigned", "org_id", "assigned_user_id",
+                 postgresql_where=sa.text("assigned_user_id IS NOT NULL")),
         sa.Index("ix_conversations_assistant", "org_id", "assistant_id"),
         sa.Index("ix_conversations_activity", "org_id", "updated_at", "id"),
     )
@@ -349,6 +353,7 @@ class Conversation(Entity):
     handoff_reason: Mapped[Optional[str]] = mapped_column(sa.String(32))
     handoff_at: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))
     unanswered_streak: Mapped[int] = mapped_column(sa.Integer(), server_default="0")
+    assigned_user_id: Mapped[Optional[UUID]] = mapped_column(sa.ForeignKey("users.id"))  # EXT-03.B
 
 
 class ConversationHandoffEvent(Entity):
@@ -365,6 +370,7 @@ class ConversationHandoffEvent(Entity):
     reason: Mapped[str] = mapped_column(sa.String(32))
     revision: Mapped[int] = mapped_column(sa.Integer())
     actor_user_id: Mapped[Optional[UUID]] = mapped_column(sa.ForeignKey("users.id"))
+    assigned_user_id: Mapped[Optional[UUID]] = mapped_column(sa.ForeignKey("users.id"))
 
 
 class WidgetConfig(Entity):
@@ -440,7 +446,8 @@ class Message(Entity):
     __table_args__ = (
         sa.ForeignKeyConstraint(["org_id", "conversation_id"], ["conversations.org_id", "conversations.id"]),
         sa.UniqueConstraint("org_id", "conversation_id", "sequence"),
-        sa.CheckConstraint("role IN ('user', 'assistant')", name="ck_messages_role"),
+        sa.CheckConstraint("role IN ('user', 'assistant', 'staff') AND (role = 'staff') = (author_user_id IS NOT NULL)",
+                           name="ck_messages_role"),
         sa.CheckConstraint("status IN ('COMPLETED', 'FAILED')", name="ck_messages_status"),
         sa.CheckConstraint("sequence >= 1", name="ck_messages_sequence"),
         sa.CheckConstraint("length(text) BETWEEN 1 AND 200000", name="ck_messages_text"),
@@ -452,6 +459,7 @@ class Message(Entity):
     sequence: Mapped[int] = mapped_column(sa.BigInteger())
     role: Mapped[str] = mapped_column(sa.String(16))
     text: Mapped[str]
+    author_user_id: Mapped[Optional[UUID]] = mapped_column(sa.ForeignKey("users.id"))  # EXT-03.B staff replies
     sources: Mapped[list] = mapped_column(JSONB, server_default=sa.text("'[]'::jsonb"))
     tool_results: Mapped[list] = mapped_column(JSONB, server_default=sa.text("'[]'::jsonb"))
     status: Mapped[str] = mapped_column(sa.String(16), server_default="COMPLETED")
@@ -499,7 +507,7 @@ class User(Entity):
 class Membership(Base):
     __tablename__ = "memberships"
     __table_args__ = (
-        sa.CheckConstraint("role IN ('OWNER', 'ADMIN', 'EDITOR', 'VIEWER')", name="ck_memberships_role"),
+        sa.CheckConstraint("role IN ('OWNER', 'ADMIN', 'EDITOR', 'VIEWER', 'AGENT')", name="ck_memberships_role"),
         sa.Index("ix_memberships_user_id", "user_id"),
     )
     org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"), primary_key=True)

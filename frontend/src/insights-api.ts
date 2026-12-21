@@ -10,7 +10,7 @@ export type ConversationSummary = {
   actor_kind: 'USER' | 'EXTERNAL' | 'VISITOR'; actor_id: string; source: string | null; message_count: number;
   failed_replies: number; preview: string | null; created_at: string; updated_at: string
 }
-export type HistoryMessage = { id: string; sequence: number; role: 'user' | 'assistant'; text: string;
+export type HistoryMessage = { id: string; sequence: number; role: 'user' | 'assistant' | 'staff'; text: string;
   status: 'COMPLETED' | 'FAILED'; created_at: string; sources: { file_name: string; page: number | null }[];tool_results?:ToolEvidence[] }
 export type ConversationDetail = ConversationSummary & { messages: HistoryMessage[]; has_more: boolean; next_after: number | null }
 export type HistoryPage = { items: ConversationSummary[]; page: number; page_size: number; total: number; total_pages: number }
@@ -48,7 +48,7 @@ function summary(value: unknown): ConversationSummary {
 
 function message(value: unknown): HistoryMessage {
   const m = value as HistoryMessage
-  if (!m || !uuid(m.id) || !count(m.sequence) || !['user', 'assistant'].includes(m.role) || !text(m.text) ||
+  if (!m || !uuid(m.id) || !count(m.sequence) || !['user', 'assistant', 'staff'].includes(m.role) || !text(m.text) ||
       !['COMPLETED', 'FAILED'].includes(m.status) || !time(m.created_at) || !Array.isArray(m.sources) || m.sources.length > 100 ||
       !m.sources.every(s => s && text(s.file_name, 255) && (s.page === null || count(s.page)) && Object.keys(s).length === 2))
     throw new ApiError(502)
@@ -117,6 +117,9 @@ export class InsightsApi {
 }
 
 /** Micro-USD to a short display string; costs are always estimates. */
+export const historyMessage = (value: unknown) => message(value)
+export const conversationSummary = (value: unknown) => summary(value)
+
 export function money(micro: number, locale: string) {
   const format = (value: number, digits: number) => new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD',
     minimumFractionDigits: 2, maximumFractionDigits: digits }).format(value)

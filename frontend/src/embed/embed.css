@@ -42,3 +42,6 @@ body { font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Tahoma, Arial, sans-
 .embed-foot { padding: .35rem .8rem .5rem; font-size: .68rem; color: #94a3b8; text-align: center; background: #fff; }
 @media (prefers-reduced-motion: reduce) { .typing i { animation: none; } }
 .embed-verified{font-size:.72rem;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,.2);white-space:nowrap}
+
+/* EXT-03.B: a reply from a person on the support team */
+.bubble.bot.staff { border-inline-start: 3px solid var(--brand); }

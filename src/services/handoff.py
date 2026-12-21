@@ -80,21 +80,32 @@ def reply_status(answer):
     return getattr(answer, "handoff", None) or ("answered" if answer.found else "answer_not_found")
 
 
-def transition(session, conversation, to_state, reason, *, actor_user_id=None, now=None):
-    """Apply one state change to a locked conversation row and append its audit event."""
+KEEP = object()
+
+
+def transition(session, conversation, to_state, reason, *, actor_user_id=None, now=None, assigned=KEEP):
+    """Apply one state and/or assignment change to a locked conversation row and append its audit event.
+    Returning to the bot or closing always clears the assignment."""
     if to_state not in STATES:
         raise ValueError("Invalid handoff state")
-    if conversation.handoff_state == to_state:
+    previous, holder = conversation.handoff_state, conversation.assigned_user_id
+    target = holder if assigned is KEEP else assigned
+    if to_state in ("bot", "closed"):
+        target = None
+    if previous == to_state and target == holder:
         return False
     now = now or datetime.now(timezone.utc)
-    previous = conversation.handoff_state
-    conversation.handoff_state, conversation.handoff_reason, conversation.handoff_at = to_state, reason[:32], now
+    if previous == to_state:
+        reason = "assigned" if target else "unassigned"
+    else:
+        conversation.handoff_state, conversation.handoff_reason, conversation.handoff_at = to_state, reason[:32], now
+    conversation.assigned_user_id = target
     conversation.handoff_revision += 1
     if to_state == "bot":
         conversation.unanswered_streak = 0
     session.add(ConversationHandoffEvent(org_id=conversation.org_id, conversation_id=conversation.id,
         from_state=previous, to_state=to_state, reason=reason[:32], revision=conversation.handoff_revision,
-        actor_user_id=actor_user_id))
+        actor_user_id=actor_user_id, assigned_user_id=target))
     return True
 
 

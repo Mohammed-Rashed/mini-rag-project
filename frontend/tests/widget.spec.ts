@@ -9,7 +9,7 @@ const EMBED = 'http://127.0.0.1:5177'
 const TOKEN = `mr_ws_${'T'.repeat(43)}`
 const WIDGET = 'w_demoWidget01'
 
-type Options = { origin?: string; answer?: string; chatStatus?: number; identity?: boolean }
+type Options = { origin?: string; answer?: string; chatStatus?: number; identity?: boolean; handoff?: boolean }
 async function widgetApi(page: Page, options: Options = {}) {
   const calls: { path: string; auth: string | null; body: any; origin: string | null }[] = []
   await page.route(`${EMBED}/api/v1/widget/**`, async (route: Route) => {
@@ -26,9 +26,14 @@ async function widgetApi(page: Page, options: Options = {}) {
     if (path.endsWith('/verification/revoke')) return route.fulfill({ json: { verified: false } })
     if (path.endsWith('/chat')) {
       if (options.chatStatus) return route.fulfill({ status: options.chatStatus, json: { error: { code: 'rate_limited' } } })
+      if (options.handoff) return route.fulfill({ json: { request_id: id(8), conversation_id: id(7), message_id: id(9), status: 'handed_off',
+        answer: 'حوّلت محادثتك لفريق خدمة العملاء.', sources: [] } })
       return route.fulfill({ json: { request_id: id(8), conversation_id: id(7), message_id: id(9), status: 'answered',
         answer: options.answer ?? 'خلال يومين.', sources: [{ document_name: 'shipping.pdf', page: 3 }] } })
     }
+    if (path.endsWith('/messages')) return route.fulfill({ json: { handoff: 'staff',
+      messages: Number(new URL(req.url()).searchParams.get('after')) < 3 ? [{ id: id(20), sequence: 3,
+        text: 'أهلاً، أنا منى من فريق الدعم', created_at: '2026-12-21T10:00:00Z' }] : [] } })
     return route.fulfill({ status: 404, json: {} })
   })
   return calls
@@ -226,4 +231,21 @@ test('anonymous widget never asks the page for identity', async ({ page }) => {
   await launcher(page).click()
   await expect(chat(page).getByText('أهلاً! كيف أساعدك؟')).toBeVisible()
   expect(calls.some(c => c.path.includes('/verification'))).toBe(false)
+})
+
+test('after a handoff the bubble shows the support team reply (EXT-03.B)', async ({ page }) => {
+  const calls = await widgetApi(page, { handoff: true })
+  await shop(page)
+  await launcher(page).click()
+  const frame = chat(page)
+  await frame.getByPlaceholder('اكتب سؤالك…').fill('عايز أكلم موظف')
+  await frame.getByPlaceholder('اكتب سؤالك…').press('Enter')
+  await expect(frame.getByText('مع فريق الدعم')).toBeVisible()
+  expect(calls.some(c => c.path.endsWith('/messages'))).toBe(false)  // no polling before the handoff
+  await expect(frame.locator('.bubble.staff')).toContainText('أهلاً، أنا منى من فريق الدعم', { timeout: 9000 })
+  await expect(frame.locator('.bubble.staff .embed-tag')).toHaveText('فريق الدعم')
+  const poll = calls.find(c => c.path.endsWith('/messages'))!
+  expect(poll.auth).toBe(`Bearer ${TOKEN}`)
+  await expect.poll(() => calls.filter(c => c.path.endsWith('/messages')).length, { timeout: 9000 }).toBeGreaterThan(1)
+  await expect(frame.locator('.bubble.staff')).toHaveCount(1)  // the next poll asks only for newer replies
 })

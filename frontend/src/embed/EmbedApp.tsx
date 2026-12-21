@@ -4,9 +4,11 @@ import { embedCopy } from './embed-copy'
 import type { EmbedLabels } from './embed-copy'
 import { identityMessage, isInit, widgetIdFrom } from './handshake'
 import { WidgetClient, WidgetError } from './widget-client'
-import type { WidgetConfig, WidgetReply } from './widget-client'
+import type { StaffUpdate, WidgetConfig, WidgetReply } from './widget-client'
 
-type Turn = { id: string; question: string; reply?: WidgetReply; failed?: boolean }
+/** A visitor turn, or (EXT-03.B) a staff reply that arrived while the chat was with the support team. */
+type Turn = { id: string; question: string; reply?: WidgetReply; failed?: boolean; staff?: string }
+const POLL_MS = 5000
 type Phase = 'waiting' | 'connecting' | 'ready' | 'unavailable' | 'ended'
 
 function problem(error: unknown, t: EmbedLabels) {
@@ -29,6 +31,8 @@ export function EmbedApp() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [verified, setVerified] = useState(false)
+  const [handoff, setHandoff] = useState<StaffUpdate['handoff']>('bot')
+  const lastStaff = useRef(0)
   const identityTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const client = useRef<WidgetClient | null>(null)
   const parentOrigin = useRef<string | null>(null)
@@ -71,7 +75,7 @@ export function EmbedApp() {
     setVerified(false)
     const next = new WidgetClient(widgetId.current, origin)
     client.current = next
-    setPhase('connecting'); setTurns([]); setError('')
+    setPhase('connecting'); setTurns([]); setError(''); setHandoff('bot'); lastStaff.current = 0
     try {
       const value = await next.open()
       if (client.current !== next) return
@@ -109,6 +113,27 @@ export function EmbedApp() {
   useEffect(() => { list.current?.lastElementChild?.scrollIntoView({ block: 'end' }) }, [turns, busy])
 
   useEffect(() => {
+    // EXT-03.B: only while a person owns the chat, ask for their replies every few seconds.
+    if (phase !== 'ready' || (handoff !== 'waiting_for_staff' && handoff !== 'staff')) return
+    const current = client.current
+    let stopped = false
+    const timer = setInterval(async () => {
+      if (!current?.active || stopped) return
+      try {
+        const update = await current.staffMessages(lastStaff.current)
+        if (stopped || client.current !== current) return
+        if (update.messages.length) {
+          lastStaff.current = update.messages[update.messages.length - 1].sequence
+          setTurns(rows => [...rows, ...update.messages.filter(m => !rows.some(r => r.id === m.id))
+            .map(m => ({ id: m.id, question: '', staff: m.text }))])
+        }
+        setHandoff(update.handoff)
+      } catch { /* the next tick retries; an ended session stops at the next send */ }
+    }, POLL_MS)
+    return () => { stopped = true; clearInterval(timer) }
+  }, [phase, handoff])
+
+  useEffect(() => {
     // Escape anywhere in the iframe (even with focus on its body) asks the parent to close.
     function onKey(event: globalThis.KeyboardEvent) { if (event.key === 'Escape') close() }
     window.addEventListener('keydown', onKey)
@@ -127,6 +152,7 @@ export function EmbedApp() {
     try {
       const reply = await current.chat(turn.question, turn.id)
       setTurns(rows => rows.map(row => row.id === turn.id ? { ...row, reply } : row))
+      if (reply.status === 'handed_off' || reply.status === 'with_staff') setHandoff(h => h === 'staff' ? h : 'waiting_for_staff')
     } catch (failure) {
       setTurns(rows => rows.map(row => row.id === turn.id ? { ...row, failed: true } : row))
       setError(problem(failure, t))
@@ -163,11 +189,13 @@ export function EmbedApp() {
       {phase === 'unavailable' && <p className="embed-status" role="alert">{error || t.unavailable}</p>}
       {config && phase !== 'unavailable' && <ol className="embed-list" ref={list} aria-live="polite" aria-label={config.name}>
         {config.welcome_message && <li className="bubble bot" dir="auto">{config.welcome_message}</li>}
-        {turns.map(turn => <li key={turn.id} className="embed-turn">
+        {turns.map(turn => turn.staff !== undefined ? <li key={turn.id} className="bubble bot staff">
+          <span className="embed-tag">{t.staff}</span><p dir="auto">{turn.staff}</p></li> : <li key={turn.id} className="embed-turn">
           <p className="bubble me" dir="auto"><span className="sr-only">{t.you}: </span>{turn.question}</p>
           {turn.reply && <div className="bubble bot">
             <span className="sr-only">{t.assistant}: </span>
             {turn.reply.status === 'answer_not_found' && <span className="embed-tag">{t.notFound}</span>}
+            {(turn.reply.status === 'handed_off' || turn.reply.status === 'with_staff') && <span className="embed-tag">{t.withStaff}</span>}
             <p dir="auto">{turn.reply.answer}</p>
             {turn.reply.sources.length > 0 && <ul className="embed-sources" aria-label={t.sources}>
               {turn.reply.sources.map((s, i) => <li key={i} dir="auto">{s.document_name}{s.page !== null ? ` · ${t.page} ${s.page}` : ''}</li>)}
