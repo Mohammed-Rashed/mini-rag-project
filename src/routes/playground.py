@@ -48,6 +48,11 @@ async def authorized_context(sessions,settings,tenant,token,body,*,conversation_
         read_tool=await automatic_context(current,tenant,assistant,settings)
         if read_tool is not None:
             stamp["read_tool"]=read_tool
+        from services.catalog_routing import catalog_context
+        # EXT-01.3.C: absent (not null) without grants, so existing stamps and replays are unchanged.
+        tool_catalog=await catalog_context(current,tenant,assistant,settings)
+        if tool_catalog is not None:
+            stamp["tool_catalog"]=tool_catalog
         await current.execute(text("RESET ROLE"))
         config=await current.get(EmbeddingConfig,kb.active_embedding_config_id) if kb.active_embedding_config_id else None
         stamp["config_hash"]=config.config_hash if config else None

@@ -11,7 +11,7 @@ from repositories.assistant_repository import AssistantRepository
 from repositories.conversation_repository import ConversationRepository
 from repositories.membership_repository import MembershipRepository
 from services.conversation_scope import bind_conversation
-from services.tool_messages import ToolEvidence
+from services.tool_messages import EVIDENCE
 
 
 class StoredSource(BaseModel):
@@ -63,8 +63,9 @@ class ConversationService:
         serialized = [StoredSource.model_validate(source).model_dump(mode="json") for source in sources]
         if len(tool_results)>1:
             raise ValueError("Too many tool results")
-        tools=[ToolEvidence.model_validate(value).model_dump(mode="json") for value in tool_results]
-        if len(json.dumps(tools).encode())>16384:
+        tools=[EVIDENCE.validate_python(value).model_dump(mode="json") for value in tool_results]
+        # Projected catalog output is capped at 16 KiB; this leaves room for arguments and provenance.
+        if len(json.dumps(tools).encode())>32768:
             raise ValueError("Tool evidence too large")
         if any(PureWindowsPath(s["file_name"]).name != s["file_name"] or
                not s["file_name"].strip() or not s["text"].strip() or

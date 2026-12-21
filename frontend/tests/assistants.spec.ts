@@ -207,6 +207,22 @@ test('native tool answer displays public API provenance instead of document cita
   await expect(page.getByRole('region',{name:'نتيجة API الخدمة',exact:true})).toBeVisible()
 })
 
+test('catalog tool answer shows the tool name, arguments and projected result as text',async({page})=>{
+  await setup(page)
+  await page.route('**/playground/chat',route=>route.fulfill({json:{...reply,answer:'Branch 12 is open.',sources:[],tool_results:[{
+    tool:'catalog',tool_id:id(12),tool_name:'branch_hours',revision:3,executed_at:'2026-12-21T10:00:00Z',arguments:{branch_code:12},
+    result:{branch:'North <img src=x onerror=alert(1)>',open_now:true},truncated:['days'],
+  }]}}))
+  await playground(page);await send(page,'Is branch 12 open?')
+  const evidence=page.getByRole('region',{name:'Tool result',exact:true})
+  await expect(evidence.getByText('branch_hours',{exact:true})).toBeVisible()
+  await expect(evidence.getByText('branch_code=12',{exact:true})).toBeVisible()
+  await expect(evidence.getByText(/"branch": "North <img src=x onerror=alert\(1\)>"/)).toBeVisible()
+  await expect(evidence.getByText(/Shortened to the configured limits/)).toBeVisible()
+  await expect(page.locator('img')).toHaveCount(0)
+  await expect(page.getByRole('region',{name:'Sources',exact:true})).toHaveCount(0)
+})
+
 test('invalid model tool provenance is rejected and safe retry retains one operation',async({page})=>{
   await setup(page)
   await page.route('**/playground/chat',route=>route.fulfill({json:{...reply,sources:[],tool_results:[{tool:'private_order_lookup'}]}}))

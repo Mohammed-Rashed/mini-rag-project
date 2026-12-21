@@ -81,7 +81,7 @@ class ProviderChatModel(BaseChatModel):
             parsed=[]
             for call in calls:
                 if (not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",call["id"]) or
-                    not re.fullmatch(r"[A-Za-z0-9_]{1,64}",call["name"]) or not isinstance(call["arguments"],str) or len(call["arguments"])>256):
+                    not re.fullmatch(r"[A-Za-z0-9_]{1,64}",call["name"]) or not isinstance(call["arguments"],str) or len(call["arguments"])>4096):
                     raise ValueError()
                 args=json.loads(call["arguments"])
                 if not isinstance(args,dict):

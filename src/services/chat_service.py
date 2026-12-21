@@ -156,6 +156,9 @@ class DashboardAssistantAccess(AssistantAccess):
             current=await automatic_context(session,tenant,assistant,self.settings,lock=lock)
             if current!=self.stamp.get("read_tool"):
                 raise QuotaError(409,"replay_context_changed")
+            from services.catalog_routing import catalog_context
+            if await catalog_context(session,tenant,assistant,self.settings,lock=lock)!=self.stamp.get("tool_catalog"):
+                raise QuotaError(409,"replay_context_changed")
         return tenant
 
     async def mark_used(self,session,tenant):
@@ -226,7 +229,8 @@ class ChatService:
             if public and not playground and eligible(self.settings, self.cache, config, scope, history) else None)
         result=None
         planner_usage=None
-        if playground and usage_ticket and usage_ticket.context["stamp"].get("read_tool"):
+        stamp=usage_ticket.context["stamp"] if usage_ticket else {}
+        if playground and (stamp.get("read_tool") or stamp.get("tool_catalog")):
             from services.automatic_read_tool import answer_with_tool
             result,planner_usage=await answer_with_tool(self,tenant,assistant,access,body.message,history,usage_ticket)
         if result is None:

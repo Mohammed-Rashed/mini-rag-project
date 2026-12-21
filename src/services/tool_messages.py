@@ -1,8 +1,8 @@
 """Versioned native-call contract and separate, server-owned API provenance."""
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal, Union
 from uuid import UUID
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from services.read_tool_http import ServiceInfo
 
 ROUTING_REVISION="service-info-native-v1"
@@ -18,6 +18,24 @@ class ToolEvidence(BaseModel):
     revision: int=Field(ge=1,strict=True)
     executed_at: datetime
     result: ServiceInfo
+
+
+class CatalogEvidence(BaseModel):
+    """EXT-01.3.C provenance for one catalog tool result: server tool id/name/revision, the
+    validated arguments and the projected (declared-fields-only) result."""
+    model_config=ConfigDict(extra="forbid")
+    tool: Literal["catalog"]="catalog"
+    tool_id: UUID
+    tool_name: str=Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    revision: int=Field(ge=1,strict=True)
+    executed_at: datetime
+    arguments: dict=Field(max_length=10)
+    result: dict
+    truncated: list[str]=Field(default_factory=list,max_length=64)
+
+
+# Stored messages may hold either kind; legacy service_info evidence stays readable as before.
+EVIDENCE=TypeAdapter(Annotated[Union[ToolEvidence,CatalogEvidence],Field(discriminator="tool")])
 
 
 def combine_usage(*values):
