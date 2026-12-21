@@ -1,0 +1,51 @@
+# Optional EXT-04 override: a self-hosted Evolution API v2 on the PRIVATE backend network.
+# Merge it with the runtime files (run from the project folder), e.g.:
+#   docker compose --env-file docker/.runtime/compose.env -f docker/compose.runtime.yml \
+#     -f docker/compose.local.yml -f docker/compose.evolution.yml up -d --build --wait
+# Secrets live only in operator files under docker/.runtime/ (never committed):
+#   .runtime/evolution.env                 (copy of evolution.env.example with real values)
+#   .runtime/secrets/evolution_api_key     (the SAME value as AUTHENTICATION_API_KEY, one line)
+#   .runtime/secrets/tool_credential_keys  (the existing credential key file)
+# Evolution publishes no port: Sanad reaches it as http://evolution:8080 and it posts webhooks
+# to http://api:5000. Pin and verify the image version yourself before real customers.
+services:
+  evolution:
+    image: ${EVOLUTION_IMAGE:-evoapicloud/evolution-api:v2.3.7}
+    restart: unless-stopped
+    env_file: [.runtime/evolution.env]
+    depends_on:
+      evolution-postgres: {condition: service_healthy}
+      evolution-redis: {condition: service_started}
+    volumes: [evolution_instances:/evolution/instances]
+    networks: [backend]
+
+  evolution-postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file: [.runtime/evolution.env]
+    volumes: [evolution_postgres:/var/lib/postgresql/data]
+    networks: [backend]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U evolution -d evolution"]
+      interval: 5s
+      retries: 20
+
+  evolution-redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: [redis-server, --save, "", --appendonly, "no"]
+    networks: [backend]
+
+  # The API verifies webhooks; the worker answers and sends. Both need the two key files.
+  api:
+    volumes:
+      - ./.runtime/secrets/tool_credential_keys:/run/secrets/tool_credential_keys:ro
+      - ./.runtime/secrets/evolution_api_key:/run/secrets/evolution_api_key:ro
+  worker:
+    volumes:
+      - ./.runtime/secrets/tool_credential_keys:/run/secrets/tool_credential_keys:ro
+      - ./.runtime/secrets/evolution_api_key:/run/secrets/evolution_api_key:ro
+
+volumes:
+  evolution_instances:
+  evolution_postgres:

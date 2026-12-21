@@ -36,6 +36,72 @@ class WhatsAppNumber(Entity):
     key_id: Mapped[str] = mapped_column(sa.String(64))
     nonce: Mapped[bytes] = mapped_column(sa.LargeBinary)
     ciphertext: Mapped[bytes] = mapped_column(sa.LargeBinary)
+    issuer_id: Mapped[Optional[UUID]] = mapped_column(sa.ForeignKey("users.id"))  # EXT-04.B acting owner/admin
+
+
+class WhatsAppContact(Entity):
+    """EXT-04.B: one WhatsApp sender of one number, with its stable conversation and staff pause."""
+    __tablename__ = "whatsapp_contacts"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["org_id", "number_id"], ["whatsapp_numbers.org_id", "whatsapp_numbers.id"], ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(["org_id", "conversation_id"], ["conversations.org_id", "conversations.id"]),
+        sa.UniqueConstraint("org_id", "id"),
+        sa.UniqueConstraint("number_id", "remote_jid"),
+    )
+    org_id: Mapped[UUID]
+    number_id: Mapped[UUID]
+    remote_jid: Mapped[str] = mapped_column(sa.String(128))
+    conversation_id: Mapped[Optional[UUID]]
+    bot_paused_until: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))
+
+
+class WhatsAppTurn(Entity):
+    """One debounced customer turn: collected messages -> one answer -> one send (fenced leases)."""
+    __tablename__ = "whatsapp_turns"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["org_id", "number_id"], ["whatsapp_numbers.org_id", "whatsapp_numbers.id"], ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(["org_id", "contact_id"], ["whatsapp_contacts.org_id", "whatsapp_contacts.id"], ondelete="CASCADE"),
+        sa.UniqueConstraint("org_id", "id"),
+        sa.CheckConstraint("state IN ('PENDING','PROCESSING','REPLY_READY','SENT','FAILED','SUPPRESSED')",
+                           name="ck_whatsapp_turns_state"),
+        sa.CheckConstraint("attempts >= 0 AND send_attempts >= 0", name="ck_whatsapp_turns_attempts"),
+        sa.CheckConstraint("reply_text IS NULL OR length(reply_text) <= 4096", name="ck_whatsapp_turns_reply"),
+        sa.Index("ux_whatsapp_turns_collecting", "contact_id", unique=True, postgresql_where=sa.text("state = 'PENDING'")),
+        sa.Index("ix_whatsapp_turns_due", "state", "due_at"),
+    )
+    updated_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())
+    org_id: Mapped[UUID]
+    number_id: Mapped[UUID]
+    contact_id: Mapped[UUID]
+    state: Mapped[str] = mapped_column(sa.String(16), server_default="PENDING")
+    due_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    dispatch_until: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))
+    lease_token: Mapped[Optional[UUID]]
+    lease_until: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(server_default="0")
+    send_attempts: Mapped[int] = mapped_column(server_default="0")
+    reply_text: Mapped[Optional[str]] = mapped_column(sa.Text())
+    provider_reply_id: Mapped[Optional[str]] = mapped_column(sa.String(128))
+    error_code: Mapped[Optional[str]] = mapped_column(sa.String(64))
+
+
+class WhatsAppMessage(Entity):
+    __tablename__ = "whatsapp_messages"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["org_id", "number_id"], ["whatsapp_numbers.org_id", "whatsapp_numbers.id"], ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(["org_id", "contact_id"], ["whatsapp_contacts.org_id", "whatsapp_contacts.id"], ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(["org_id", "turn_id"], ["whatsapp_turns.org_id", "whatsapp_turns.id"], ondelete="CASCADE"),
+        sa.UniqueConstraint("number_id", "provider_message_id"),
+        sa.CheckConstraint("kind IN ('text','media','limited')", name="ck_whatsapp_messages_kind"),
+        sa.Index("ix_whatsapp_messages_contact_time", "contact_id", "created_at"),
+    )
+    org_id: Mapped[UUID]
+    number_id: Mapped[UUID]
+    contact_id: Mapped[UUID]
+    turn_id: Mapped[Optional[UUID]]
+    provider_message_id: Mapped[str] = mapped_column(sa.String(128))
+    kind: Mapped[str] = mapped_column(sa.String(8))
+    text: Mapped[Optional[str]] = mapped_column(sa.String(4096))
 
 
 class AssistantReadTool(Entity):

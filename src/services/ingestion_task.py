@@ -64,3 +64,19 @@ class IngestionTask(Task):
         if outcome in ("failed", "invalid_job", "awaiting_processor", "lease_lost"):
             raise IngestionTaskError(result.get("error_code") or outcome)
         return result
+
+
+class WhatsAppTurnTask(Task):
+    """EXT-04.B: answer/send one WhatsApp turn. SQL leases decide ownership; Celery is only transport."""
+    name = "mini_rag.whatsapp_turn"
+    max_retries = 0
+    runner = None
+
+    def run(self, turn_id):
+        from services.whatsapp_turns import execute_turn
+        try:
+            return {"turn_id": turn_id,
+                    "outcome": self.runner(turn_id) if self.runner else asyncio.run(execute_turn(turn_id))}
+        except Exception:
+            # Lease expiry plus the dispatcher redeliver; the ledger keeps a redelivered answer idempotent.
+            raise IngestionTaskError("worker_unavailable") from None

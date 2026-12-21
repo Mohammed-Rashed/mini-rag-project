@@ -4,14 +4,16 @@ import { ApiError, DashboardSession, StaleSession } from './session'
 import type { Identity } from './session'
 import { KnowledgeWorkspace } from './KnowledgeWorkspace'
 import { AssistantWorkspace } from './AssistantWorkspace'
-import { IntegrationWorkspace } from './IntegrationWorkspace'
+import { IntegrationWorkspace, integrationPages } from './IntegrationWorkspace'
+import type { IntegrationPage } from './IntegrationWorkspace'
+import { integrationCopy } from './integration-copy'
 import { ConversationsWorkspace, UsageWorkspace } from './InsightsWorkspace'
 
 const copy = {
   en: {
-    tagline: 'Answers your team can trust.', intro: 'Sanad turns your documents into an AI assistant that answers in Arabic and English, and shows the source behind every answer.',
+    eyebrow: 'KNOWLEDGE · CITATIONS · CLARITY', tagline: 'Answers your team can trust.', intro: 'Sanad Connect turns your documents into an AI assistant that answers in Arabic and English, and shows the source behind every answer.',
     signIn: 'Sign in', email: 'Email address', password: 'Password', welcome: 'Welcome back',
-    credentials: 'Sign in with your Sanad account.', loading: 'Loading your workspace…', restoring: 'Restoring your session…',
+    credentials: 'Sign in with your Sanad Connect account.', loading: 'Loading your workspace…', restoring: 'Restoring your session…',
     invalid: 'Check your email and password.', expired: 'Your session expired. Please sign in again.',
     unavailable: 'Unable to connect. Please try again.', limited: 'Too many requests. Please wait and try again.',
     denied: 'Access unavailable. Contact your administrator.', retry: 'Try again',
@@ -23,16 +25,16 @@ const copy = {
     next: 'What’s next', nextHint: 'Manage documents, configure an assistant and test its saved answers in the playground.',
     knowledge: 'Knowledge bases', assistants: 'Assistants', playground: 'Playground', integration: 'Integration', conversations: 'Conversations', usage: 'Usage', soon: 'Coming soon',
     session: 'You stay signed in on this browser until you sign out or the session expires (7 days).',
-    footer: 'SANAD · GROUNDED AI WORKSPACE', choose: 'Choose your organization', home: 'Overview',
+    footer: 'SANAD CONNECT · GROUNDED AI WORKSPACE', choose: 'Choose your organization', home: 'Overview',
     pillars: ['Grounded answers', 'Arabic & English', 'Every source cited'],
     steps: 'Get your assistant live', stepKb: 'Upload PDFs and text files and track processing.',
     stepAssistant: 'Pick a knowledge base, language, tone and fallback.', stepPlayground: 'Ask real questions and check every cited source.', stepIntegration: 'Create an API key and connect your backend.',
     chooseHint: 'Pick a workspace above to manage its knowledge and assistants.',
   },
   ar: {
-    tagline: 'إجابات يثق بها فريقك.', intro: 'سَنَد يحوّل مستنداتك إلى مساعد ذكي يجيب بالعربية والإنجليزية، ويُظهر مصدر كل إجابة.',
+    eyebrow: 'معرفة · مصادر · وضوح', tagline: 'إجابات يثق بها فريقك.', intro: 'سَنَد كونكت يحوّل مستنداتك إلى مساعد ذكي يجيب بالعربية والإنجليزية، ويُظهر مصدر كل إجابة.',
     signIn: 'تسجيل الدخول', email: 'البريد الإلكتروني', password: 'كلمة المرور', welcome: 'أهلًا بعودتك',
-    credentials: 'سجّل الدخول بحسابك في سَنَد.', loading: 'جارٍ تحميل مساحة العمل…', restoring: 'جارٍ استعادة جلستك…',
+    credentials: 'سجّل الدخول بحسابك في سَنَد كونكت.', loading: 'جارٍ تحميل مساحة العمل…', restoring: 'جارٍ استعادة جلستك…',
     invalid: 'راجع البريد الإلكتروني وكلمة المرور.', expired: 'انتهت الجلسة. سجّل الدخول مرة أخرى.',
     unavailable: 'تعذّر الاتصال. حاول مرة أخرى.', limited: 'طلبات كثيرة. انتظر قليلًا وحاول مرة أخرى.',
     denied: 'الوصول غير متاح. تواصل مع المسؤول.', retry: 'إعادة المحاولة',
@@ -42,9 +44,9 @@ const copy = {
     ready: 'مساحة عملك جاهزة', readyHint: 'أنت مسجّل الدخول إلى الشركة الموضّحة أدناه.',
     role: 'دورك', name: 'اسم الشركة', slug: 'معرّف مساحة العمل',
     next: 'الخطوة القادمة', nextHint: 'أدِر المستندات واضبط مساعدًا واختبر إجاباته المحفوظة في تجربة المحادثة.',
-    knowledge: 'قواعد المعرفة', assistants: 'المساعدون', playground: 'تجربة المحادثة', integration: 'الربط', conversations: 'المحادثات', usage: 'الاستهلاك', soon: 'قريبًا',
+    knowledge: 'قواعد المعرفة', assistants: 'المساعدون', playground: 'تجربة المحادثة', integration: 'التكاملات', conversations: 'المحادثات', usage: 'الاستهلاك', soon: 'قريبًا',
     session: 'تظل مسجّل الدخول على هذا المتصفح حتى تسجّل الخروج أو تنتهي الجلسة (7 أيام).',
-    footer: 'سَنَد · مساحة ذكاء اصطناعي موثّقة', choose: 'اختر شركتك', home: 'نظرة عامة',
+    footer: 'سَنَد كونكت · مساحة ذكاء اصطناعي موثّقة', choose: 'اختر شركتك', home: 'نظرة عامة',
     pillars: ['إجابات من مستنداتك', 'عربي وإنجليزي', 'لكل إجابة مصدر'],
     steps: 'شغّل مساعدك', stepKb: 'ارفع ملفات PDF والنصوص وتابع معالجتها.',
     stepAssistant: 'اختر قاعدة المعرفة واللغة والأسلوب والإجابة البديلة.', stepPlayground: 'اسأل أسئلة حقيقية وراجع كل مصدر.', stepIntegration: 'أنشئ مفتاح API واربط نظامك الخلفي.',
@@ -53,10 +55,16 @@ const copy = {
 }
 
 type Message = 'invalid' | 'expired' | 'unavailable' | 'limited' | 'denied' | 'logoutFailed'
+type Locale = 'en' | 'ar'
 const session = new DashboardSession()
+// Only the language preference is stored on the device (never tokens or account data).
+const LOCALE_KEY = 'sanad.locale'
+function savedLocale(): Locale {
+  try { return localStorage.getItem(LOCALE_KEY) === 'ar' ? 'ar' : 'en' } catch { return 'en' }
+}
 
 export function App() {
-  const [locale, setLocale] = useState<'en' | 'ar'>('en')
+  const [locale, setLocale] = useState<Locale>(savedLocale)
   const t = copy[locale]
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -69,12 +77,14 @@ export function App() {
   const [restoring, setRestoring] = useState(true)
   const [message, setMessage] = useState<Message | null>(null)
   const [view, setView] = useState<'home' | 'knowledge' | 'assistants' | 'playground' | 'integration' | 'conversations' | 'usage'>('home')
+  const [integrationPage, setIntegrationPage] = useState<IntegrationPage>('api')
   const request = useRef(0)
   const selected = account?.memberships.find(o => o.id === orgId)
 
   useEffect(() => {
     document.documentElement.lang = locale
     document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
+    document.title = locale === 'ar' ? 'سَنَد كونكت · مساحة ذكاء اصطناعي موثّقة' : 'Sanad Connect · Grounded AI workspace'
   }, [locale])
 
   function fail(error: unknown, login: boolean) {
@@ -132,7 +142,12 @@ export function App() {
     if (id === request.current && !confirmed) setMessage('logoutFailed')
   }
 
-  const language = <button className="language" type="button" onClick={() => setLocale(locale === 'en' ? 'ar' : 'en')}>
+  function switchLocale() {
+    const next: Locale = locale === 'en' ? 'ar' : 'en'
+    setLocale(next)
+    try { localStorage.setItem(LOCALE_KEY, next) } catch { /* private mode: language resets on reload */ }
+  }
+  const language = <button className="language" type="button" lang={locale === 'en' ? 'ar' : 'en'} onClick={switchLocale}>
     <Icon name="globe" />{locale === 'en' ? 'العربية' : 'English'}</button>
   const alert = message && <p className="alert" role="alert">{t[message]}</p>
 
@@ -143,13 +158,13 @@ export function App() {
 
   if (!signedIn) return <main className="login-layout">
     <section className="brand-panel"><div className="aurora" aria-hidden="true" />
-      <a className="brand" href="/"><Logo /><span className="wordmark">{locale === 'ar' ? 'سَنَد' : 'Sanad'}</span></a>
-      <div className="brand-copy"><p className="eyebrow">KNOWLEDGE · CITATIONS · CLARITY</p><h1>{t.tagline}</h1><p>{t.intro}</p>
+      <a className="brand" href="/"><Logo /><Wordmark locale={locale} /></a>
+      <div className="brand-copy"><p className="eyebrow">{t.eyebrow}</p><h1>{t.tagline}</h1><p>{t.intro}</p>
         <ul className="pillars">{t.pillars.map(item => <li key={item}><Icon name="check" />{item}</li>)}</ul>
         <ChatPreview locale={locale} /></div>
       <small>{t.footer}</small></section>
     <section className="login-panel">{language}<div className="login-card">
-      <p className="eyebrow">SANAD</p><h2>{t.welcome}</h2><p className="muted">{t.credentials}</p>
+      <p className="eyebrow">{locale === 'ar' ? 'سَنَد كونكت' : 'SANAD CONNECT'}</p><h2>{t.welcome}</h2><p className="muted">{t.credentials}</p>
       {alert}<form onSubmit={signIn}>
         <label htmlFor="email">{t.email}</label><input id="email" type="email" autoComplete="username" dir="ltr"
           required maxLength={254} value={email} onChange={e => setEmail(e.target.value)} disabled={busy} />
@@ -164,20 +179,25 @@ export function App() {
   const integrationBlocked = !selected || !['OWNER', 'ADMIN'].includes(selected.role)
   return <div className="dashboard">
     <aside className="sidebar"><div className="aurora" aria-hidden="true" />
-      <div className="brand"><Logo size={34} /><span className="wordmark">{locale === 'ar' ? 'سَنَد' : 'Sanad'}</span></div>
+      <div className="brand"><Logo size={34} /><Wordmark locale={locale} /></div>
       <p className="eyebrow">{t.workspace}</p><nav aria-label={t.workspace}>
         <button aria-current={view === 'home' ? 'page' : undefined} onClick={() => setView('home')}><Icon name="home" />{t.workspace}</button>
         <button disabled={!selected} aria-current={view === 'knowledge' ? 'page' : undefined} onClick={() => setView('knowledge')}><Icon name="book" />{t.knowledge}</button>
         <button disabled={!selected} aria-current={view==='assistants'?'page':undefined} onClick={()=>setView('assistants')}><Icon name="bot" />{t.assistants}</button>
         <button disabled={playgroundBlocked} aria-current={view==='playground'?'page':undefined} onClick={()=>setView('playground')}><Icon name="chat" />{t.playground}</button>
-        <button disabled={integrationBlocked} aria-current={view==='integration'?'page':undefined} onClick={()=>setView('integration')}><Icon name="key" />{t.integration}</button>
+        <button disabled={integrationBlocked} aria-current={view==='integration'?'page':undefined} aria-expanded={view==='integration'}
+          onClick={()=>setView('integration')}><Icon name="key" />{t.integration}<Icon name="chevron" /></button>
+        {view === 'integration' && !integrationBlocked && <div className="subnav" role="group" aria-label={t.integration}>
+          {integrationPages.map(id => <button key={id} aria-current={integrationPage === id ? 'page' : undefined}
+            onClick={() => setIntegrationPage(id)}>{integrationCopy[locale].pages[id]}</button>)}</div>}
         <button disabled={integrationBlocked} aria-current={view==='conversations'?'page':undefined} onClick={()=>setView('conversations')}><Icon name="history" />{t.conversations}</button>
         <button disabled={integrationBlocked} aria-current={view==='usage'?'page':undefined} onClick={()=>setView('usage')}><Icon name="chart" />{t.usage}</button>
       </nav>
       {account && <div className="sidebar-user"><span className="avatar" aria-hidden="true">{account.email.slice(0, 1).toUpperCase()}</span>
         <span dir="ltr">{account.email}</span></div>}
       <p className="sidebar-note">{t.session}</p></aside>
-    <div className="main-column"><header><span className="header-label">{selected ? <><b>{selected.name}</b><span aria-hidden="true">/</span></> : null}{sections[view]}</span>
+    <div className="main-column"><header><span className="header-label">{selected ? <><b>{selected.name}</b><span aria-hidden="true">/</span></> : null}{sections[view]}
+      {view === 'integration' && <><span aria-hidden="true">/</span>{integrationCopy[locale].pages[integrationPage]}</>}</span>
       <div className="header-actions">{language}<button type="button" onClick={signOut}><Icon name="logout" />{t.logout}</button></div></header>
       <main className="workspace-main"><div className="workspace-heading"><div><p className="eyebrow">{t.organization}</p>
         <h1>{t.workspace}</h1></div><button type="button" disabled={busy} onClick={loadAccess}><Icon name="refresh" />{t.refresh}</button></div>
@@ -191,7 +211,7 @@ export function App() {
               {selected ? view === 'knowledge' ? <KnowledgeWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
                 locale={locale} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
                 view === 'integration' ? <IntegrationWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
-                  locale={locale} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
+                  locale={locale} page={integrationPage} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
                 (view === 'conversations' || view === 'usage') && integrationBlocked ? <section className="card empty"><p>{t.denied}</p></section> :
                 view === 'conversations' ? <ConversationsWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
                   locale={locale} me={account?.id} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
@@ -220,6 +240,11 @@ export function App() {
       </main><footer>{t.footer}</footer>
     </div>
   </div>
+}
+
+/** Product name: "Connect" is lighter so "Sanad" stays the familiar part. Code names (SanadWidget, SANAD_API_KEY) stay unchanged. */
+function Wordmark({ locale }: { locale: 'en' | 'ar' }) {
+  return <span className="wordmark">{locale === 'ar' ? <>سَنَد <span className="wordmark-sub">كونكت</span></> : <>Sanad <span className="wordmark-sub">Connect</span></>}</span>
 }
 
 /** Mark: three linked nodes, a chain of sources (isnad) behind every answer. */
@@ -256,6 +281,7 @@ const paths: Record<string, string> = {
   doc: 'M7 3h7l4 4v14H7zM14 3v4h4',
   history: 'M3 12a9 9 0 1 0 3-6.7M3 4v4h4M12 7.5V12l3 2',
   chart: 'M4 20V4M4 20h16M8 16v-4M12 16V8M16 16v-6',
+  chevron: 'M9 6l6 6-6 6',
   key: 'M14.5 9.5a4.5 4.5 0 1 1-1.3-3.2 4.5 4.5 0 0 1 1.3 3.2zM13.2 12.7 21 20.5M17.5 17l2-2M15 14.5l2-2',
 }
 function Icon({ name }: { name: keyof typeof paths }) {

@@ -2,7 +2,9 @@
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+import json
+
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 
@@ -18,6 +20,9 @@ from services.quota_service import QuotaError
 from services.tool_catalog import admin
 
 router = APIRouter(prefix="/api/v1/organizations/{org_id}/whatsapp-numbers", tags=["whatsapp"], route_class=ChatRoute)
+# EXT-04.B: Evolution -> Sanad, on the private network only. Never exposed through the public web proxy.
+webhook_router = APIRouter(prefix="/api/v1/whatsapp", tags=["whatsapp"], route_class=ChatRoute)
+MAX_WEBHOOK_BYTES = 256 * 1024
 
 
 class CreateNumber(BaseModel):
@@ -66,6 +71,7 @@ async def create(body: CreateNumber, ctx=Depends(context)):
     current = await admin(session, current, token, lock=True)
     row = await service.load(session, current.org_id, number_id)
     state = await service.provision(row, settings)
+    row.issuer_id = current.user_id  # EXT-04.B: replies act as this owner/admin while they keep the role
     if row.status != "paused" and row.status != state:
         row.status = state
         row.revision += 1
@@ -91,6 +97,7 @@ async def connect(number_id: UUID, body: ChangeNumber, ctx=Depends(context)):
     row = await service.load(session, current.org_id, number_id)
     service.check_revision(row, body.expected_revision)
     state = await service.provision(row, settings)
+    row.issuer_id = current.user_id
     qr = None if state == "connected" else await EvolutionClient(settings).connect(row.instance_name)
     row.status = "connected" if state == "connected" else "pending_qr"
     row.revision += 1
@@ -119,3 +126,23 @@ async def delete(number_id: UUID, body: ChangeNumber, ctx=Depends(context)):
     await session.delete(row)
     await commit(session)
     return reply({"deleted": True})
+
+
+@webhook_router.post("/webhook/{number_id}", dependencies=[Depends(require_writable)])
+async def webhook(number_id: UUID, request: Request, settings=Depends(get_settings)):
+    from services.whatsapp_inbound import receive, rejected
+    declared = request.headers.get("content-length")
+    if declared is not None and (not declared.isdigit() or int(declared) > MAX_WEBHOOK_BYTES):
+        raise QuotaError(413, "payload_too_large")
+    raw = b""
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > MAX_WEBHOOK_BYTES:
+            raise QuotaError(413, "payload_too_large")
+    try:
+        payload = json.loads(raw)
+    except (ValueError, UnicodeError):
+        raise rejected() from None
+    outcomes = await receive(request.app.state.postgres_sessions, settings, number_id, payload)
+    # Only counts go back: no message content, contact or turn identifiers.
+    return reply({"received": len(outcomes)})

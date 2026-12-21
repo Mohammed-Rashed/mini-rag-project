@@ -159,6 +159,11 @@ class MigrationTests(PostgresFixture, SchemaCases, unittest.IsolatedAsyncioTestC
             "api_key_assistants": {"SELECT"},
             "widget_configs": {"SELECT"},
             "widget_sessions": {"SELECT"},
+            # EXT-04.B: webhook number lookup and worker/dispatcher maintenance before a tenant is known.
+            "whatsapp_numbers": {"SELECT"},
+            "whatsapp_contacts": {"SELECT", "UPDATE"},
+            "whatsapp_turns": {"SELECT", "UPDATE"},
+            "whatsapp_messages": {"SELECT"},
         })
         for statement in (
             "UPDATE public.chunk_embeddings SET embedding = embedding WHERE false",
@@ -180,7 +185,8 @@ class MigrationTests(PostgresFixture, SchemaCases, unittest.IsolatedAsyncioTestC
             self.migrate(command.downgrade, "0006")
             expected.discard("chunk_embeddings|DELETE")
             expected -= {entry for entry in expected if entry.split("|")[0] in
-                         {"users", "memberships", "auth_sessions", "ingestion_jobs", "outbox_events", "api_keys", "api_key_assistants", "widget_configs", "widget_sessions"}} | {"organizations|INSERT"}
+                         {"users", "memberships", "auth_sessions", "ingestion_jobs", "outbox_events", "api_keys", "api_key_assistants", "widget_configs", "widget_sessions",
+                          "whatsapp_numbers", "whatsapp_contacts", "whatsapp_turns", "whatsapp_messages"}} | {"organizations|INSERT"}
             self.assertEqual(set(self.sql(grants).splitlines()), expected)
             for revision, table in (("0005", "legacy_id_map"), ("0004", "chunk_embeddings")):
                 with self.subTest(revision=revision):

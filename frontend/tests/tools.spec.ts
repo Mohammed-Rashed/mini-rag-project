@@ -92,6 +92,7 @@ async function setup(page: Page, role = 'OWNER', options: { preview?: (call: Cal
 const panel = (page: Page) => page.getByRole('region', { name: 'Tools', exact: true })
 async function openTools(page: Page) {
   await page.getByRole('button', { name: 'Integration', exact: true }).click()
+  await page.getByRole('button', { name: 'Tools', exact: true }).click()
   await expect(panel(page).getByRole('heading', { name: 'No tools yet' })).toBeVisible()
 }
 async function createTool(page: Page, name = 'branch_hours', url = 'https://api.example.com/hours') {

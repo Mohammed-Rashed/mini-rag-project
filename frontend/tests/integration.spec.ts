@@ -150,3 +150,23 @@ test('Arabic mobile layout keeps code inside its own scroll area', async ({ page
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.screenshot({ path: 'test-results/mr28-integration-ar-mobile.png', fullPage: true })
 })
+
+test('integration sub-pages show one section at a time and the chosen language survives reload', async ({ page }) => {
+  await setup(page)
+  await openIntegration(page)
+  await expect(page.getByRole('region', { name: 'Website widget' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Tools', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'API keys', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Tools', exact: true })).toHaveAttribute('aria-current', 'page')
+  await page.getByRole('button', { name: 'العربية' }).click()
+  await expect(page.getByRole('button', { name: 'الأدوات', exact: true })).toHaveAttribute('aria-current', 'page')
+  await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
+  // Only the language preference is stored: no tokens or account data.
+  expect(await page.evaluate(() => ({ ...localStorage }))).toEqual({ 'sanad.locale': 'ar' })
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'أهلًا بعودتك' })).toBeVisible()
+  await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
+  await page.getByRole('button', { name: 'English' }).click()
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
+})

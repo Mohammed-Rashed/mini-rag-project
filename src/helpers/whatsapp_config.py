@@ -11,8 +11,17 @@ class WhatsAppOptions(BaseModel):
     EVOLUTION_API_URL: str = "http://evolution:8080"
     EVOLUTION_API_KEY_FILE: Path | None = Field(default=None, repr=False, exclude=True)
     WHATSAPP_NUMBERS_PER_ORG: int = Field(default=5, ge=1, le=100)
+    # EXT-04.B: Sanad's own private base URL as reachable from Evolution (webhooks never leave the private network).
+    WHATSAPP_WEBHOOK_URL: str = "http://api:5000"
+    WHATSAPP_DEBOUNCE_SECONDS: float = Field(default=2, ge=0, le=10, allow_inf_nan=False)
+    WHATSAPP_MAX_MESSAGE_AGE_SECONDS: int = Field(default=300, ge=30, le=3600)
+    WHATSAPP_SENDER_MESSAGES_PER_HOUR: int = Field(default=30, ge=1, le=1000)
+    WHATSAPP_STAFF_PAUSE_SECONDS: int = Field(default=1800, ge=60, le=86400)
+    WHATSAPP_REPLY_DELAY_MS: int = Field(default=1200, ge=0, le=5000)
+    WHATSAPP_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=10)
+    WHATSAPP_LEASE_SECONDS: int = Field(default=120, ge=30, le=600)
 
-    @field_validator("EVOLUTION_API_URL")
+    @field_validator("EVOLUTION_API_URL", "WHATSAPP_WEBHOOK_URL")
     @classmethod
     def private_url(cls, value):
         url = urlsplit(value)

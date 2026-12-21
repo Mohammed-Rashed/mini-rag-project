@@ -7,6 +7,7 @@ from db.session import postgres_pool
 from repositories.ingestion_repository import IngestionRepository
 from services.ingestion_queue import QueueSettings, control_queue
 from services.ingestion_worker import OutboxDispatcher
+from services.whatsapp_turns import TurnDispatcher
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +23,10 @@ async def dispatch(*, once=False):
                 queue = await control_queue(settings)
                 dispatcher = OutboxDispatcher(repository, queue, replay_seconds=settings.OUTBOX_REPLAY_SECONDS)
                 await dispatcher.tick()
-                if once and dispatcher.failed:
+                # EXT-04.B: due WhatsApp turns share the dispatcher loop and the Celery worker pool.
+                whatsapp = TurnDispatcher(sessions, queue)
+                await whatsapp.tick()
+                if once and (dispatcher.failed or whatsapp.failed):
                     return 1
             except Exception:
                 logger.error("Outbox delivery unavailable; durable events remain eligible for retry")

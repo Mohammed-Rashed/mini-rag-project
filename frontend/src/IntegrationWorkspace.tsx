@@ -20,8 +20,11 @@ type Labels = typeof integrationCopy.en
 type Failure = (error: unknown) => void
 const noPolling = () => false
 
-export function IntegrationWorkspace({ session, organization, locale, onFailure }: {
-  session: DashboardSession; organization: Organization; locale: 'en' | 'ar'; onFailure: Failure
+export const integrationPages = ['api', 'widget', 'whatsapp', 'tools', 'verification'] as const
+export type IntegrationPage = typeof integrationPages[number]
+
+export function IntegrationWorkspace({ session, organization, locale, page = 'api', onFailure }: {
+  session: DashboardSession; organization: Organization; locale: 'en' | 'ar'; page?: IntegrationPage; onFailure: Failure
 }) {
   const t = integrationCopy[locale]
   const keys = useMemo(() => new IntegrationApi(session, organization.id), [session, organization.id])
@@ -33,16 +36,20 @@ export function IntegrationWorkspace({ session, organization, locale, onFailure 
   const [credentialRevision, setCredentialRevision] = useState(0)
   if (!['OWNER', 'ADMIN'].includes(organization.role))
     return <section className="card empty" aria-label={t.title}><h2>{t.title}</h2><p className="muted">{t.adminOnly}</p></section>
-  return <section className="integration" aria-label={t.title}>
-    <div className="section-heading"><h2>{t.title}</h2></div>
-    <p className="muted">{t.intro}</p>
-    <KeyManager api={keys} assistants={assistantPage.data?.items || []} names={names} locale={locale} t={t} onFailure={onFailure} />
-    <Snippets assistants={assistantPage.data?.items || []} t={t} />
-    <WidgetPanel session={session} organization={organization} assistants={assistantPage.data?.items || []} locale={locale} t={t} onFailure={onFailure} />
-    <ToolsPanel session={session} organization={organization} assistants={assistantPage.data?.items || []} locale={locale} onFailure={onFailure} credentialRevision={credentialRevision} />
-    <CredentialsPanel session={session} organization={organization} locale={locale} onFailure={onFailure} onChange={() => setCredentialRevision(v => v + 1)} />
-    <VerificationPanel session={session} organization={organization} locale={locale} onFailure={onFailure} />
-    <WhatsAppPanel session={session} organization={organization} assistants={assistantPage.data?.items || []} locale={locale} onFailure={onFailure} />
+  const items = assistantPage.data?.items || []
+  // One sub-page at a time (chosen in the sidebar); each panel keeps its own heading and state.
+  return <section className={`integration integration-${page}`} aria-label={t.title}>
+    <div className="section-heading"><div><p className="eyebrow">{t.title}</p><h2>{t.pages[page]}</h2></div></div>
+    <p className="muted page-intro">{t.pageIntro[page]}</p>
+    {page === 'api' && <>
+      <KeyManager api={keys} assistants={items} names={names} locale={locale} t={t} onFailure={onFailure} />
+      <Snippets assistants={items} t={t} /></>}
+    {page === 'widget' && <WidgetPanel session={session} organization={organization} assistants={items} locale={locale} t={t} onFailure={onFailure} />}
+    {page === 'whatsapp' && <WhatsAppPanel session={session} organization={organization} assistants={items} locale={locale} onFailure={onFailure} />}
+    {page === 'tools' && <>
+      <ToolsPanel session={session} organization={organization} assistants={items} locale={locale} onFailure={onFailure} credentialRevision={credentialRevision} />
+      <CredentialsPanel session={session} organization={organization} locale={locale} onFailure={onFailure} onChange={() => setCredentialRevision(v => v + 1)} /></>}
+    {page === 'verification' && <VerificationPanel session={session} organization={organization} locale={locale} onFailure={onFailure} />}
   </section>
 }
 

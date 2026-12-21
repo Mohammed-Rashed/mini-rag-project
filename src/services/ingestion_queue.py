@@ -8,16 +8,17 @@ from helpers.queue_config import QueueSettings
 
 QUEUE_NAME = "mini-rag:ingestion:celery"
 TASK_NAME = "mini_rag.process_ingestion"
+WHATSAPP_TASK = "mini_rag.whatsapp_turn"  # EXT-04.B: same queue and worker pool, IDs only in payloads
 
 
 def create_celery(settings):
-    from services.ingestion_task import IngestionTask
+    from services.ingestion_task import IngestionTask, WhatsAppTurnTask
 
     url = settings.REDIS_CONTROL_URL.get_secret_value()
     app = Celery("mini_rag", broker=url, backend=url)
     app.conf.update(
         task_default_queue=QUEUE_NAME,
-        task_routes={TASK_NAME: {"queue": QUEUE_NAME}},
+        task_routes={TASK_NAME: {"queue": QUEUE_NAME}, WHATSAPP_TASK: {"queue": QUEUE_NAME}},
         task_serializer="json", result_serializer="json", accept_content=["json"],
         result_accept_content=["json"], event_serializer="json",
         task_track_started=True, worker_send_task_events=True, task_send_sent_event=True,
@@ -36,6 +37,7 @@ def create_celery(settings):
         tls = {"ssl_cert_reqs": ssl.CERT_REQUIRED, "ssl_check_hostname": True}
         app.conf.update(broker_use_ssl=tls, redis_backend_use_ssl=tls)
     app.register_task(IngestionTask())
+    app.register_task(WhatsAppTurnTask())
     return app
 
 
@@ -57,6 +59,14 @@ class CeleryQueue:
             producer = self.app.amqp.Producer(connection)
             return self.app.send_task(TASK_NAME, args=[job_id], task_id=delivery_id,
                                       queue=QUEUE_NAME, retry=False, producer=producer)
+
+    async def publish_whatsapp(self, turn_id):
+        return await asyncio.to_thread(self._publish_whatsapp, str(turn_id))
+
+    def _publish_whatsapp(self, turn_id):
+        with self.app.connection_for_write() as connection:
+            producer = self.app.amqp.Producer(connection)
+            return self.app.send_task(WHATSAPP_TASK, args=[turn_id], queue=QUEUE_NAME, retry=False, producer=producer)
 
     async def aclose(self):
         await self.redis.aclose()

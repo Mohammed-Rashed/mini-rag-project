@@ -168,6 +168,7 @@ test('owner creates, enables and revokes a widget from Integration', async ({ pa
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await page.getByLabel('Organization', { exact: true }).selectOption(org.id)
   await page.getByRole('button', { name: 'Integration', exact: true }).click()
+  await page.getByRole('button', { name: 'Website widget', exact: true }).click()
   const panel = page.getByRole('region', { name: 'Website widget' })
   await expect(panel.getByText('No widget yet for this assistant.')).toBeVisible()
   await panel.getByLabel('Widget enabled').check()

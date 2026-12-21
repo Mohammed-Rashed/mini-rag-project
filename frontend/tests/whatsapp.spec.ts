@@ -46,6 +46,7 @@ test('owner connects a number with consent, sees QR, pauses and deletes it', asy
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await page.getByLabel('Organization', { exact: true }).selectOption(org.id)
   await page.getByRole('button', { name: 'Integration', exact: true }).click()
+  await page.getByRole('button', { name: 'WhatsApp', exact: true }).click()
   const panel = page.getByRole('region', { name: 'WhatsApp numbers' })
   await panel.getByLabel('Number label').fill('Test line')
   await panel.getByLabel('WhatsApp assistant').selectOption(assistant.id)

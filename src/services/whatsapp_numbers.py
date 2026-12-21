@@ -6,7 +6,7 @@ from sqlalchemy import func, select, text
 from models.relational import WhatsAppNumber
 from repositories.assistant_repository import AssistantRepository
 from services.credential_store import KeyRing, open_value, seal_value
-from services.evolution_client import EvolutionClient
+from services.evolution_client import EvolutionClient, webhook_config
 from services.quota_service import QuotaError
 
 
@@ -69,7 +69,12 @@ async def create(session, current, settings, body):
 async def provision(row, settings):
     ring = KeyRing.load(settings)
     token = open_value(ring, row.key_id, row.nonce, row.ciphertext, lambda key: bound(row, key))
-    return await EvolutionClient(settings).ensure(row.instance_name, token)
+    return await EvolutionClient(settings).ensure(row.instance_name, token, webhook_config(settings, row.id))
+
+
+def instance_token(row, settings):
+    """The per-instance token Evolution echoes as `apikey` in each webhook (EXT-04.B verification)."""
+    return open_value(KeyRing.load(settings), row.key_id, row.nonce, row.ciphertext, lambda key: bound(row, key))
 
 
 def check_revision(row, expected):

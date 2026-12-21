@@ -36,6 +36,7 @@ test('owner creates an issuer, sees its secret once, replaces and revokes it', a
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await page.getByLabel('Organization', { exact: true }).selectOption(org.id)
   await page.getByRole('button', { name: 'Integration', exact: true }).click()
+  await page.getByRole('button', { name: 'Customer verification', exact: true }).click()
   const panel = page.getByRole('region', { name: 'Customer verification' })
   await expect(panel.getByText('No issuers yet')).toBeVisible()
   await panel.getByRole('button', { name: 'New issuer' }).click()

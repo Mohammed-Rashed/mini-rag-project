@@ -8,7 +8,7 @@ import { WhatsAppApi } from './whatsapp-api'
 import type { WhatsAppNumber } from './whatsapp-api'
 
 const copy = {
-  en: { title: 'WhatsApp numbers', intro: 'Connect a dedicated number to an assistant. Messaging will be available in the next phase.',
+  en: { title: 'WhatsApp numbers', intro: 'Each number answers customers with the assistant you choose. Add a number, then connect it by scanning the QR code.',
     risk: 'Evolution is an unofficial WhatsApp connection. Numbers may be banned. Use a dedicated test number, not your main business line.',
     accept: 'I understand and accept the unofficial connection risk', name: 'Number label', assistant: 'WhatsApp assistant',
     add: 'Add number', refresh: 'Refresh numbers', connect: 'Connect / reconnect', pause: 'Pause bot', remove: 'Delete number',
@@ -17,7 +17,7 @@ const copy = {
     disabled: 'WhatsApp is unavailable. Ask the operator to enable it and configure the private service and credential key file.',
     pending_qr: 'Waiting for QR scan', connected: 'Connected', disconnected: 'Disconnected', paused: 'Bot paused', saved: 'Saved',
     uncertain: 'If adding fails, refresh the list: the number may have been saved. Reconnect it to finish setup.', noQr: 'QR is not ready. Try reconnecting shortly.' },
-  ar: { title: 'أرقام واتساب', intro: 'اربط رقمًا مخصصًا بمساعد. استقبال الرسائل والرد عليها متاح في المرحلة القادمة.',
+  ar: { title: 'أرقام واتساب', intro: 'كل رقم يرد على العملاء بالمساعد الذي تختاره. أضف الرقم ثم اربطه بمسح رمز QR.',
     risk: 'Evolution اتصال غير رسمي بواتساب وقد يتعرض الرقم للحظر. استخدم رقم اختبار مخصصًا، وليس رقم الشركة الرئيسي.',
     accept: 'أفهم وأقبل مخاطر الاتصال غير الرسمي', name: 'اسم الرقم', assistant: 'مساعد واتساب',
     add: 'إضافة رقم', refresh: 'تحديث الأرقام', connect: 'ربط / إعادة الربط', pause: 'إيقاف البوت', remove: 'حذف الرقم',
@@ -97,26 +97,29 @@ export function WhatsAppPanel({ session, organization, assistants, locale, onFai
     {problem != null && <p role="alert">{problem instanceof ApiError && ['whatsapp_disabled', 'credential_encryption_unavailable',
       'whatsapp_credentials_unavailable'].includes(problem.code) ? t.disabled : t.error}</p>}
     {mutation.notice && <p role="status">{mutation.notice}</p>}
-    <form onSubmit={submit}>
-      <label>{t.name}<input value={name} required maxLength={80} disabled={busy} onChange={e => { setName(e.target.value); setRequestId(crypto.randomUUID()) }} /></label>
-      <label>{t.assistant}<select value={assistant} required disabled={busy} onChange={e => { setAssistant(e.target.value); setRequestId(crypto.randomUUID()) }}>
-        <option value="">—</option>{assistants.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-      </select></label>
-      <label><input type="checkbox" checked={accepted} disabled={busy} onChange={e => setAccepted(e.target.checked)} />{t.accept}</label>
-      <button type="submit" disabled={busy || !accepted || !assistant || !name.trim()}>{t.add}</button>
+    <form className="whatsapp-form" onSubmit={submit}>
+      <div className="settings-grid">
+        <label>{t.name}<input value={name} required maxLength={80} disabled={busy} onChange={e => { setName(e.target.value); setRequestId(crypto.randomUUID()) }} /></label>
+        <label>{t.assistant}<select value={assistant} required disabled={busy} onChange={e => { setAssistant(e.target.value); setRequestId(crypto.randomUUID()) }}>
+          <option value="">—</option>{assistants.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </select></label>
+      </div>
+      <label className="check"><input type="checkbox" checked={accepted} disabled={busy} onChange={e => setAccepted(e.target.checked)} /><span>{t.accept}</span></label>
+      <button type="submit" className="accent" disabled={busy || !accepted || !assistant || !name.trim()}>{t.add}</button>
       <p className="muted small">{t.uncertain}</p>
     </form>
-    {qr && <div role="group" aria-label="WhatsApp QR"><p>{t.scan}</p>
+    {qr && <div className="card whatsapp-qr" role="group" aria-label="WhatsApp QR"><p>{t.scan}</p>
       {qr.image ? <img src={qr.image} alt="WhatsApp QR" width={240} height={240} /> : <p role="status">{t.noQr}</p>}
       <button onClick={() => setQr(null)}>{t.close}</button></div>}
-    {list.data && (list.data.items.length ? <ul className="key-list">{list.data.items.map(row => <li className="card" key={row.id}>
-      <h4>{row.display_name}</h4><p>{assistants.find(a => a.id === row.assistant_id)?.name || row.assistant_id} · {t[row.status]}</p>
+    {list.data && (list.data.items.length ? <ul className="key-list">{list.data.items.map(row => <li className="card key-card" key={row.id}>
+      <div className="key-main"><div><h4>{row.display_name}</h4><p className="muted">{assistants.find(a => a.id === row.assistant_id)?.name || row.assistant_id}</p></div>
+        <span className={`badge ${row.status === 'connected' ? 'badge-on' : 'badge-off'}`}>{t[row.status]}</span></div>
       <div className="row-actions"><button disabled={busy} onClick={() => action(row, 'connect')}>{t.connect}</button>
         <button disabled={busy || row.status === 'paused'} onClick={() => action(row, 'pause')}>{t.pause}</button>
         <button className="danger" disabled={busy} onClick={() => { setQr(null); setConfirm(row.id) }}>{t.remove}</button></div>
-      {confirm === row.id && <div role="group" aria-label={t.confirm}><p>{t.confirm}</p>
-        <button disabled={busy} onClick={() => action(row, 'delete')}>{t.remove}</button>
-        <button disabled={busy} onClick={() => setConfirm(null)}>{t.cancel}</button></div>}
-    </li>)}</ul> : <p>{t.empty}</p>)}
+      {confirm === row.id && <div className="delete-confirm card" role="group" aria-label={t.confirm}><strong>{t.confirm}</strong>
+        <div className="row-actions"><button className="danger" disabled={busy} onClick={() => action(row, 'delete')}>{t.remove}</button>
+          <button disabled={busy} onClick={() => setConfirm(null)}>{t.cancel}</button></div></div>}
+    </li>)}</ul> : <section className="card empty"><p className="muted">{t.empty}</p></section>)}
   </section>
 }

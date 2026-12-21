@@ -150,9 +150,10 @@ class WhatsAppNumberTests(ChatTests):
             responses = list(pool.map(lambda _: self.create_number(), range(2)))
         self.assertEqual(sorted(r.status_code for r in responses), [201, 409])
         self.assertEqual(self.sql("SELECT count(*) FROM whatsapp_numbers"), "1")
+        head = self.sql("SELECT version_num FROM alembic_version")  # 0026 or a later head (EXT-04.B adds 0027)
         with self.assertRaisesRegex(DBAPIError, "Refusing to discard WhatsApp connections"):
             self.migrate(command.downgrade, "0025")
-        self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0026")
+        self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), head)
 
 
 def load_tests(loader, tests, pattern):
