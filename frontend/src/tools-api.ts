@@ -18,6 +18,8 @@ export type OutputField = {
 export type ToolDefinition = {
   url: string; credential_ref: string | null; timeout_seconds: number; max_response_bytes: number
   parameters: ToolParameter[]; fixed_query: Record<string, string>; output: { fields: OutputField[] }
+  /** EXT-02.B: private tool; the verified customer's id is added server-side as query_name. */
+  customer: { operation: string; query_name: string } | null
 }
 export type Tool = {
   id: string; name: string; description: string; enabled: boolean; revision: number; created_at: string
@@ -59,20 +61,26 @@ function decodeField(value: unknown, depth = 0): OutputField {
     item_type: f.item_type, items: f.items && f.items.map(item => decodeField(item, depth + 1)) }
 }
 
+export const OPERATION = /^[a-z0-9][a-z0-9_.:-]{0,63}$/
+
 export function decodeTool(value: unknown): Tool {
   const t = value as Tool
   const d = t?.definition
+  const c = d?.customer
   if (!t || !uuid(t.id) || !TOOL_NAME.test(t.name) || !text(t.description, 500) || typeof t.enabled !== 'boolean' ||
       !int(t.revision) || t.revision < 1 || typeof t.created_at !== 'string' || !['approved', 'pending_approval'].includes(t.destination) ||
       !d || !text(d.url, 2048) || !d.url.startsWith('https://') || !(d.credential_ref === null || text(d.credential_ref, 64)) ||
       !int(d.timeout_seconds) || !int(d.max_response_bytes) || !Array.isArray(d.parameters) || d.parameters.length > 10 ||
       !d.fixed_query || typeof d.fixed_query !== 'object' || Array.isArray(d.fixed_query) ||
       !Object.entries(d.fixed_query).every(([k, v]) => QUERY_NAME.test(k) && text(v, 200)) ||
-      !Array.isArray(d.output?.fields) || d.output.fields.length < 1 || d.output.fields.length > 32) throw new ApiError(502)
+      !Array.isArray(d.output?.fields) || d.output.fields.length < 1 || d.output.fields.length > 32 ||
+      !(c == null || (typeof c === 'object' && typeof c.operation === 'string' && OPERATION.test(c.operation) &&
+        typeof c.query_name === 'string' && QUERY_NAME.test(c.query_name)))) throw new ApiError(502)
   return { id: t.id, name: t.name, description: t.description, enabled: t.enabled, revision: t.revision, created_at: t.created_at,
     destination: t.destination, definition: { url: d.url, credential_ref: d.credential_ref, timeout_seconds: d.timeout_seconds,
       max_response_bytes: d.max_response_bytes, parameters: d.parameters.map(decodeParameter), fixed_query: { ...d.fixed_query },
-      output: { fields: d.output.fields.map(f => decodeField(f)) } } }
+      output: { fields: d.output.fields.map(f => decodeField(f)) },
+      customer: c ? { operation: c.operation, query_name: c.query_name } : null } }
 }
 
 function decodePage(value: unknown, expectedPage: number): Page<Tool> {
@@ -105,10 +113,11 @@ export type ParameterDraft = { name: string; query_name: string; type: Scalar; d
 export type FieldDraft = { name: string; path: string; type: OutputType; required: boolean; max_length: string
   max_items: string; item_type: '' | Exclude<OutputType, 'array'>; items: FieldDraft[] }
 export type ToolDraft = { name: string; description: string; enabled: boolean; url: string; credential_ref: string
-  timeout: string; max_bytes: string; parameters: ParameterDraft[]; fixed_query: string; fields: FieldDraft[] }
+  timeout: string; max_bytes: string; parameters: ParameterDraft[]; fixed_query: string; fields: FieldDraft[]
+  private: boolean; operation: string; customer_param: string }
 /** A field-level problem: which entry, and a copy key the editor translates. */
 export class DraftError extends Error { constructor(public problem: DraftProblem, public where = '') { super(problem) } }
-export type DraftProblem = 'name' | 'description' | 'url' | 'number' | 'parameter' | 'enum' | 'default' | 'fixedQuery' | 'field' | 'path' | 'noFields' | 'duplicate'
+export type DraftProblem = 'name' | 'description' | 'url' | 'number' | 'parameter' | 'enum' | 'default' | 'fixedQuery' | 'field' | 'path' | 'noFields' | 'duplicate' | 'customer'
 
 export const emptyParameter = (): ParameterDraft => ({ name: '', query_name: '', type: 'string', description: '', required: false, default: '', enum: '', min: '', max: '' })
 export const emptyField = (): FieldDraft => ({ name: '', path: '', type: 'string', required: false, max_length: '', max_items: '', item_type: '', items: [] })
@@ -121,7 +130,7 @@ function fieldDraft(f: OutputField): FieldDraft {
 
 export function toDraft(tool?: Tool): ToolDraft {
   if (!tool) return { name: '', description: '', enabled: false, url: 'https://', credential_ref: '', timeout: '5', max_bytes: '8192',
-    parameters: [], fixed_query: '', fields: [emptyField()] }
+    parameters: [], fixed_query: '', fields: [emptyField()], private: false, operation: '', customer_param: '' }
   const d = tool.definition
   return { name: tool.name, description: tool.description, enabled: tool.enabled, url: d.url, credential_ref: d.credential_ref || '',
     timeout: String(d.timeout_seconds), max_bytes: String(d.max_response_bytes),
@@ -129,7 +138,8 @@ export function toDraft(tool?: Tool): ToolDraft {
       description: p.description, required: p.required, default: p.default === null ? '' : String(p.default),
       enum: (p.enum || []).join(', '), min: show(p.type === 'integer' ? p.minimum : p.min_length),
       max: show(p.type === 'integer' ? p.maximum : p.max_length) })),
-    fixed_query: Object.entries(d.fixed_query).map(([k, v]) => `${k}=${v}`).join('\n'), fields: d.output.fields.map(fieldDraft) }
+    fixed_query: Object.entries(d.fixed_query).map(([k, v]) => `${k}=${v}`).join('\n'), fields: d.output.fields.map(fieldDraft),
+    private: d.customer !== null, operation: d.customer?.operation || '', customer_param: d.customer?.query_name || '' }
 }
 
 function whole(value: string, where: string, min: number, max: number): number | null {
@@ -191,7 +201,9 @@ export function fromDraft(draft: ToolDraft): ToolBody {
     if (at < 1 || !QUERY_NAME.test(key) || value.length > 200 || key in fixed) throw new DraftError('fixedQuery', line)
     fixed[key] = value
   }
-  const queryNames = [...parameters.map(p => p.query_name || p.name), ...Object.keys(fixed)]
+  const customer = draft.private ? { operation: draft.operation.trim(), query_name: draft.customer_param.trim() } : null
+  if (customer && (!OPERATION.test(customer.operation) || !QUERY_NAME.test(customer.query_name))) throw new DraftError('customer')
+  const queryNames = [...parameters.map(p => p.query_name || p.name), ...Object.keys(fixed), ...(customer ? [customer.query_name] : [])]
   if (new Set(queryNames).size !== queryNames.length) throw new DraftError('duplicate')
   if (!draft.fields.length) throw new DraftError('noFields')
   const fields = draft.fields.map(f => buildField(f, false))
@@ -199,7 +211,7 @@ export function fromDraft(draft: ToolDraft): ToolBody {
   return { name: draft.name.trim(), description: draft.description.trim(), enabled: draft.enabled, definition: {
     url: url.href, credential_ref: draft.credential_ref.trim() || null,
     timeout_seconds: whole(draft.timeout, 'timeout', 1, 10) ?? 5, max_response_bytes: whole(draft.max_bytes, 'max_bytes', 256, 32768) ?? 8192,
-    parameters, fixed_query: fixed, output: { fields } } }
+    parameters, fixed_query: fixed, output: { fields }, customer } }
 }
 
 /** Preview inputs arrive as text; empty means "not provided" so server defaults apply. */

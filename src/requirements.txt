@@ -32,3 +32,4 @@ celery[redis]==5.6.3
 kombu==5.6.2  # compatible with the existing redis and LangChain packaging constraints
 flower==2.2.0
 redis==5.2.1
+PyJWT==2.10.1  # HS256 customer identity assertions (EXT-02.A)

@@ -281,6 +281,9 @@ input[type=file] { max-width: 100%; padding: .5rem; font-size: .85rem; backgroun
 .accent:hover:enabled { background: var(--grad-deep); color: #fff; filter: brightness(1.08); }
 .integration > .muted { max-width: 48rem; }
 .integration > .section-heading h2 { font-size: 1.9rem; }
+.verification-panel { margin-block-start: 2rem; }
+.verification-panel .secret-once { display: grid; gap: .5rem; margin-block: .75rem; }
+.verification-panel .secret-once h4 { margin: .25rem 0 0; }
 .key-list { list-style: none; padding: 0; margin: 0 0 1rem; display: grid; gap: .9rem; }
 .key-card { display: grid; gap: 1rem; padding: 1.3rem 1.5rem; }
 .key-card.is-revoked { opacity: .65; background: var(--surface-2); box-shadow: none; }

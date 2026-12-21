@@ -15,7 +15,7 @@ const definition = {
   fixed_query: { format: 'json' },
   output: { fields: [{ name: 'open', path: ['data', 'open'], type: 'boolean', required: true, max_length: null, max_items: null, item_type: null, items: null },
     { name: 'slots', path: ['data', 'slots'], type: 'array', required: false, max_length: null, max_items: 5, item_type: null,
-      items: [{ name: 'from', path: ['from'], type: 'string', required: true, max_length: 10, max_items: null, item_type: null, items: null }] }] },
+      items: [{ name: 'from', path: ['from'], type: 'string', required: true, max_length: 10, max_items: null, item_type: null, items: null }] }] },  customer: null,
 }
 const tool = { id: id(7), name: 'branch_hours', description: 'Opening hours', enabled: true, revision: 2, created_at: '2026-12-20T00:00:00Z',
   destination: 'approved', definition, input_schema: { type: 'object' } }
@@ -94,6 +94,18 @@ it('round-trips a tool through the editor draft', () => {
   const body = fromDraft(draft)
   expect(body.definition).toEqual(definition)
   expect(body).toMatchObject({ name: 'branch_hours', description: 'Opening hours', enabled: true })
+})
+
+it('round-trips a private tool and keeps the customer id out of model inputs', () => {
+  const draft = { ...toDraft(tool as never), private: true, operation: 'orders.read', customer_param: 'customer_id' }
+  const body = fromDraft(draft)
+  expect(body.definition.customer).toEqual({ operation: 'orders.read', query_name: 'customer_id' })
+  expect(body.definition.parameters.map(p => p.name)).not.toContain('customer_id')
+  expect(toDraft({ ...tool, definition: body.definition } as never)).toMatchObject({ private: true, operation: 'orders.read', customer_param: 'customer_id' })
+  const problem = (d: ToolDraft) => { try { fromDraft(d); return null } catch (e) { return (e as DraftError).problem } }
+  expect(problem({ ...draft, operation: 'Orders Read' })).toBe('customer')
+  expect(problem({ ...draft, customer_param: 'n' })).toBe('duplicate')  // clashes with an input's query name
+  expect(fromDraft({ ...draft, private: false }).definition.customer).toBeNull()
 })
 
 it('reports the first invalid draft value', () => {

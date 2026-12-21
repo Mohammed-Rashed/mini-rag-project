@@ -63,6 +63,14 @@ class AssistantAccess(RAGRepository):
     async def authorized_tenant(self, session):
         return await self.check(session)
 
+    async def tool_scope(self, session):
+        """EXT-02.B: Chat API tool context, bound to this conversation's scope for proof checks."""
+        principal, assistant = await resolve_assistant(session, self.token, self.assistant.id)
+        if principal.key_id != self.principal.key_id or assistant != self.assistant:
+            raise HTTPException(409, "Assistant configuration changed")
+        await bind_conversation(session, principal.tenant, self.scope)
+        return principal.tenant, assistant, (self.scope, getattr(self, "conversation_id", None))
+
     async def snapshot(self):
         value = await super().snapshot()
         if self.stamp is not None and (self.stamp["kb_epoch"]!=value.epoch or
@@ -90,6 +98,9 @@ class AssistantAccess(RAGRepository):
 
 class WidgetAccess(AssistantAccess):
     """Revalidates the guest session around retrieval and again under lock before persisting."""
+    async def tool_scope(self, session):
+        raise QuotaError(403, "tool_call_denied")  # widget visitors never run catalog tools
+
     def __init__(self, sessions, principal, assistant, token, stamp):
         RAGRepository.__init__(self, sessions, principal.tenant, assistant.kb_id, token)
         self.principal, self.assistant, self.scope, self.stamp, self.knowledge = principal, assistant, principal.scope, stamp, None
@@ -164,6 +175,10 @@ class DashboardAssistantAccess(AssistantAccess):
     async def mark_used(self,session,tenant):
         pass  # Dashboard uses an account session, never a customer integration key.
 
+    async def tool_scope(self,session):
+        tenant,assistant=await resolve_dashboard(session,self.tenant,self.token,self.assistant.id)
+        return tenant,assistant,None  # no customer verification on the dashboard: public tools only
+
 
 class ChatService:
     def __init__(self, settings, sessions, *, cache=None, factory=None):
@@ -188,6 +203,7 @@ class ChatService:
         scope = ConversationScope(principal.tenant.org_id, "EXTERNAL", body.external_user_id,
                                   str(principal.key_id), "api")
         access = AssistantAccess(self.sessions, principal, assistant, secret, scope,stamp)
+        access.conversation_id = body.conversation_id  # EXT-02.B: proofs are bound to an existing conversation
         return await self._answer(principal.tenant,assistant,scope,access,body,usage_ticket,public=True)
 
     async def answer_dashboard(self,tenant,token,body,*,usage_ticket):
@@ -230,7 +246,8 @@ class ChatService:
         result=None
         planner_usage=None
         stamp=usage_ticket.context["stamp"] if usage_ticket else {}
-        if playground and (stamp.get("read_tool") or stamp.get("tool_catalog")):
+        # Dashboard: legacy/public catalog tools. Chat API: only private tools stamped at admission (EXT-02.B).
+        if stamp.get("tool_catalog") or (playground and stamp.get("read_tool")):
             from services.automatic_read_tool import answer_with_tool
             result,planner_usage=await answer_with_tool(self,tenant,assistant,access,body.message,history,usage_ticket)
         if result is None:

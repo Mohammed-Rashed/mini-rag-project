@@ -28,6 +28,11 @@ async def authorize_chat(sessions,settings,secret,body):
         scope=ConversationScope(principal.tenant.org_id,"EXTERNAL",body.external_user_id,str(principal.key_id),"api")
         if body.conversation_id:
             await check_conversation(session,principal,scope,body.conversation_id,body.assistant_id)
+            # EXT-02.B: private tools with an active customer proof for this conversation (session is conversation-bound).
+            from services.catalog_routing import catalog_context
+            tools=await catalog_context(session,principal.tenant,assistant,settings,verification=(scope,body.conversation_id))
+            if tools is not None:
+                stamp["tool_catalog"]=tools
     return principal,scope,stamp
 
 

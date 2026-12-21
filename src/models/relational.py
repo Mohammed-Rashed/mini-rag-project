@@ -73,6 +73,60 @@ class OrgCredential(Entity):
     revoked_at: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))
 
 
+CREDENTIAL_STORED = ("(revoked_at IS NULL AND key_id = 'plain' AND nonce IS NULL AND ciphertext IS NOT NULL)"
+    " OR (revoked_at IS NULL AND key_id <> 'plain' AND octet_length(nonce) = 12 AND ciphertext IS NOT NULL)"
+    " OR (revoked_at IS NOT NULL AND key_id IS NULL AND nonce IS NULL AND ciphertext IS NULL)")
+
+
+class VerificationIssuer(Entity):
+    """EXT-02.A: an org's customer-identity issuer; its HS256 secret is stored like org credentials."""
+    __tablename__ = "verification_issuers"
+    __table_args__ = (
+        sa.UniqueConstraint("org_id", "id"),
+        sa.UniqueConstraint("org_id", "name"),
+        sa.UniqueConstraint("public_id"),
+        sa.CheckConstraint("version > 0", name="ck_verification_issuers_version"),
+        sa.CheckConstraint("name ~ '^[A-Za-z0-9_-]{1,64}$'", name="ck_verification_issuers_name"),
+        sa.CheckConstraint("public_id ~ '^vi_[A-Za-z0-9_-]{16,36}$'", name="ck_verification_issuers_public_id"),
+        sa.CheckConstraint(CREDENTIAL_STORED, name="ck_verification_issuers_sealed"),
+    )
+    org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"))
+    public_id: Mapped[str] = mapped_column(sa.String(40))
+    name: Mapped[str] = mapped_column(sa.String(64))
+    version: Mapped[int] = mapped_column(server_default="1")
+    key_id: Mapped[Optional[str]] = mapped_column(sa.String(64))
+    nonce: Mapped[Optional[bytes]] = mapped_column(sa.LargeBinary)
+    ciphertext: Mapped[Optional[bytes]] = mapped_column(sa.LargeBinary)
+    created_by: Mapped[UUID]
+    updated_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.text("now()"))
+    updated_by: Mapped[UUID]
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))
+
+
+class CustomerVerification(Entity):
+    """EXT-02.A: server-side proof that a conversation's customer was verified by the org's issuer."""
+    __tablename__ = "customer_verifications"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["org_id", "issuer_id"], ["verification_issuers.org_id", "verification_issuers.id"]),
+        sa.ForeignKeyConstraint(["org_id", "conversation_id"], ["conversations.org_id", "conversations.id"]),
+        sa.UniqueConstraint("org_id", "issuer_id", "jti_digest"),
+        sa.CheckConstraint("jsonb_typeof(operations) = 'array'", name="ck_customer_verifications_operations"),
+        sa.CheckConstraint("length(subject) BETWEEN 1 AND 255", name="ck_customer_verifications_subject"),
+        sa.Index("ix_customer_verifications_conversation", "org_id", "conversation_id"),
+    )
+    org_id: Mapped[UUID]
+    issuer_id: Mapped[UUID]
+    issuer_version: Mapped[int]
+    subject: Mapped[str] = mapped_column(sa.String(255))
+    conversation_id: Mapped[UUID]
+    integration_id: Mapped[str] = mapped_column(sa.String(255))
+    channel: Mapped[str] = mapped_column(sa.String(32))
+    operations: Mapped[list] = mapped_column(JSONB)
+    jti_digest: Mapped[str] = mapped_column(sa.String(64))
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))
+
+
 class AssistantToolGrant(Entity):
     __tablename__ = "assistant_tool_grants"
     __table_args__ = (

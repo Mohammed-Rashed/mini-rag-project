@@ -22,6 +22,7 @@ async function setup(page: Page, role = 'OWNER', options: { createGate?: Promise
     // EXT-01.3.B/D panels on the same page.
     if (path.endsWith('/tools')) return route.fulfill({ json: pageOf([]) })
     if (path.endsWith('/credentials')) return route.fulfill({ json: { items: [] } })
+    if (path.endsWith('/verification-issuers')) return route.fulfill({ json: { items: [] } })
     if (path.endsWith('/api-keys') && req.method() === 'POST') {
       const body = req.postDataJSON(); writes.push({ method: 'POST', path, body })
       if (options.createGate) await options.createGate

@@ -72,7 +72,10 @@ export function ToolsPanel({ session, organization, assistants, locale, onFailur
     {list.data && (list.data.items.length ? <ul className="tool-list">{list.data.items.map(tool => <li key={tool.id} className="card tool-card">
       <div className="key-main">
         <div><h4 dir="ltr">{tool.name}</h4><p className="muted small" dir="auto">{tool.description}</p></div>
-        <span className={`badge ${tool.enabled ? 'badge-on' : 'badge-off'}`}>{tool.enabled ? t.enabled : t.disabled}</span>
+        <span className="row-actions">
+          {tool.definition.customer && <span className="badge">{t.privateBadge}</span>}
+          <span className={`badge ${tool.enabled ? 'badge-on' : 'badge-off'}`}>{tool.enabled ? t.enabled : t.disabled}</span>
+        </span>
       </div>
       <dl className="key-meta">
         <div><dt>{t.endpoint}</dt><dd><code dir="ltr">{tool.definition.url}</code></dd></div>
@@ -80,10 +83,11 @@ export function ToolsPanel({ session, organization, assistants, locale, onFailur
         <div><dt>{t.inputs}</dt><dd dir="ltr">{tool.definition.parameters.map(p => p.name).join(', ') || '—'}</dd></div>
       </dl>
       <p className={`small ${tool.destination === 'approved' ? 'muted' : 'notice'}`}>{tool.destination === 'approved' ? t.approved : t.pendingHint}</p>
+      {tool.definition.customer && <p className="small muted" dir="auto">{t.privateNoTest} <code dir="ltr">{tool.definition.customer.operation}</code></p>}
       <div className="row-actions">
         <button disabled={mutation.busy} aria-pressed={open?.mode === 'edit' && open.tool?.id === tool.id}
           onClick={() => { mutation.reset(); setOpen(open?.mode === 'edit' && open.tool?.id === tool.id ? null : { mode: 'edit', tool }) }}>{t.edit}</button>
-        <button disabled={mutation.busy || tool.destination !== 'approved' || !tool.enabled} aria-pressed={open?.mode === 'test' && open.tool?.id === tool.id}
+        <button disabled={mutation.busy || tool.destination !== 'approved' || !tool.enabled || tool.definition.customer !== null} aria-pressed={open?.mode === 'test' && open.tool?.id === tool.id}
           onClick={() => { mutation.reset(); setOpen(open?.mode === 'test' && open.tool?.id === tool.id ? null : { mode: 'test', tool }) }}>{t.test}</button>
         <button disabled={mutation.busy} onClick={() => void mutation.run(signal => api.update(tool.id, tool.revision, { enabled: !tool.enabled }, signal),
           replace, t.saved)}>{tool.enabled ? t.disable : t.enable}</button>
@@ -134,6 +138,17 @@ function ToolEditor({ tool, t, credentials, busy, onSubmit, onCancel }: {
       <input id={`tool-credential-${id}`} dir="ltr" maxLength={64} autoComplete="off" list={`tool-credentials-${id}`} value={draft.credential_ref} onChange={e => set('credential_ref', e.target.value)} />
       <datalist id={`tool-credentials-${id}`}>{credentials.map(name => <option key={name} value={name} />)}</datalist>
       <small className="muted">{t.credentialHint}</small>
+      <fieldset className="tool-private" aria-label={t.private}>
+        <label className="check"><input type="checkbox" checked={draft.private} onChange={e => set('private', e.target.checked)} />
+          <span>{t.private}</span></label>
+        <small className="muted">{t.privateHint}</small>
+        {draft.private && <div className="settings-grid">
+          <div><label htmlFor={`tool-operation-${id}`}>{t.operation}</label>
+            <input id={`tool-operation-${id}`} dir="ltr" maxLength={64} autoComplete="off" value={draft.operation} onChange={e => set('operation', e.target.value)} /></div>
+          <div><label htmlFor={`tool-customer-${id}`}>{t.customerParam}</label>
+            <input id={`tool-customer-${id}`} dir="ltr" maxLength={64} autoComplete="off" value={draft.customer_param} onChange={e => set('customer_param', e.target.value)} /></div>
+        </div>}
+      </fieldset>
 
       <h4>{t.inputs}</h4><p className="muted small">{t.inputsHint}</p>
       {draft.parameters.map((p, i) => <fieldset key={i} className="tool-row" aria-label={`${t.inputs} ${i + 1}`}>

@@ -12,6 +12,7 @@ import { CodeBlock } from './CodeBlock'
 import { WidgetPanel } from './WidgetPanel'
 import { ToolsPanel } from './ToolsPanel'
 import { CredentialsPanel } from './CredentialsPanel'
+import { VerificationPanel } from './VerificationPanel'
 import type { Snippet } from './snippets'
 
 type Labels = typeof integrationCopy.en
@@ -39,6 +40,7 @@ export function IntegrationWorkspace({ session, organization, locale, onFailure 
     <WidgetPanel session={session} organization={organization} assistants={assistantPage.data?.items || []} locale={locale} t={t} onFailure={onFailure} />
     <ToolsPanel session={session} organization={organization} assistants={assistantPage.data?.items || []} locale={locale} onFailure={onFailure} credentialRevision={credentialRevision} />
     <CredentialsPanel session={session} organization={organization} locale={locale} onFailure={onFailure} onChange={() => setCredentialRevision(v => v + 1)} />
+    <VerificationPanel session={session} organization={organization} locale={locale} onFailure={onFailure} />
   </section>
 }
 

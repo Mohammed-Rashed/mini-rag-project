@@ -7,7 +7,9 @@ export const ERROR_CODES = new Set(['tool_not_found', 'tool_not_granted', 'tool_
   'tool_limit_reached', 'tool_grant_limit_reached', 'tool_timeout', 'tool_upstream_error', 'tool_invalid_response',
   'tool_schema_mismatch', 'tool_output_too_large', 'tool_already_attempted', 'replay_context_changed', 'request_budget_exceeded',
   'quota_disabled', 'tool_pricing_unavailable', 'credential_invalid', 'credential_name_taken', 'credential_limit_reached',
-  'credential_not_found', 'credential_revoked', 'credential_version_changed', 'credential_encryption_unavailable'])
+  'credential_not_found', 'credential_revoked', 'credential_version_changed', 'credential_encryption_unavailable',
+  'issuer_invalid', 'issuer_name_taken', 'issuer_limit_reached', 'issuer_not_found', 'issuer_revoked', 'issuer_version_changed',
+  'tool_requires_verified_customer', 'customer_verification_required'])
 
 export class ApiError extends Error {
   constructor(public status: number, public code = '') { super(`Request failed (${status})`) }

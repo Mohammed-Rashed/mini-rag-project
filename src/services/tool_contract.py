@@ -144,6 +144,14 @@ class OutputSpec(BaseModel):
         return self
 
 
+class CustomerBinding(BaseModel):
+    """EXT-02.B: a private tool. The verified customer's id is added server-side as this query parameter;
+    the model never sees, chooses or replaces it, and the tool runs only with an active proof for `operation`."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    operation: str = Field(pattern=r"^[a-z0-9][a-z0-9_.:-]{0,63}$")
+    query_name: str = Field(pattern=QUERY_NAME)
+
+
 class ToolDefinition(BaseModel):
     """Server-owned execution contract. Endpoint, fixed query and credential never come from the model."""
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -154,6 +162,7 @@ class ToolDefinition(BaseModel):
     parameters: list[ToolParameter] = Field(default_factory=list, max_length=10)
     fixed_query: dict[str, StrictStr] = Field(default_factory=dict, max_length=10)
     output: OutputSpec
+    customer: Optional[CustomerBinding] = None
 
     @field_validator("url")
     @classmethod
@@ -171,8 +180,15 @@ class ToolDefinition(BaseModel):
     @model_validator(mode="after")
     def distinct(self):
         unique([p.name for p in self.parameters], "parameter name")
-        unique([p.query_name for p in self.parameters] + list(self.fixed_query), "query name")
+        unique([p.query_name for p in self.parameters] + list(self.fixed_query)
+               + ([self.customer.query_name] if self.customer else []), "query name")
         return self
+
+    def customer_query(self, subject):
+        """The server-injected identity pair; only callable with a subject taken from an active proof."""
+        if self.customer is None or not isinstance(subject, str) or not 1 <= len(subject) <= 255 or CONTROL.search(subject):
+            raise QuotaError(403, "customer_verification_required")
+        return [(self.customer.query_name, subject)]
 
     def input_schema(self):
         """JSON schema generated from the same declaration the server validates against."""

@@ -209,6 +209,9 @@ async def authorize(session, tenant, token, settings, tool_id, assistant_id=None
             raise QuotaError(404, "tool_not_granted")
     if not settings.READ_TOOL_ENABLED or not value.enabled:
         raise QuotaError(503, "tool_disabled")
+    if value.definition.get("customer"):
+        # EXT-02.B: a private tool needs a verified customer; a dashboard test run has none.
+        raise QuotaError(422, "tool_requires_verified_customer")
     definition = ToolDefinition.model_validate(value.definition)
     approved_host(definition, settings)
     return current, ToolSnapshot(value.id, value.name, value.revision, value.enabled, definition, grant_id,

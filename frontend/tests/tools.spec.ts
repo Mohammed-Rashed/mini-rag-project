@@ -11,7 +11,7 @@ const definition = (url: string) => ({ url, credential_ref: null, timeout_second
   parameters: [{ name: 'branch', query_name: null, type: 'string', description: 'Branch code', required: true, default: null,
     enum: null, min_length: null, max_length: null, minimum: null, maximum: null }],
   fixed_query: {}, output: { fields: [{ name: 'open', path: ['data', 'open'], type: 'boolean', required: true,
-    max_length: null, max_items: null, item_type: null, items: null }] } })
+    max_length: null, max_items: null, item_type: null, items: null }] }, customer: null })
 
 type Call = { method: string; path: string; body: any; key?: string }
 async function setup(page: Page, role = 'OWNER', options: { preview?: (call: Call, n: number) => any } = {}) {

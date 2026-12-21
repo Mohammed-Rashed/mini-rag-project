@@ -77,31 +77,40 @@ def aad(org_id, credential_id, name, origin, version, key_id):
     return "|".join((AAD_PREFIX, str(org_id), str(credential_id), name, origin, str(version), key_id)).encode()
 
 
-def seal(ring, row, token):
+def seal_value(ring, value, bound):
+    """(key_id, nonce, ciphertext) for an ASCII secret; ring None stores it plain (MVP, see module doc)."""
     if ring is None:
-        row.key_id, row.nonce, row.ciphertext = PLAIN, None, token.encode("ascii")
-        return
+        return PLAIN, None, value.encode("ascii")
     nonce = os.urandom(12)
-    row.key_id, row.nonce = ring.active, nonce
-    row.ciphertext = AESGCM(ring.keys[ring.active]).encrypt(
-        nonce, token.encode("ascii"), aad(row.org_id, row.id, row.name, row.origin, row.version, ring.active))
+    return ring.active, nonce, AESGCM(ring.keys[ring.active]).encrypt(nonce, value.encode("ascii"), bound(ring.active))
 
 
-def unseal(ring, row):
+def open_value(ring, key_id, nonce, ciphertext, bound):
     try:
-        if row.key_id == PLAIN:
-            value = row.ciphertext.decode("ascii")
-            if not TOKEN.fullmatch(value):
-                raise ValueError()
-            return value
-        key = ring.keys[row.key_id]
-        value = AESGCM(key).decrypt(row.nonce, row.ciphertext,
-                                    aad(row.org_id, row.id, row.name, row.origin, row.version, row.key_id)).decode("ascii")
-    except (KeyError, InvalidTag, TypeError, ValueError, UnicodeDecodeError):
+        if key_id == PLAIN:
+            value = ciphertext.decode("ascii")
+        else:
+            value = AESGCM(ring.keys[key_id]).decrypt(nonce, ciphertext, bound(key_id)).decode("ascii")
+    except (AttributeError, KeyError, InvalidTag, TypeError, ValueError, UnicodeDecodeError):
         raise unavailable() from None
     if not TOKEN.fullmatch(value):
         raise unavailable()
     return value
+
+
+def ring_for(settings, key_id):
+    """The key ring needed to open a stored value: none for plain rows."""
+    return None if key_id == PLAIN else KeyRing.load(settings)
+
+
+def seal(ring, row, token):
+    row.key_id, row.nonce, row.ciphertext = seal_value(
+        ring, token, lambda key_id: aad(row.org_id, row.id, row.name, row.origin, row.version, key_id))
+
+
+def unseal(ring, row):
+    return open_value(ring, row.key_id, row.nonce, row.ciphertext,
+                      lambda key_id: aad(row.org_id, row.id, row.name, row.origin, row.version, key_id))
 
 
 def check_token(token):
