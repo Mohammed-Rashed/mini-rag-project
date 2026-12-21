@@ -2,6 +2,7 @@
 
 import os
 import secrets
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -20,8 +21,13 @@ def migration_head():
     return ScriptDirectory.from_config(Config(str(INI))).get_current_head()
 
 
+# Resolved once at import: some tests run CLIs under a cleared os.environ (no PATH), and
+# fixture SQL issued from their mocked provider calls must still find the Docker CLI.
+DOCKER = shutil.which("docker") or "docker"
+
+
 def docker(*args, env=None, stdin=None):
-    return subprocess.check_output(["docker", *args], env=env, input=stdin, text=True).strip()
+    return subprocess.check_output([DOCKER, *args], env=env, input=stdin, text=True).strip()
 
 
 class PostgresFixture:
@@ -59,7 +65,7 @@ class PostgresFixture:
         address = docker("port", cls.container, "5432")
         if not address.startswith("127.0.0.1:"):
             raise RuntimeError("Expected a loopback-only test database")
-        probe = ["docker", "exec", cls.container, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres"]
+        probe = [DOCKER, "exec", cls.container, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres"]
         for _ in range(60):
             if subprocess.run(probe, check=False).returncode == 0:
                 break
