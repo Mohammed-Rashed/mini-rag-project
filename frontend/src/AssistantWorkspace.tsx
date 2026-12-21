@@ -123,6 +123,9 @@ function AssistantForm({initial,knowledge,t,busy,editable,onSave,onFailure,onDir
       <label className="check"><input type="checkbox" checked={settings.answer_cache===true} onChange={e=>change('answer_cache',e.target.checked)}/>
         <span>{t.answerCache}</span></label>
       <small className="muted">{t.answerCacheHint}</small>
+      <label className="check"><input type="checkbox" checked={settings.handoff===true} onChange={e=>change('handoff',e.target.checked)}/>
+        <span>{t.handoff}</span></label>
+      <small className="muted">{t.handoffHint}</small>
       <label htmlFor="assistant-fallback">{t.fallback}</label><textarea id="assistant-fallback" required maxLength={500} rows={3} value={settings.fallback} onChange={e=>change('fallback',e.target.value)}/>
       {editable && <button className="primary" disabled={!kbId}>{busy?t.loading:initial?t.save:t.create}</button>}
     </fieldset>

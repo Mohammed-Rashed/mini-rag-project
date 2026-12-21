@@ -199,6 +199,19 @@ class WhatsAppMessageTests(Base):
         self.assertEqual(self.drain(), ["suppressed"])
         self.assertEqual((self.sent.await_count, self.model.ainvoke.await_count), (1, calls))
 
+    def test_staff_owned_conversation_keeps_the_message_and_sends_nothing(self):
+        # EXT-03.A: once staff own the chat the bot stays silent, even without the assistant's handoff triggers.
+        self.hook(message("When do you open?", mid="H1"))
+        self.assertEqual(self.drain(), ["sent"])
+        self.sql("UPDATE conversations SET handoff_state = 'staff', handoff_revision = 2")
+        calls = self.model.ainvoke.await_count
+        self.hook(message("Order 55 is late", mid="H2"))
+        self.assertEqual(self.drain(), ["suppressed"])
+        self.assertEqual((self.sent.await_count, self.model.ainvoke.await_count), (1, calls))
+        self.assertEqual(self.states(), "SENT:,SUPPRESSED:with_staff")
+        self.assertEqual(self.sql("SELECT string_agg(role, ',' ORDER BY sequence) FROM messages"), "user,assistant,user")
+        self.assertEqual(self.sql("SELECT count(*) FROM whatsapp_contacts WHERE conversation_id IS NOT NULL"), "1")
+
     def test_burst_is_debounced_into_one_answer(self):
         self.settings.WHATSAPP_DEBOUNCE_SECONDS = 2
         self.hook(message("Hello", mid="B1"))

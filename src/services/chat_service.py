@@ -12,7 +12,9 @@ from repositories.rag_repository import RAGRepository
 from services.api_key_service import authenticate_key, require_assistant_grant
 from services.assistant_settings import AssistantSettings
 from services.conversation_scope import ConversationScope, bind_conversation
-from services.conversation_service import ConversationService
+from services.conversation_service import ConversationService, HandoffActive
+from services.handoff import (UNANSWERED_LIMIT, WITH_STAFF, HandoffResult, asks_for_human, notice as handoff_notice,
+    transition as handoff_transition)
 from services.rag_service import RAGService
 from services.usage_meter import UsageMeter
 from services.quota_service import QuotaError
@@ -239,6 +241,31 @@ class ChatService:
             usage_ticket,render=render,public=True)
         return render(usage_ticket.id,conversation_id,message_id,answer)
 
+    def _reply(self,usage_ticket,conversation_id,result,render,playground):
+        async def finalize(current, reply_id):
+            reply=(render(usage_ticket.id,conversation_id,reply_id,result) if render else
+                   chat_reply(usage_ticket.id,conversation_id,reply_id,result,include_excerpts=playground))
+            await usage_ticket.finish(reply,session=current)
+        return finalize if usage_ticket else None
+
+    @staticmethod
+    async def _pin_knowledge(access):
+        # A turn without retrieval still pins the knowledge snapshot that persist_guard rechecks under lock.
+        if getattr(access,"knowledge",False) is None and hasattr(access,"snapshot"):
+            await access.snapshot()
+
+    async def _staff_owned(self,tenant,assistant,scope,access,body,usage_ticket,conversation_id,config,render):
+        """EXT-03.A: keep the customer's message for staff; the bot adds nothing and calls no model."""
+        result=HandoffResult(handoff_notice(config,"with_staff"),"with_staff")
+        await self._pin_knowledge(access)
+        async with self.sessions() as session:
+            conversations=ConversationService(session,tenant,scope,self.settings)
+            message_id=await conversations.append_user(conversation_id,assistant.id,body.message,
+                authorize=access.persist_guard,finalize=self._reply(usage_ticket,conversation_id,result,render,False))
+        if usage_ticket:
+            usage_ticket.completed=True
+        return conversation_id,message_id,result
+
     async def _answer(self,tenant,assistant,scope,access,body,usage_ticket,*,playground=False,render=None,public=False):
         async with self.sessions() as session:
             conversations = ConversationService(session, tenant, scope, self.settings)
@@ -247,16 +274,25 @@ class ChatService:
                 value = await conversations.create(assistant.id)
                 conversation_id = value.id
             history, sequence = await conversations.history(conversation_id, assistant.id, with_sequence=True)
+            state, _, streak = conversations.handoff
         config = AssistantSettings.model_validate(assistant.settings)
+        # EXT-03.A: public channels only. Staff ownership silences the bot even when triggers are disabled.
+        if not playground and state in WITH_STAFF:
+            return await self._staff_owned(tenant,assistant,scope,access,body,usage_ticket,conversation_id,config,render)
+        handoff_reason=None
+        if not playground and config.handoff and asks_for_human(body.message):
+            handoff_reason="customer_request"  # no model call: the customer asked for a person
         # Only public first turns may share an answer, and only within one API key or widget.
         answer_scope = (AnswerCacheScope(scope.channel, scope.integration_id, assistant.id, assistant.revision)
             if public and not playground and eligible(self.settings, self.cache, config, scope, history) else None)
-        result=None
+        result=HandoffResult(handoff_notice(config,"handed_off"),"handed_off") if handoff_reason else None
+        if result is not None:
+            await self._pin_knowledge(access)
         planner_usage=None
         stamp=usage_ticket.context["stamp"] if usage_ticket else {}
         # Dashboard: legacy/public catalog tools. Chat API and identified widgets: only private tools stamped at
         # admission (EXT-02.B, EXT-09.C).
-        if stamp.get("tool_catalog") or (playground and stamp.get("read_tool")):
+        if result is None and (stamp.get("tool_catalog") or (playground and stamp.get("read_tool"))):
             from services.automatic_read_tool import answer_with_tool
             result,planner_usage=await answer_with_tool(self,tenant,assistant,access,body.message,history,usage_ticket)
         if result is None:
@@ -269,16 +305,34 @@ class ChatService:
                 from services.tool_messages import combine_usage
                 result=replace(result,usage=combine_usage(planner_usage,result.usage),
                     generation_ms=result.generation_ms+planner_usage.get("_generation_ms",0))
+        found=result.found
+        if (handoff_reason is None and not playground and config.handoff and not found
+                and streak+1>=UNANSWERED_LIMIT):
+            # Second unanswered turn in a row: the model's usage is kept, its fallback is replaced by the notice.
+            handoff_reason="unanswered"
+            result=HandoffResult(handoff_notice(config,"handed_off"),"handed_off",usage=result.usage,
+                retrieval_ms=result.retrieval_ms,generation_ms=result.generation_ms)
+        def on_locked(current,conversation):
+            if playground:
+                return
+            if conversation.handoff_state=="closed":
+                handoff_transition(current,conversation,"bot","customer_returned")
+            if handoff_reason:
+                handoff_transition(current,conversation,"waiting_for_staff",handoff_reason)
+            else:
+                conversation.unanswered_streak=0 if found else conversation.unanswered_streak+1
         refs = [{"chunk_id":s.id, "text":s.text, "file_name":s.metadata["file_name"],
                  "page":s.metadata.get("display_page")} for s in result.sources]
-        async with self.sessions() as session:
-            conversations = ConversationService(session, tenant, scope, self.settings)
-            async def finalize(current, reply_id):
-                reply=(render(usage_ticket.id,conversation_id,reply_id,result) if render else
-                       chat_reply(usage_ticket.id,conversation_id,reply_id,result,include_excerpts=playground))
-                await usage_ticket.finish(reply,session=current)
-            message_id = await conversations.append_turn(conversation_id, assistant.id, body.message, result.answer,
-                sources=refs,tool_results=result.tool_results, expected_sequence=sequence, authorize=access.persist_guard,finalize=finalize if usage_ticket else None)
+        try:
+            async with self.sessions() as session:
+                conversations = ConversationService(session, tenant, scope, self.settings)
+                message_id = await conversations.append_turn(conversation_id, assistant.id, body.message, result.answer,
+                    sources=refs,tool_results=result.tool_results, expected_sequence=sequence,
+                    authorize=access.persist_guard,finalize=self._reply(usage_ticket,conversation_id,result,render,playground),
+                    require_bot=not playground,on_locked=on_locked)
+        except HandoffActive:
+            # Staff took over during generation: drop the late reply, keep the message and the incurred usage.
+            return await self._staff_owned(tenant,assistant,scope,access,body,usage_ticket,conversation_id,config,render)
         if usage_ticket:
             usage_ticket.completed=True
         return conversation_id, message_id, result

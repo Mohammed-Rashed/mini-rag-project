@@ -14,6 +14,10 @@ from services.conversation_scope import bind_conversation
 from services.tool_messages import EVIDENCE
 
 
+class HandoffActive(Exception):
+    """EXT-03.A: staff took the conversation while the bot was generating; its reply must not be stored or sent."""
+
+
 class StoredSource(BaseModel):
     model_config = ConfigDict(extra="forbid")
     chunk_id: UUID
@@ -26,6 +30,7 @@ class ConversationService:
     def __init__(self, session, tenant, scope, settings):
         self.session, self.tenant, self.scope, self.settings = session, tenant, scope, settings
         self.repo = ConversationRepository(session, scope)
+        self.handoff = ("bot", 1, 0)  # (state, revision, unanswered streak) as read with the history
 
     async def bind(self):
         # Rebind after commit/rollback, and recheck current membership for internal callers.
@@ -54,7 +59,8 @@ class ConversationService:
         return value
 
     async def append_turn(self, conversation_id, assistant_id, question, answer, *, sources=(), failed=False,
-                          tool_results=(), expected_sequence=None, authorize=None, finalize=None):
+                          tool_results=(), expected_sequence=None, authorize=None, finalize=None,
+                          require_bot=False, on_locked=None):
         for value, limit in ((question, 1000), (answer, 200000)):
             if not isinstance(value, str) or not value.strip() or len(value) > limit or "\x00" in value:
                 raise ValueError("Invalid conversation text")
@@ -77,8 +83,12 @@ class ConversationService:
         if authorize is not None:
             await authorize(self.session)
         value = await self.checked(conversation_id, assistant_id, lock=True)
+        if require_bot and value.handoff_state in ("waiting_for_staff", "staff"):
+            raise HandoffActive()  # rechecked under the row lock: a late bot reply is never persisted
         if expected_sequence is not None and value.next_sequence != expected_sequence:
             raise HTTPException(409, "Conversation changed; reload before retrying")
+        if on_locked is not None:
+            on_locked(self.session, value)
         sequence = value.next_sequence
         status = "FAILED" if failed else "COMPLETED"
         for offset, role, content, refs in ((0, "user", question, []), (1, "assistant", answer, serialized)):
@@ -94,10 +104,30 @@ class ConversationService:
         await self.session.commit()
         return message.id
 
+    async def append_user(self, conversation_id, assistant_id, question, *, authorize=None, finalize=None):
+        """EXT-03.A: store a customer message while staff own the conversation; no bot reply is added."""
+        if not isinstance(question, str) or not question.strip() or len(question) > 1000 or "\x00" in question:
+            raise ValueError("Invalid conversation text")
+        await self.bind()
+        if authorize is not None:
+            await authorize(self.session)
+        value = await self.checked(conversation_id, assistant_id, lock=True)
+        message = Message(org_id=self.scope.org_id, conversation_id=value.id, sequence=value.next_sequence,
+            role="user", text=question, sources=[], status="COMPLETED", tool_results=[])
+        self.session.add(message)
+        value.next_sequence += 1
+        value.updated_at = datetime.now(timezone.utc)
+        if finalize is not None:
+            await self.session.flush()
+            await finalize(self.session, message.id)
+        await self.session.commit()
+        return message.id
+
     async def history(self, conversation_id, assistant_id, *, with_sequence=False):
         await self.bind()
         value = await self.checked(conversation_id, assistant_id)
         sequence = value.next_sequence
+        self.handoff = (value.handoff_state, value.handoff_revision, value.unanswered_streak)
         count = self.settings.RAG_HISTORY_MAX_MESSAGES
         budget = self.settings.RAG_HISTORY_MAX_CHARS
         if type(count) is not int or type(budget) is not int or not 0 <= count <= 50 or not 0 <= budget <= 20000:

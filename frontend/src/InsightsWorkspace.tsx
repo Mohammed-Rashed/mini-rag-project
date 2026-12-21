@@ -72,7 +72,7 @@ export function ConversationsWorkspace({ session, organization, locale, onFailur
         {(assistants.data?.items ?? []).map((a: Assistant) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
       <label>{t.channel}<select value={channel} onChange={e => change(() => setChannel(e.target.value as Channel | ''))}>
         <option value="">{t.allChannels}</option><option value="dashboard">{t.dashboard}</option>
-        <option value="api">{t.api}</option><option value="widget">{t.widget}</option></select></label>
+        <option value="api">{t.api}</option><option value="widget">{t.widget}</option><option value="whatsapp">{t.whatsapp}</option></select></label>
       <label>{t.period}<select value={range} onChange={e => change(() => setRange(e.target.value as typeof range))}>
         <option value="day">{t.day}</option><option value="week">{t.week}</option><option value="month">{t.month}</option>
         <option value="all">{t.all}</option></select></label>

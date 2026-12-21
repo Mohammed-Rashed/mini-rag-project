@@ -4,7 +4,7 @@ import { uuid } from './knowledge-api'
 import { readToolEvidence } from './tool-evidence'
 import type { ToolEvidence } from './tool-evidence'
 
-export type Channel = 'dashboard' | 'api' | 'widget'
+export type Channel = 'dashboard' | 'api' | 'widget' | 'whatsapp'
 export type ConversationSummary = {
   id: string; assistant_id: string; assistant_name: string; assistant_status: string; channel: Channel;
   actor_kind: 'USER' | 'EXTERNAL' | 'VISITOR'; actor_id: string; source: string | null; message_count: number;
@@ -33,7 +33,7 @@ export type UsageSummary = {
 const count = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0
 const text = (v: unknown, max = 200000): v is string => typeof v === 'string' && v.length <= max
 const time = (v: unknown): v is string => typeof v === 'string' && !Number.isNaN(Date.parse(v))
-const CHANNELS = ['dashboard', 'api', 'widget']
+const CHANNELS = ['dashboard', 'api', 'widget', 'whatsapp']
 
 function summary(value: unknown): ConversationSummary {
   const c = value as ConversationSummary

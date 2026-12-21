@@ -71,9 +71,10 @@ class Lease:
 
 
 def render(request_id, conversation_id, message_id, answer):
+    from services.handoff import reply_status
     return {"status": 200, "headers": {"Cache-Control": "no-store"}, "body": {
         "request_id": str(request_id), "conversation_id": str(conversation_id), "message_id": str(message_id),
-        "status": "answered" if answer.found else "answer_not_found", "answer": answer.answer}}
+        "status": reply_status(answer), "answer": answer.answer}}
 
 
 class TurnProcessor:
@@ -199,7 +200,8 @@ class TurnProcessor:
                 body = ticket.replay.get("body") or {}
                 if ticket.replay.get("status") != 200 or not isinstance(body.get("answer"), str):
                     raise QuotaError(ticket.replay.get("status") or 503, (body.get("error") or {}).get("code") or "unavailable")
-                return body["answer"], body.get("conversation_id")
+                # EXT-03.A: staff own the chat; the message is stored for them and nothing is sent.
+                return (None if body.get("status") == "with_staff" else body["answer"]), body.get("conversation_id")
             access = WhatsAppAccess(self.sessions, ctx.tenant, assistant, ctx.number.id, scope, stamp)
             request = SimpleNamespace(conversation_id=ctx.contact.conversation_id, message=message)
             try:
@@ -213,7 +215,7 @@ class TurnProcessor:
                 if not ticket.completed:
                     await ticket.fail()
                 raise
-            return result.answer, str(conversation_id)
+            return (None if getattr(result, "handoff", None) == "with_staff" else result.answer), str(conversation_id)
         finally:
             await quota.close()
 
@@ -269,6 +271,9 @@ class TurnProcessor:
                 if error.code == "request_pending":
                     return "pending"  # another delivery is still answering; the lease expiry retries later
                 return await self.finish(lease, "FAILED", error=error.code[:64])
+            if reply is None and conversation_id is not None:
+                await self.link_conversation(lease, conversation_id)
+                return await self.finish(lease, "SUPPRESSED", error="with_staff")
             reply = (reply or "").strip()[:4096]
             if not reply:
                 return await self.finish(lease, "FAILED", error="empty_answer")
@@ -282,6 +287,15 @@ class TurnProcessor:
                         WhatsAppContact.id == turn.contact_id).values(conversation_id=UUID(str(conversation_id))))
                 await session.commit()
         return await self.send(lease, ctx, reply)
+
+
+    async def link_conversation(self, lease, conversation_id):
+        async with self.sessions() as session:
+            turn, _ = await self.owned(session, lease)
+            if turn is not None:
+                await session.execute(update(WhatsAppContact).where(WhatsAppContact.org_id == turn.org_id,
+                    WhatsAppContact.id == turn.contact_id).values(conversation_id=UUID(str(conversation_id))))
+                await session.commit()
 
 
 class TurnDispatcher:

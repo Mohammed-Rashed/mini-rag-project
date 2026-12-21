@@ -1,3 +1,6 @@
+from services.handoff import reply_status
+
+
 def public_usage(usage):
     values = {public:usage.get(internal) for public, internal in (
         ("input_tokens","prompt_tokens"),("output_tokens","completion_tokens"),("total_tokens","total_tokens"))}
@@ -10,7 +13,7 @@ def public_usage(usage):
 def chat_reply(request_id,conversation_id,message_id,answer,*,include_excerpts=False):
     reply={"status":200,"headers":{"Cache-Control":"no-store","X-Prompt-Version":answer.prompt_version},"body":{
         "request_id":str(request_id),"conversation_id":str(conversation_id),"message_id":str(message_id),
-        "status":"answered" if answer.found else "answer_not_found","answer":answer.answer,
+        "status":reply_status(answer),"answer":answer.answer,
         "sources":[{"document_name":s.metadata.get("file_name"),"page":s.metadata.get("display_page")} for s in answer.sources],
         "usage":public_usage(answer.usage)}}
     if include_excerpts:

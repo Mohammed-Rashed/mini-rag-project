@@ -262,6 +262,7 @@ async def sign_out_visitor(sessions, token):
 
 def widget_reply(request_id, conversation_id, message_id, answer, *, citations):
     """Guest-safe reply: no excerpts, usage or timing; sources only as the widget allows."""
+    from services.handoff import reply_status
     seen, sources = set(), []
     if citations != "none":
         for source in answer.sources:
@@ -274,4 +275,4 @@ def widget_reply(request_id, conversation_id, message_id, answer, *, citations):
                 sources.append(item)
     return {"status": 200, "headers": {"Cache-Control": "no-store"}, "body": {
         "request_id": str(request_id), "conversation_id": str(conversation_id), "message_id": str(message_id),
-        "status": "answered" if answer.found else "answer_not_found", "answer": answer.answer, "sources": sources}}
+        "status": reply_status(answer), "answer": answer.answer, "sources": sources}}

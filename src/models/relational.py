@@ -330,6 +330,8 @@ class Conversation(Entity):
         sa.CheckConstraint("length(actor_id) BETWEEN 1 AND 255 AND length(integration_id) BETWEEN 1 AND 255 AND length(channel) BETWEEN 1 AND 32", name="ck_conversations_owner"),
         sa.CheckConstraint("next_sequence >= 1", name="ck_conversations_sequence"),
         sa.Index("ix_conversations_owner", "org_id", "actor_kind", "actor_id", "integration_id", "channel", "created_at", "id"),
+        sa.Index("ix_conversations_handoff", "org_id", "handoff_state", "handoff_at",
+                 postgresql_where=sa.text("handoff_state IN ('waiting_for_staff', 'staff')")),
         sa.Index("ix_conversations_assistant", "org_id", "assistant_id"),
         sa.Index("ix_conversations_activity", "org_id", "updated_at", "id"),
     )
@@ -341,6 +343,28 @@ class Conversation(Entity):
     channel: Mapped[str] = mapped_column(sa.String(32))
     next_sequence: Mapped[int] = mapped_column(sa.BigInteger(), server_default="1")
     updated_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())
+    # EXT-03.A: who answers this conversation now; every change bumps the revision and writes an event.
+    handoff_state: Mapped[str] = mapped_column(sa.String(24), server_default="bot")
+    handoff_revision: Mapped[int] = mapped_column(sa.Integer(), server_default="1")
+    handoff_reason: Mapped[Optional[str]] = mapped_column(sa.String(32))
+    handoff_at: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))
+    unanswered_streak: Mapped[int] = mapped_column(sa.Integer(), server_default="0")
+
+
+class ConversationHandoffEvent(Entity):
+    __tablename__ = "conversation_handoff_events"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["org_id", "conversation_id"], ["conversations.org_id", "conversations.id"], ondelete="CASCADE"),
+        sa.UniqueConstraint("conversation_id", "revision"),
+        sa.Index("ix_handoff_events_conversation", "org_id", "conversation_id", "created_at"),
+    )
+    org_id: Mapped[UUID]
+    conversation_id: Mapped[UUID]
+    from_state: Mapped[str] = mapped_column(sa.String(24))
+    to_state: Mapped[str] = mapped_column(sa.String(24))
+    reason: Mapped[str] = mapped_column(sa.String(32))
+    revision: Mapped[int] = mapped_column(sa.Integer())
+    actor_user_id: Mapped[Optional[UUID]] = mapped_column(sa.ForeignKey("users.id"))
 
 
 class WidgetConfig(Entity):

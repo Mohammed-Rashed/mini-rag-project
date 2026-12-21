@@ -1,10 +1,10 @@
 export const insightsCopy = {
   en: {
     conversations: 'Conversations', usage: 'Usage',
-    historyIntro: 'Every conversation with your assistants, from the dashboard, your API and the website widget. Only owners and admins can see this.',
+    historyIntro: 'Every conversation with your assistants, from the dashboard, your API, the website widget and WhatsApp. Only owners and admins can see this.',
     allAssistants: 'All assistants', allChannels: 'All channels', assistant: 'Assistant', channel: 'Channel', period: 'Period',
     day: 'Last 24 hours', week: 'Last 7 days', month: 'Last 30 days', all: 'All time',
-    dashboard: 'Dashboard', api: 'API', widget: 'Widget',
+    dashboard: 'Dashboard', api: 'API', widget: 'Widget', whatsapp: 'WhatsApp',
     noConversations: 'No conversations match these filters.', results: 'conversations',
     you: 'You', teamMember: 'Team member', customer: 'Customer', visitor: 'Website visitor',
     messages: 'messages', failed: 'failed replies', lastActivity: 'Last activity',
@@ -31,7 +31,7 @@ export const insightsCopy = {
     historyIntro: 'كل المحادثات مع مساعديك، من لوحة التحكم والـ API وويدجت الموقع. يراها المالكون والمسؤولون فقط.',
     allAssistants: 'كل المساعدين', allChannels: 'كل القنوات', assistant: 'المساعد', channel: 'القناة', period: 'الفترة',
     day: 'آخر 24 ساعة', week: 'آخر 7 أيام', month: 'آخر 30 يومًا', all: 'كل الوقت',
-    dashboard: 'لوحة التحكم', api: 'API', widget: 'الويدجت',
+    dashboard: 'لوحة التحكم', api: 'API', widget: 'الفقاعة', whatsapp: 'واتساب',
     noConversations: 'لا توجد محادثات تطابق هذه الفلاتر.', results: 'محادثة',
     you: 'أنت', teamMember: 'عضو في الفريق', customer: 'عميل', visitor: 'زائر الموقع',
     messages: 'رسائل', failed: 'ردود فشلت', lastActivity: 'آخر نشاط',

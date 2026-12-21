@@ -13,7 +13,8 @@ from db.tenant import bind_tenant
 from models.relational import ApiKey, Assistant, Conversation, Message, WidgetSession
 from services.auth import Role
 
-CHANNELS = ("dashboard", "api", "widget")
+CHANNELS = ("dashboard", "api", "widget", "whatsapp")
+HANDOFF_FILTERS = ("bot", "waiting_for_staff", "staff", "closed")
 PREVIEW_CHARS = 160
 
 
@@ -76,20 +77,27 @@ class HistoryService:
             "assistant_status": status, "channel": value.channel, "actor_kind": value.actor_kind,
             "actor_id": value.actor_id, "source": source, "message_count": value.next_sequence - 1,
             "failed_replies": failed or 0, "preview": preview, "created_at": value.created_at,
-            "updated_at": value.updated_at}
+            "updated_at": value.updated_at,
+            # EXT-03.A: who answers now; the revision guards staff changes against concurrent edits.
+            "handoff": {"state": value.handoff_state, "revision": value.handoff_revision,
+                        "reason": value.handoff_reason, "at": value.handoff_at}}
 
-    async def page(self, page, size, *, assistant_id=None, channel=None, since=None, until=None):
+    async def page(self, page, size, *, assistant_id=None, channel=None, since=None, until=None, handoff=None):
         since, until = utc(since), utc(until)
         if since and until and since > until:
             raise HTTPException(422, "since must not be after until")
         if channel is not None and channel not in CHANNELS:
             raise HTTPException(422, "Unknown channel")
+        if handoff is not None and handoff not in HANDOFF_FILTERS:
+            raise HTTPException(422, "Unknown handoff state")
         await bind_reader(self.session, self.tenant)
         query = self._query()
         if assistant_id is not None:
             query = query.where(Conversation.assistant_id == assistant_id)
         if channel is not None:
             query = query.where(Conversation.channel == channel)
+        if handoff is not None:
+            query = query.where(Conversation.handoff_state == handoff)
         if since is not None:
             query = query.where(Conversation.updated_at >= since)
         if until is not None:
@@ -114,3 +122,30 @@ class HistoryService:
                 "text": m.text, "status": m.status, "created_at": m.created_at,
                 "sources": public_sources(m.sources),"tool_results":m.tool_results} for m in messages],
             "has_more": more, "next_after": messages[-1].sequence if more else None}
+
+
+async def move_conversation(session, tenant, conversation_id, to_state, expected_revision):
+    """EXT-03.A staff path: OWNER/ADMIN change who answers. The org-wide reader only finds the conversation;
+    the write then runs under that conversation's own actor scope, so actor RLS is never relaxed."""
+    from services.conversation_scope import ConversationScope, bind_conversation
+    from services.handoff import staff_transition
+    tenant.require(Role.OWNER, Role.ADMIN)
+    await bind_tenant(session, tenant)
+    await session.execute(text("SELECT set_config('mini_rag.history_reader', 'on', true)"))
+    found = (await session.execute(select(Conversation.actor_kind, Conversation.actor_id, Conversation.integration_id,
+        Conversation.channel).where(Conversation.org_id == tenant.org_id, Conversation.id == conversation_id))).first()
+    await session.execute(text("SELECT set_config('mini_rag.history_reader', '', true)"))
+    if found is None:
+        raise HTTPException(404, "Conversation not found")
+    if found.channel == "dashboard":
+        raise HTTPException(409, "Playground conversations are never handed off")
+    await bind_conversation(session, tenant, ConversationScope(tenant.org_id, *found))
+    value = await session.scalar(select(Conversation).where(Conversation.org_id == tenant.org_id,
+        Conversation.id == conversation_id).with_for_update().execution_options(populate_existing=True))
+    if value is None:
+        raise HTTPException(404, "Conversation not found")
+    staff_transition(session, value, to_state, expected_revision, tenant.user_id)
+    result = {"id": value.id, "handoff": {"state": value.handoff_state, "revision": value.handoff_revision,
+              "reason": value.handoff_reason, "at": value.handoff_at}}
+    await session.commit()
+    return result

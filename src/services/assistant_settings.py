@@ -13,3 +13,6 @@ class AssistantSettings(BaseModel):
     score_threshold: Optional[float] = Field(default=None, ge=-1, le=1, allow_inf_nan=False, strict=True)
     # MR-32 opt-in: reuse identical first-turn answers on the API and widget for a short time.
     answer_cache: bool = Field(default=False, strict=True)
+    # EXT-03.A opt-in: on the API, widget and WhatsApp, hand the conversation to staff when the customer asks
+    # for a person or the bot cannot answer twice in a row. Off by default: without staff nobody would reply.
+    handoff: bool = Field(default=False, strict=True)

@@ -17,7 +17,7 @@ export type WidgetConfig = {
 }
 export type Source = { document_name: string; page: number | null }
 export type WidgetReply = {
-  conversation_id: string; message_id: string; status: 'answered' | 'answer_not_found'; answer: string; sources: Source[]
+  conversation_id: string; message_id: string; status: 'answered' | 'answer_not_found' | 'handed_off' | 'with_staff'; answer: string; sources: Source[]
 }
 
 export class WidgetError extends Error {
@@ -38,7 +38,7 @@ function config(value: unknown): WidgetConfig {
 
 function reply(value: unknown): WidgetReply {
   const r = value as WidgetReply
-  if (!r || !UUID.test(r.conversation_id) || !UUID.test(r.message_id) || !['answered', 'answer_not_found'].includes(r.status) ||
+  if (!r || !UUID.test(r.conversation_id) || !UUID.test(r.message_id) || !['answered', 'answer_not_found', 'handed_off', 'with_staff'].includes(r.status) ||
       !text(r.answer, 200000) || !Array.isArray(r.sources) || r.sources.length > 50) throw new WidgetError(502, 'bad_response')
   const sources = r.sources.map(s => {
     if (!s || !text(s.document_name, 255, 1) || !(s.page === undefined || s.page === null || (Number.isInteger(s.page) && s.page > 0)))
