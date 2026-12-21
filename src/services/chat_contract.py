@@ -17,4 +17,6 @@ def chat_reply(request_id,conversation_id,message_id,answer,*,include_excerpts=F
         reply["body"]["sources"]=[{"chunk_id":str(s.id),"text":s.text,"document_name":s.metadata.get("file_name"),
                                     "page":s.metadata.get("display_page")} for s in answer.sources]
         reply["body"]["timing"]={"retrieval_ms":answer.retrieval_ms,"generation_ms":answer.generation_ms}
+        if answer.tool_results:
+            reply["body"]["tool_results"]=answer.tool_results
     return reply

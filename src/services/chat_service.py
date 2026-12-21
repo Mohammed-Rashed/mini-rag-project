@@ -136,14 +136,20 @@ async def resolve_dashboard(session, tenant, token, assistant_id, *, lock=False)
 
 
 class DashboardAssistantAccess(AssistantAccess):
-    def __init__(self,sessions,tenant,assistant,token,scope,stamp=None):
+    def __init__(self,sessions,tenant,assistant,token,scope,stamp=None,settings=None):
         RAGRepository.__init__(self,sessions,tenant,assistant.kb_id,token)
         self.assistant,self.scope,self.stamp,self.knowledge=assistant,scope,stamp,None
+        self.settings=settings
 
     async def check(self,session,*,lock=False):
         tenant,assistant=await resolve_dashboard(session,self.tenant,self.token,self.assistant.id,lock=lock)
         if assistant!=self.assistant:
             raise HTTPException(409,"Assistant configuration changed")
+        if self.settings is not None and self.stamp is not None:
+            from services.assistant_read_tool import automatic_context
+            current=await automatic_context(session,tenant,assistant,self.settings,lock=lock)
+            if current!=self.stamp.get("read_tool"):
+                raise QuotaError(409,"replay_context_changed")
         return tenant
 
     async def mark_used(self,session,tenant):
@@ -153,6 +159,11 @@ class DashboardAssistantAccess(AssistantAccess):
 class ChatService:
     def __init__(self, settings, sessions, *, cache=None, factory=None):
         self.settings, self.sessions, self.cache, self.factory = settings, sessions, cache, factory
+
+    async def run_read_tool(self,tenant,token,assistant_id,*,usage_ticket):
+        # Explicit first-stage execution; no prompt parsing or second agent engine.
+        from services.assistant_read_tool import execute
+        return await execute(self,tenant,token,assistant_id,usage_ticket)
 
     async def answer(self, secret, body, *, usage_ticket=None):
         async with self.sessions() as session:
@@ -172,7 +183,7 @@ class ChatService:
         if stamp["assistant_revision"]!=assistant.revision or stamp["kb_id"]!=str(assistant.kb_id):
             raise QuotaError(409,"replay_context_changed")
         scope=ConversationScope.dashboard(tenant)
-        access=DashboardAssistantAccess(self.sessions,tenant,assistant,token,scope,stamp)
+        access=DashboardAssistantAccess(self.sessions,tenant,assistant,token,scope,stamp,self.settings)
         return await self._answer(tenant,assistant,scope,access,body,usage_ticket,playground=True)
 
     async def answer_widget(self,token,message,*,usage_ticket):
@@ -202,10 +213,21 @@ class ChatService:
         # Only public first turns may share an answer, and only within one API key or widget.
         answer_scope = (AnswerCacheScope(scope.channel, scope.integration_id, assistant.id, assistant.revision)
             if public and not playground and eligible(self.settings, self.cache, config, scope, history) else None)
-        result = await RAGService(self.settings, access, factory=self.factory, cache=self.cache,
-            assistant_settings=config,
-            usage_meter=UsageMeter(usage_ticket) if usage_ticket else None).answer(body.message, history=history,
-                answer_scope=answer_scope)
+        result=None
+        planner_usage=None
+        if playground and usage_ticket and usage_ticket.context["stamp"].get("read_tool"):
+            from services.automatic_read_tool import answer_with_tool
+            result,planner_usage=await answer_with_tool(self,tenant,assistant,access,body.message,history,usage_ticket)
+        if result is None:
+            result = await RAGService(self.settings, access, factory=self.factory, cache=self.cache,
+                assistant_settings=config,
+                usage_meter=UsageMeter(usage_ticket) if usage_ticket else None).answer(body.message, history=history,
+                    answer_scope=answer_scope)
+            if planner_usage is not None:
+                from dataclasses import replace
+                from services.tool_messages import combine_usage
+                result=replace(result,usage=combine_usage(planner_usage,result.usage),
+                    generation_ms=result.generation_ms+planner_usage.get("_generation_ms",0))
         refs = [{"chunk_id":s.id, "text":s.text, "file_name":s.metadata["file_name"],
                  "page":s.metadata.get("display_page")} for s in result.sources]
         async with self.sessions() as session:
@@ -215,7 +237,7 @@ class ChatService:
                        chat_reply(usage_ticket.id,conversation_id,reply_id,result,include_excerpts=playground))
                 await usage_ticket.finish(reply,session=current)
             message_id = await conversations.append_turn(conversation_id, assistant.id, body.message, result.answer,
-                sources=refs, expected_sequence=sequence, authorize=access.persist_guard,finalize=finalize if usage_ticket else None)
+                sources=refs,tool_results=result.tool_results, expected_sequence=sequence, authorize=access.persist_guard,finalize=finalize if usage_ticket else None)
         if usage_ticket:
             usage_ticket.completed=True
         return conversation_id, message_id, result

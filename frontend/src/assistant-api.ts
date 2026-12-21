@@ -1,11 +1,13 @@
 import { ApiError, DashboardSession } from './session'
 import { uuid } from './knowledge-api'
 import type { Page } from './knowledge-api'
+import { readToolEvidence } from './tool-evidence'
+import type { ToolEvidence } from './tool-evidence'
 
 export type AssistantSettings = { language:'en'|'ar'; tone:'professional'|'friendly'|'concise'; fallback:string; top_k:number; score_threshold:number|null; answer_cache?:boolean }
 export type Assistant = { id:string; org_id:string; kb_id:string; name:string; public_id:string; status:'DRAFT'|'PUBLISHED'; revision:number; settings:AssistantSettings }
 export type Source = { chunk_id:string; text:string; document_name:string; page:number|null }
-export type Reply = { request_id:string; conversation_id:string; message_id:string; status:'answered'|'answer_not_found'; answer:string; sources:Source[];
+export type Reply = { request_id:string; conversation_id:string; message_id:string; status:'answered'|'answer_not_found'; answer:string; sources:Source[];tool_results?:ToolEvidence[];
   usage:{ input_tokens:number|null; output_tokens:number|null; total_tokens:number|null }; timing:{retrieval_ms:number; generation_ms:number} }
 export type Turn = { assistant_id:string; message:string; conversation_id?:string }
 export const defaults:AssistantSettings={language:'en',tone:'professional',fallback:"I couldn't find an answer in the available documents.",top_k:3,score_threshold:null,answer_cache:false}
@@ -23,10 +25,11 @@ function decode(value:unknown,orgId:string):Assistant {
 }
 function reply(value:unknown):Reply {
   const r=value as Reply
+  const tools=readToolEvidence(r?.tool_results)
   if (!r || !uuid(r.request_id) || !uuid(r.conversation_id) || !uuid(r.message_id) || !text(r.answer) ||
     !['answered','answer_not_found'].includes(r.status) || !Array.isArray(r.sources) || r.sources.length>100 ||
     r.sources.some(s=>!s || !uuid(s.chunk_id) || !text(s.text) || !text(s.document_name) || !(s.page===null || count(s.page) && s.page>0)) ||
-    (r.status==='answered')!==(r.sources.length>0) || !r.usage || [r.usage.input_tokens,r.usage.output_tokens,r.usage.total_tokens].some(v=>v!==null && !count(v)) ||
+    (r.status==='answered')!==(r.sources.length>0||tools.length>0) || !r.usage || [r.usage.input_tokens,r.usage.output_tokens,r.usage.total_tokens].some(v=>v!==null && !count(v)) ||
     !r.timing || [r.timing.retrieval_ms,r.timing.generation_ms].some(v=>typeof v!=='number' || !Number.isFinite(v) || v<0)) throw new ApiError(502)
   return r
 }

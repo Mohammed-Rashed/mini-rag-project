@@ -45,6 +45,7 @@ class RAGResult:
     retrieval_ms: float = 0
     generation_ms: float = 0
     usage: dict = field(default_factory=dict)
+    tool_results: list = field(default_factory=list)
 
 
 class RAGService:

@@ -67,6 +67,8 @@ jobs:
           MR29_INTEGRATION: "1"
           MR31_INTEGRATION: "1"
           MR32_INTEGRATION: "1"
+          EXT01_INTEGRATION: "1"
+          EXT01_AUTO_INTEGRATION: "1"
         run: python -m unittest discover -s ../eval -t ../eval -p "test_*.py"
 
   frontend:

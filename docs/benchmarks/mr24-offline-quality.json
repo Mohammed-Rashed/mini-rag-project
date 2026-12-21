@@ -1,0 +1,318 @@
+{
+  "schema": "mr24-offline-diagnostics-v1",
+  "dataset": "support-v1",
+  "environment": {
+    "python": "3.11.18",
+    "langchain-text-splitters": "0.0.2"
+  },
+  "fingerprint": "65993799f9a45e50ee4e0fbf153612ecabda4ef32ff824dfe8bffcf44af1db3f",
+  "k": 5,
+  "repeats": 5,
+  "method": "python-bm25-normalized-v1",
+  "provider_calls": 0,
+  "tokens": null,
+  "dense": null,
+  "hybrid": null,
+  "reranking": null,
+  "query_rewrite": null,
+  "warning": "Offline lexical/chunk diagnostics only; no dense, PostgreSQL FTS, Arabic morphology, citation faithfulness, abstention, tenant isolation or live model quality measurement.",
+  "variants": [
+    {
+      "name": "current-character-defaults",
+      "chunk_size_characters": 800,
+      "overlap_characters": 100,
+      "paragraph_boundaries": false,
+      "chunks": 5,
+      "indexed_characters": 2267,
+      "corpus_evidence_capacity": 1.0,
+      "metrics": {
+        "questions": 36,
+        "answerable": 30,
+        "source_file_recall_at_k": 0.6333333333333333,
+        "evidence_span_recall_at_k": 0.6333333333333333,
+        "full_evidence_hit_rate": 0.6,
+        "unanswerable_candidate_rate": 1,
+        "context_characters_mean": 1103.5277777777778
+      },
+      "by_language": {
+        "ar": {
+          "questions": 18,
+          "answerable": 15,
+          "source_file_recall_at_k": 0.5333333333333333,
+          "evidence_span_recall_at_k": 0.5333333333333333,
+          "full_evidence_hit_rate": 0.4666666666666667,
+          "unanswerable_candidate_rate": 1,
+          "context_characters_mean": 544.2222222222222
+        },
+        "en": {
+          "questions": 18,
+          "answerable": 15,
+          "source_file_recall_at_k": 0.7333333333333333,
+          "evidence_span_recall_at_k": 0.7333333333333333,
+          "full_evidence_hit_rate": 0.7333333333333333,
+          "unanswerable_candidate_rate": 1,
+          "context_characters_mean": 1662.8333333333333
+        }
+      },
+      "by_type": {
+        "conflict": {
+          "questions": 3,
+          "answerable": 3,
+          "source_file_recall_at_k": 0.8333333333333334,
+          "evidence_span_recall_at_k": 0.8333333333333334,
+          "full_evidence_hit_rate": 0.6666666666666666,
+          "unanswerable_candidate_rate": null,
+          "context_characters_mean": 1445.3333333333333
+        },
+        "cross_lingual": {
+          "questions": 9,
+          "answerable": 9,
+          "source_file_recall_at_k": 0.0,
+          "evidence_span_recall_at_k": 0.0,
+          "full_evidence_hit_rate": 0,
+          "unanswerable_candidate_rate": null,
+          "context_characters_mean": 931
+        },
+        "multi_file": {
+          "questions": 2,
+          "answerable": 2,
+          "source_file_recall_at_k": 0.75,
+          "evidence_span_recall_at_k": 0.75,
+          "full_evidence_hit_rate": 0.5,
+          "unanswerable_candidate_rate": null,
+          "context_characters_mean": 1133.5
+        },
+        "reasoning": {
+          "questions": 3,
+          "answerable": 3,
+          "source_file_recall_at_k": 0.6666666666666666,
+          "evidence_span_recall_at_k": 0.6666666666666666,
+          "full_evidence_hit_rate": 0.6666666666666666,
+          "unanswerable_candidate_rate": null,
+          "context_characters_mean": 1200
+        },
+        "single": {
+          "questions": 13,
+          "answerable": 13,
+          "source_file_recall_at_k": 1.0,
+          "evidence_span_recall_at_k": 1.0,
+          "full_evidence_hit_rate": 1,
+          "unanswerable_candidate_rate": null,
+          "context_characters_mean": 1160
+        },
+        "unanswerable": {
+          "questions": 6,
+          "answerable": 0,
+          "source_file_recall_at_k": null,
+          "evidence_span_recall_at_k": null,
+          "full_evidence_hit_rate": null,
+          "unanswerable_candidate_rate": 1,
+          "context_characters_mean": 1010.8333333333334
+        }
+      },
+      "lexical_latency_ms": {
+        "samples": 180,
+        "p50": 0.010842981282621622,
+        "p95": 0.017627986380830407
+      }
+    },
+    {
+      "name": "smaller-character",
+      "chunk_size_characters": 400,
+      "overlap_characters": 50,
+      "paragraph_boundaries": false,
+      "chunks": 9,
+      "indexed_characters": 2259,
+      "corpus_evidence_capacity": 1.0,
+      "metrics": {
+        "questions": 36,
+        "answerable": 30,
+        "source_file_recall_at_k": 0.6333333333333333,
+        "evidence_span_recall_at_k": 0.6333333333333333,
+        "full_evidence_hit_rate": 0.6,
+        "unanswerable_candidate_rate": 1,
+        "context_characters_mean": 860.8055555555555
+      },
+      "by_language": {
+        "ar": {
+          "questions": 18,
+          "answerable": 15,
+          "source_file_recall_at_k": 0.5333333333333333,
+          "evidence_span_recall_at_k": 0.5333333333333333,
+          "full_evidence_hit_rate": 0.4666666666666667,
+          "unanswerable_candidate_rate": 1,
+          "context_characters_mean": 435.1111111111111
+        },
+        "en": {
+          "questions": 18,
+          "answerable": 15,
+          "source_file_recall_at_k": 0.7333333333333333,
+          "evidence_span_recall_at_k": 0.7333333333333333,
+          "full_evidence_hit_rate": 0.7333333333333333,
+          "unanswerable_candidate_rate": 1,
+          "context_characters_mean": 1286.5
+        }
+      },
+      "by_type": {
+        "conflict": {
+          "questions": 3,
+          "answerable": 3,
+          "source_file_recall_at_k": 0.8333333333333334,
+          "evidence_span_recall_at_k": 0.8333333333333334,
+          "full_evidence_hit_rate": 0.6666666666666666,
+          "unanswerable_candidate_rate": null,
+          "context_characters_mean": 1165.3333333333333
+        },
+        "cross_lingual": {
+          "questions": 9,
+          "answerable": 9,
+          "source_file_recall_at_k": 0.0,
+          "evidence_span_recall_at_k": 0.0,
+          "full_evidence_hit_rate": 0,
+          "unanswerable_candidate_rate": null,
+          "context_characters_mean": 723.6666666666666
+        },
+        "multi_file": {
+          "questions": 2,
+          "answerable": 2,
+          "source_file_recall_at_k": 0.75,
+          "evidence_span_recall_at_k": 0.75,
+          "full_evidence_hit_rate": 0.5,
+          "unanswerable_candidate_rate": null,
+          "context_characters_mean": 909.5
+        },
+        "reasoning": {
+          "questions": 3,
+          "answerable": 3,
+          "source_file_recall_at_k": 0.6666666666666666,
+          "evidence_span_recall_at_k": 0.6666666666666666,
+          "full_evidence_hit_rate": 0.6666666666666666,
+          "unanswerable_candidate_rate": null,
+          "context_characters_mean": 1005.3333333333334
+        },
+        "single": {
+          "questions": 13,
+          "answerable": 13,
+          "source_file_recall_at_k": 1.0,
+          "evidence_span_recall_at_k": 1.0,
+          "full_evidence_hit_rate": 1,
+          "unanswerable_candidate_rate": null,
+          "context_characters_mean": 925.5384615384615
+        },
+        "unanswerable": {
+          "questions": 6,
+          "answerable": 0,
+          "source_file_recall_at_k": null,
+          "evidence_span_recall_at_k": null,
+          "full_evidence_hit_rate": null,
+          "unanswerable_candidate_rate": 1,
+          "context_characters_mean": 685.5
+        }
+      },
+      "lexical_latency_ms": {
+        "samples": 180,
+        "p50": 0.012770993635058403,
+        "p95": 0.020468985894694924
+      }
+    },
+    {
+      "name": "paragraph-bounded",
+      "chunk_size_characters": 800,
+      "overlap_characters": 100,
+      "paragraph_boundaries": true,
+      "chunks": 22,
+      "indexed_characters": 2233,
+      "corpus_evidence_capacity": 1.0,
+      "metrics": {
+        "questions": 36,
+        "answerable": 30,
+        "source_file_recall_at_k": 0.6333333333333333,
+        "evidence_span_recall_at_k": 0.6166666666666667,
+        "full_evidence_hit_rate": 0.6,
+        "unanswerable_candidate_rate": 1,
+        "context_characters_mean": 420.94444444444446
+      },
+      "by_language": {
+        "ar": {
+          "questions": 18,
+          "answerable": 15,
+          "source_file_recall_at_k": 0.5333333333333333,
+          "evidence_span_recall_at_k": 0.5,
+          "full_evidence_hit_rate": 0.4666666666666667,
+          "unanswerable_candidate_rate": 1,
+          "context_characters_mean": 195.16666666666666
+        },
+        "en": {
+          "questions": 18,
+          "answerable": 15,
+          "source_file_recall_at_k": 0.7333333333333333,
+          "evidence_span_recall_at_k": 0.7333333333333333,
+          "full_evidence_hit_rate": 0.7333333333333333,
+          "unanswerable_candidate_rate": 1,
+          "context_characters_mean": 646.7222222222222
+        }
+      },
+      "by_type": {
+        "conflict": {
+          "questions": 3,
+          "answerable": 3,
+          "source_file_recall_at_k": 0.8333333333333334,
+          "evidence_span_recall_at_k": 0.6666666666666666,
+          "full_evidence_hit_rate": 0.6666666666666666,
+          "unanswerable_candidate_rate": null,
+          "context_characters_mean": 506.3333333333333
+        },
+        "cross_lingual": {
+          "questions": 9,
+          "answerable": 9,
+          "source_file_recall_at_k": 0.0,
+          "evidence_span_recall_at_k": 0.0,
+          "full_evidence_hit_rate": 0,
+          "unanswerable_candidate_rate": null,
+          "context_characters_mean": 359.1111111111111
+        },
+        "multi_file": {
+          "questions": 2,
+          "answerable": 2,
+          "source_file_recall_at_k": 0.75,
+          "evidence_span_recall_at_k": 0.75,
+          "full_evidence_hit_rate": 0.5,
+          "unanswerable_candidate_rate": null,
+          "context_characters_mean": 421
+        },
+        "reasoning": {
+          "questions": 3,
+          "answerable": 3,
+          "source_file_recall_at_k": 0.6666666666666666,
+          "evidence_span_recall_at_k": 0.6666666666666666,
+          "full_evidence_hit_rate": 0.6666666666666666,
+          "unanswerable_candidate_rate": null,
+          "context_characters_mean": 562.6666666666666
+        },
+        "single": {
+          "questions": 13,
+          "answerable": 13,
+          "source_file_recall_at_k": 1.0,
+          "evidence_span_recall_at_k": 1.0,
+          "full_evidence_hit_rate": 1,
+          "unanswerable_candidate_rate": null,
+          "context_characters_mean": 433.2307692307692
+        },
+        "unanswerable": {
+          "questions": 6,
+          "answerable": 0,
+          "source_file_recall_at_k": null,
+          "evidence_span_recall_at_k": null,
+          "full_evidence_hit_rate": null,
+          "unanswerable_candidate_rate": 1,
+          "context_characters_mean": 373.5
+        }
+      },
+      "lexical_latency_ms": {
+        "samples": 180,
+        "p50": 0.01816402073018253,
+        "p95": 0.02981000579893589
+      }
+    }
+  ]
+}

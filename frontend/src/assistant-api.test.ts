@@ -52,3 +52,13 @@ it('represents answer-not-found and unknown usage honestly',async()=>{
   const value=await api.chat({assistant_id:assistant.id,message:'Unknown'},'test',signal)
   expect(value.sources).toEqual([]);expect(value.usage.total_tokens).toBeNull()
 })
+
+it('accepts a tool-grounded answer without fabricated KB citations',async()=>{
+  const {api,transport,signal}=await fixture()
+  const evidence={tool:'service_info',tool_id:assistant.id,revision:2,executed_at:'2026-12-20T10:00:00Z',
+    result:{service_name:'Support',status:'operational',message:'Available'}}
+  transport.mockResolvedValueOnce(json({...reply,sources:[],tool_results:[evidence]}))
+  const value=await api.chat({assistant_id:assistant.id,message:'Current status?'},'auto',signal)
+  expect(value.sources).toEqual([])
+  expect(value.tool_results).toEqual([evidence])
+})

@@ -36,5 +36,5 @@ async def get_conversation(conversation_id: UUID, response: Response, after: int
     response.headers["Cache-Control"] = "no-store"
     value, messages, more = await service.detail(conversation_id, after, page_size)
     return {**serialize(value), "messages": [{"id": m.id, "sequence": m.sequence, "role": m.role,
-        "text": m.text, "sources": m.sources, "status": m.status, "created_at": m.created_at} for m in messages],
+        "text": m.text, "sources": m.sources, "tool_results":m.tool_results, "status": m.status, "created_at": m.created_at} for m in messages],
         "has_more": more, "next_after": messages[-1].sequence if more else None}

@@ -1,0 +1,407 @@
+{
+  "schema": "mr17-pgvector-v1",
+  "postgres": "PostgreSQL 17.12 (Debian 17.12-1.pgdg13+1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+  "pgvector": "1.0.0",
+  "fixture": {
+    "kind": "dense Gaussian synthetic vectors, not semantic model quality",
+    "seed": 17,
+    "target_chunks": 128,
+    "embedding_rows": 768,
+    "dimension": 1024,
+    "top_k": 5,
+    "queries": 8,
+    "repeats": 2,
+    "warmup_rounds": 1,
+    "distractors": [
+      "other tenant",
+      "sibling KB",
+      "inactive version",
+      "deleting document",
+      "wrong generation"
+    ]
+  },
+  "variants": [
+    {
+      "name": "exact",
+      "samples": 16,
+      "recall_vs_exact_at_k": 1.0,
+      "scope_isolation_passed": true,
+      "returned_count_min": 5,
+      "known_self_match_rate": 1,
+      "latency_ms": {
+        "p50": 4.8884179996093735,
+        "p95": 5.9347409987822175
+      },
+      "index_build_ms": 0,
+      "index_bytes": 0,
+      "database_bytes": 13763087,
+      "container_memory_snapshot": "88.05MiB / 17.57GiB",
+      "peak_process_memory_bytes": null,
+      "candidate_index_used": false,
+      "planner": "default; no ANN index",
+      "plan_summary": {
+        "Node Type": "Limit",
+        "Actual Rows": 5,
+        "Actual Loops": 1,
+        "Plans": [
+          {
+            "Node Type": "Sort",
+            "Actual Rows": 5,
+            "Actual Loops": 1,
+            "Plans": [
+              {
+                "Node Type": "Nested Loop",
+                "Actual Rows": 128,
+                "Actual Loops": 1,
+                "Plans": [
+                  {
+                    "Node Type": "Nested Loop",
+                    "Actual Rows": 128,
+                    "Actual Loops": 1,
+                    "Plans": [
+                      {
+                        "Node Type": "Nested Loop",
+                        "Actual Rows": 1,
+                        "Actual Loops": 1,
+                        "Plans": [
+                          {
+                            "Node Type": "Nested Loop",
+                            "Actual Rows": 1,
+                            "Actual Loops": 1,
+                            "Plans": [
+                              {
+                                "Node Type": "Nested Loop",
+                                "Actual Rows": 1,
+                                "Actual Loops": 1,
+                                "Plans": [
+                                  {
+                                    "Node Type": "Nested Loop",
+                                    "Actual Rows": 1,
+                                    "Actual Loops": 1,
+                                    "Plans": [
+                                      {
+                                        "Node Type": "Seq Scan",
+                                        "Relation Name": "knowledge_bases",
+                                        "Actual Rows": 1,
+                                        "Actual Loops": 1
+                                      },
+                                      {
+                                        "Node Type": "Seq Scan",
+                                        "Relation Name": "organizations",
+                                        "Actual Rows": 1,
+                                        "Actual Loops": 1
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "Node Type": "Seq Scan",
+                                    "Relation Name": "embedding_configs",
+                                    "Actual Rows": 1,
+                                    "Actual Loops": 1
+                                  }
+                                ]
+                              },
+                              {
+                                "Node Type": "Seq Scan",
+                                "Relation Name": "documents",
+                                "Actual Rows": 1,
+                                "Actual Loops": 1
+                              }
+                            ]
+                          },
+                          {
+                            "Node Type": "Seq Scan",
+                            "Relation Name": "document_versions",
+                            "Actual Rows": 1,
+                            "Actual Loops": 1
+                          }
+                        ]
+                      },
+                      {
+                        "Node Type": "Bitmap Heap Scan",
+                        "Relation Name": "chunks",
+                        "Actual Rows": 128,
+                        "Actual Loops": 1,
+                        "Plans": [
+                          {
+                            "Node Type": "Bitmap Index Scan",
+                            "Index Name": "ix_chunks_scope_version",
+                            "Actual Rows": 128,
+                            "Actual Loops": 1
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "Node Type": "Index Scan",
+                    "Relation Name": "chunk_embeddings",
+                    "Index Name": "pk_chunk_embeddings",
+                    "Actual Rows": 1,
+                    "Actual Loops": 128
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "hnsw",
+      "samples": 16,
+      "recall_vs_exact_at_k": 1.0,
+      "scope_isolation_passed": true,
+      "returned_count_min": 5,
+      "known_self_match_rate": 1,
+      "latency_ms": {
+        "p50": 5.131315003382042,
+        "p95": 6.138418990303762
+      },
+      "index_build_ms": 67.42672600375954,
+      "index_bytes": 1056768,
+      "database_bytes": 14980787,
+      "container_memory_snapshot": "90MiB / 17.57GiB",
+      "peak_process_memory_bytes": null,
+      "candidate_index_used": false,
+      "planner": "default",
+      "plan_summary": {
+        "Node Type": "Limit",
+        "Actual Rows": 5,
+        "Actual Loops": 1,
+        "Plans": [
+          {
+            "Node Type": "Sort",
+            "Actual Rows": 5,
+            "Actual Loops": 1,
+            "Plans": [
+              {
+                "Node Type": "Nested Loop",
+                "Actual Rows": 128,
+                "Actual Loops": 1,
+                "Plans": [
+                  {
+                    "Node Type": "Nested Loop",
+                    "Actual Rows": 128,
+                    "Actual Loops": 1,
+                    "Plans": [
+                      {
+                        "Node Type": "Nested Loop",
+                        "Actual Rows": 1,
+                        "Actual Loops": 1,
+                        "Plans": [
+                          {
+                            "Node Type": "Nested Loop",
+                            "Actual Rows": 1,
+                            "Actual Loops": 1,
+                            "Plans": [
+                              {
+                                "Node Type": "Nested Loop",
+                                "Actual Rows": 1,
+                                "Actual Loops": 1,
+                                "Plans": [
+                                  {
+                                    "Node Type": "Nested Loop",
+                                    "Actual Rows": 1,
+                                    "Actual Loops": 1,
+                                    "Plans": [
+                                      {
+                                        "Node Type": "Seq Scan",
+                                        "Relation Name": "knowledge_bases",
+                                        "Actual Rows": 1,
+                                        "Actual Loops": 1
+                                      },
+                                      {
+                                        "Node Type": "Seq Scan",
+                                        "Relation Name": "organizations",
+                                        "Actual Rows": 1,
+                                        "Actual Loops": 1
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "Node Type": "Seq Scan",
+                                    "Relation Name": "embedding_configs",
+                                    "Actual Rows": 1,
+                                    "Actual Loops": 1
+                                  }
+                                ]
+                              },
+                              {
+                                "Node Type": "Seq Scan",
+                                "Relation Name": "documents",
+                                "Actual Rows": 1,
+                                "Actual Loops": 1
+                              }
+                            ]
+                          },
+                          {
+                            "Node Type": "Seq Scan",
+                            "Relation Name": "document_versions",
+                            "Actual Rows": 1,
+                            "Actual Loops": 1
+                          }
+                        ]
+                      },
+                      {
+                        "Node Type": "Bitmap Heap Scan",
+                        "Relation Name": "chunks",
+                        "Actual Rows": 128,
+                        "Actual Loops": 1,
+                        "Plans": [
+                          {
+                            "Node Type": "Bitmap Index Scan",
+                            "Index Name": "ix_chunks_scope_version",
+                            "Actual Rows": 128,
+                            "Actual Loops": 1
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "Node Type": "Index Scan",
+                    "Relation Name": "chunk_embeddings",
+                    "Index Name": "pk_chunk_embeddings",
+                    "Actual Rows": 1,
+                    "Actual Loops": 128
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "ivfflat",
+      "samples": 16,
+      "recall_vs_exact_at_k": 1.0,
+      "scope_isolation_passed": true,
+      "returned_count_min": 5,
+      "known_self_match_rate": 1,
+      "latency_ms": {
+        "p50": 4.912723001325503,
+        "p95": 6.08217999979388
+      },
+      "index_build_ms": 40.91477299516555,
+      "index_bytes": 6520832,
+      "database_bytes": 21509811,
+      "container_memory_snapshot": "104MiB / 17.57GiB",
+      "peak_process_memory_bytes": null,
+      "candidate_index_used": false,
+      "planner": "default",
+      "plan_summary": {
+        "Node Type": "Limit",
+        "Actual Rows": 5,
+        "Actual Loops": 1,
+        "Plans": [
+          {
+            "Node Type": "Sort",
+            "Actual Rows": 5,
+            "Actual Loops": 1,
+            "Plans": [
+              {
+                "Node Type": "Nested Loop",
+                "Actual Rows": 128,
+                "Actual Loops": 1,
+                "Plans": [
+                  {
+                    "Node Type": "Nested Loop",
+                    "Actual Rows": 128,
+                    "Actual Loops": 1,
+                    "Plans": [
+                      {
+                        "Node Type": "Nested Loop",
+                        "Actual Rows": 1,
+                        "Actual Loops": 1,
+                        "Plans": [
+                          {
+                            "Node Type": "Nested Loop",
+                            "Actual Rows": 1,
+                            "Actual Loops": 1,
+                            "Plans": [
+                              {
+                                "Node Type": "Nested Loop",
+                                "Actual Rows": 1,
+                                "Actual Loops": 1,
+                                "Plans": [
+                                  {
+                                    "Node Type": "Nested Loop",
+                                    "Actual Rows": 1,
+                                    "Actual Loops": 1,
+                                    "Plans": [
+                                      {
+                                        "Node Type": "Seq Scan",
+                                        "Relation Name": "knowledge_bases",
+                                        "Actual Rows": 1,
+                                        "Actual Loops": 1
+                                      },
+                                      {
+                                        "Node Type": "Seq Scan",
+                                        "Relation Name": "organizations",
+                                        "Actual Rows": 1,
+                                        "Actual Loops": 1
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "Node Type": "Seq Scan",
+                                    "Relation Name": "embedding_configs",
+                                    "Actual Rows": 1,
+                                    "Actual Loops": 1
+                                  }
+                                ]
+                              },
+                              {
+                                "Node Type": "Seq Scan",
+                                "Relation Name": "documents",
+                                "Actual Rows": 1,
+                                "Actual Loops": 1
+                              }
+                            ]
+                          },
+                          {
+                            "Node Type": "Seq Scan",
+                            "Relation Name": "document_versions",
+                            "Actual Rows": 1,
+                            "Actual Loops": 1
+                          }
+                        ]
+                      },
+                      {
+                        "Node Type": "Bitmap Heap Scan",
+                        "Relation Name": "chunks",
+                        "Actual Rows": 128,
+                        "Actual Loops": 1,
+                        "Plans": [
+                          {
+                            "Node Type": "Bitmap Index Scan",
+                            "Index Name": "ix_chunks_scope_version",
+                            "Actual Rows": 128,
+                            "Actual Loops": 1
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "Node Type": "Index Scan",
+                    "Relation Name": "chunk_embeddings",
+                    "Index Name": "pk_chunk_embeddings",
+                    "Actual Rows": 1,
+                    "Actual Loops": 128
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "decision": "keep_exact",
+  "decision_reason": "Synthetic single-host evidence does not justify a production ANN migration; retain exact baseline.",
+  "memory_note": "Docker container usage sampled after EXPLAIN; process/index-build peak memory is not measured.",
+  "production_changes": false
+}

@@ -7,6 +7,7 @@ import type { Assistant, AssistantSettings, Reply, Turn } from './assistant-api'
 import { KnowledgeApi } from './knowledge-api'
 import { errorText, Pager, useCollection, useMutation } from './KnowledgeWorkspace'
 import { assistantCopy } from './assistant-copy'
+import { ToolEvidenceView } from './tool-evidence'
 
 type Labels=typeof assistantCopy.en
 type Failure=(error:unknown)=>void
@@ -152,6 +153,7 @@ function Playground({api,assistant,t,onFailure}:{api:AssistantApi;assistant:Assi
       <p className="chat-user" dir="auto">{turn.question}</p>{turn.reply && <article className="chat-answer">
         {turn.reply.status==='answer_not_found' && <p className="badge">{t.notFound}</p>}<p className="answer-text" dir="auto">{turn.reply.answer}</p>
         <small className="muted">{t.tokens}: {turn.reply.usage.total_tokens??t.unknown} · {t.retrieval}: {turn.reply.timing.retrieval_ms.toFixed(0)} ms · {t.generation}: {turn.reply.timing.generation_ms.toFixed(0)} ms</small>
+        <ToolEvidenceView values={turn.reply.tool_results||[]} arabic={t.playground==='تجربة المحادثة'}/>
         {turn.reply.sources.length>0 && <section aria-label={t.sources}><h4>{t.sources}</h4>{turn.reply.sources.map((source,i)=><details key={`${source.chunk_id}:${i}`}>
           <summary>{source.document_name}{source.page!==null?` · ${t.page} ${source.page}`:''} · {t.excerpt}</summary><p className="source-text" dir="auto">{source.text}</p>
         </details>)}</section>}

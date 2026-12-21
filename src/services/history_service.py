@@ -112,5 +112,5 @@ class HistoryService:
         messages = messages[:size]
         return {**self._item(row), "messages": [{"id": m.id, "sequence": m.sequence, "role": m.role,
                 "text": m.text, "status": m.status, "created_at": m.created_at,
-                "sources": public_sources(m.sources)} for m in messages],
+                "sources": public_sources(m.sources),"tool_results":m.tool_results} for m in messages],
             "has_more": more, "next_after": messages[-1].sequence if more else None}

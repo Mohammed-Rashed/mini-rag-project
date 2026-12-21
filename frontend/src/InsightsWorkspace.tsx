@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { StaleSession } from './session'
+import { ToolEvidenceView } from './tool-evidence'
 import type { DashboardSession, Organization } from './session'
 import { AssistantApi } from './assistant-api'
 import type { Assistant } from './assistant-api'
@@ -143,6 +144,7 @@ function ConversationView({ api, id, locale, t, onFailure, actor, close }: { api
     <ol className="transcript">{pages.flatMap(p => p.messages).map(m => <li key={m.id} className={`turn turn-${m.role}`}>
       <span className="visually-hidden">{m.role === 'user' ? t.question : t.answer}</span>
       <p dir="auto">{m.text}</p>
+      <ToolEvidenceView values={m.tool_results||[]} arabic={locale==='ar'}/>
       {m.status === 'FAILED' && m.role === 'assistant' && <span className="badge badge-off">{t.failedReply}</span>}
       {m.sources.length > 0 && <ul className="source-chips">{m.sources.map(s =>
         <li key={`${s.file_name}:${s.page}`} dir="auto">{s.file_name}{s.page ? ` · ${s.page}` : ''}</li>)}</ul>}

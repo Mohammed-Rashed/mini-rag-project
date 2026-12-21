@@ -1583,3 +1583,20 @@ Compose gains a `web` service (dashboard, widget, same-origin `/api/` proxy).
 `WIDGET_TRUSTED_PROXIES` (IPs/CIDRs, default empty) lets widget per-IP limits use
 `X-Forwarded-For` from trusted proxies only. See
 [MR-33 report](../docs/MR-33-runtime-ci-hardening.md).
+
+## EXT-01 phase 1 — explicit read-only assistant API tool
+
+One opt-in, revisioned `service_info` HTTPS GET connector per assistant, with
+operator-approved hosts, tenant/role checks, bounded public JSON, pinned public-IP
+connections and MR-23 audit/budget/idempotency. Requires migration `0018` and
+explicit configuration; disabled by default. This phase has no automatic model
+tool selection or private customer lookup. See [scope, setup, Postman and checks](../docs/EXT-01-phase-1-read-only-tool.md).
+
+## EXT-01 phase 2 — automatic tool selection in Playground
+
+Opt-in native tool selection can choose the approved public service-info reader,
+execute it once and summarize its result; otherwise it uses existing RAG. Requires
+migration `0019`, operator `READ_TOOL_AUTOMATIC_ENABLED=true` and owner/admin tool
+approval with `automatic: true`. API evidence is distinct from KB citations and
+persists in the owned conversation. External/widget permissions are unchanged.
+See [limits, provider support, setup and verification](../docs/EXT-01-phase-2-automatic-read-tool.md).

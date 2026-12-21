@@ -270,6 +270,7 @@ input[type=file] { max-width: 100%; padding: .5rem; font-size: .85rem; backgroun
 .chat-answer details { border: 1px solid #bae6fd; background: #f0f9ff; border-radius: 12px; padding: .45rem .8rem; margin-block-end: .5rem; }
 .chat-answer details[open] { background: var(--surface); }
 .chat-answer summary { overflow-wrap: anywhere; color: #0369a1; }
+.tool-evidence { margin-block-start: 1rem; border-inline-start: 3px solid var(--cyan); padding-inline-start: 1rem; overflow-wrap: anywhere; }
 .answer-text, .source-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .answer-text { margin-block-end: .3rem; }
 .source-text { background: var(--surface-2); border-inline-start: 3px solid var(--cyan); padding: .8rem 1rem; font-size: .84rem; border-radius: 8px; margin: .6rem 0 .2rem; }

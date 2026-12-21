@@ -1,0 +1,11 @@
+"""Operator-owned boundaries for the first explicit read-only REST connector."""
+from pathlib import Path
+from pydantic import BaseModel, Field
+
+
+class ToolOptions(BaseModel):
+    READ_TOOL_ENABLED: bool = False
+    READ_TOOL_AUTOMATIC_ENABLED: bool = False
+    READ_TOOL_ALLOWED_HOSTS: list[str] = Field(default_factory=list)
+    READ_TOOL_CREDENTIALS_FILE: Path | None = Field(default=None, repr=False, exclude=True)
+    READ_TOOL_COST_MICRO: int = Field(default=0, ge=0, le=1000000)

@@ -1,6 +1,8 @@
 import { ApiError } from './session'
 import type { DashboardSession } from './session'
 import { uuid } from './knowledge-api'
+import { readToolEvidence } from './tool-evidence'
+import type { ToolEvidence } from './tool-evidence'
 
 export type Channel = 'dashboard' | 'api' | 'widget'
 export type ConversationSummary = {
@@ -9,7 +11,7 @@ export type ConversationSummary = {
   failed_replies: number; preview: string | null; created_at: string; updated_at: string
 }
 export type HistoryMessage = { id: string; sequence: number; role: 'user' | 'assistant'; text: string;
-  status: 'COMPLETED' | 'FAILED'; created_at: string; sources: { file_name: string; page: number | null }[] }
+  status: 'COMPLETED' | 'FAILED'; created_at: string; sources: { file_name: string; page: number | null }[];tool_results?:ToolEvidence[] }
 export type ConversationDetail = ConversationSummary & { messages: HistoryMessage[]; has_more: boolean; next_after: number | null }
 export type HistoryPage = { items: ConversationSummary[]; page: number; page_size: number; total: number; total_pages: number }
 export type HistoryFilter = { assistantId?: string; channel?: Channel; since?: Date }
@@ -51,7 +53,7 @@ function message(value: unknown): HistoryMessage {
       !m.sources.every(s => s && text(s.file_name, 255) && (s.page === null || count(s.page)) && Object.keys(s).length === 2))
     throw new ApiError(502)
   return { id: m.id, sequence: m.sequence, role: m.role, text: m.text, status: m.status, created_at: m.created_at,
-    sources: m.sources.map(s => ({ file_name: s.file_name, page: s.page })) }
+    sources: m.sources.map(s => ({ file_name: s.file_name, page: s.page })),tool_results:readToolEvidence(m.tool_results) }
 }
 
 function usage(value: unknown): UsageSummary {

@@ -44,6 +44,10 @@ async def authorized_context(sessions,settings,tenant,token,body,*,conversation_
             "kb_epoch":kb.content_epoch,"config_id":str(kb.active_embedding_config_id) if kb.active_embedding_config_id else None,
             "generation_provider":settings.GENERATION_BACKEND,"generation_model":settings.GENERATION_MODEL_ID,
             "prompt_revision":"assistant-rag-"+AssistantTemplates.REVISION}
+        from services.assistant_read_tool import automatic_context
+        read_tool=await automatic_context(current,tenant,assistant,settings)
+        if read_tool is not None:
+            stamp["read_tool"]=read_tool
         await current.execute(text("RESET ROLE"))
         config=await current.get(EmbeddingConfig,kb.active_embedding_config_id) if kb.active_embedding_config_id else None
         stamp["config_hash"]=config.config_hash if config else None

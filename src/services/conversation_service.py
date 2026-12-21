@@ -11,6 +11,7 @@ from repositories.assistant_repository import AssistantRepository
 from repositories.conversation_repository import ConversationRepository
 from repositories.membership_repository import MembershipRepository
 from services.conversation_scope import bind_conversation
+from services.tool_messages import ToolEvidence
 
 
 class StoredSource(BaseModel):
@@ -53,13 +54,18 @@ class ConversationService:
         return value
 
     async def append_turn(self, conversation_id, assistant_id, question, answer, *, sources=(), failed=False,
-                          expected_sequence=None, authorize=None, finalize=None):
+                          tool_results=(), expected_sequence=None, authorize=None, finalize=None):
         for value, limit in ((question, 1000), (answer, 200000)):
             if not isinstance(value, str) or not value.strip() or len(value) > limit or "\x00" in value:
                 raise ValueError("Invalid conversation text")
         if len(sources) > 100:
             raise ValueError("Too many sources")
         serialized = [StoredSource.model_validate(source).model_dump(mode="json") for source in sources]
+        if len(tool_results)>1:
+            raise ValueError("Too many tool results")
+        tools=[ToolEvidence.model_validate(value).model_dump(mode="json") for value in tool_results]
+        if len(json.dumps(tools).encode())>16384:
+            raise ValueError("Tool evidence too large")
         if any(PureWindowsPath(s["file_name"]).name != s["file_name"] or
                not s["file_name"].strip() or not s["text"].strip() or
                "\x00" in s["text"] or "\x00" in s["file_name"] for s in serialized):
@@ -76,7 +82,8 @@ class ConversationService:
         status = "FAILED" if failed else "COMPLETED"
         for offset, role, content, refs in ((0, "user", question, []), (1, "assistant", answer, serialized)):
             message = Message(org_id=self.scope.org_id, conversation_id=value.id,
-                sequence=sequence + offset, role=role, text=content, sources=refs, status=status)
+                sequence=sequence + offset, role=role, text=content, sources=refs, status=status,
+                tool_results=tools if role=="assistant" else [])
             self.session.add(message)
         value.next_sequence += 2
         value.updated_at = datetime.now(timezone.utc)

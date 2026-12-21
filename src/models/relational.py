@@ -17,6 +17,19 @@ from db.base import Base, Entity
 LEGACY_ORG_ID = UUID("00000000-0000-4000-8000-000000000001")
 
 
+class AssistantReadTool(Entity):
+    __tablename__ = "assistant_read_tools"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["org_id", "assistant_id"], ["assistants.org_id", "assistants.id"]),
+        sa.UniqueConstraint("org_id", "assistant_id"),
+        sa.CheckConstraint("revision > 0", name="ck_assistant_read_tools_revision"),
+    )
+    org_id: Mapped[UUID]
+    assistant_id: Mapped[UUID]
+    revision: Mapped[int] = mapped_column(server_default="1")
+    config: Mapped[dict] = mapped_column(JSONB)
+
+
 class UsagePolicy(Base):
     __tablename__ = "usage_policies"
     org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"), primary_key=True)
@@ -187,6 +200,7 @@ class Message(Entity):
         sa.CheckConstraint("sequence >= 1", name="ck_messages_sequence"),
         sa.CheckConstraint("length(text) BETWEEN 1 AND 200000", name="ck_messages_text"),
         sa.CheckConstraint("jsonb_typeof(sources) = 'array'", name="ck_messages_sources"),
+        sa.CheckConstraint("jsonb_typeof(tool_results) = 'array'", name="ck_messages_tool_results"),
     )
     org_id: Mapped[UUID]
     conversation_id: Mapped[UUID]
@@ -194,6 +208,7 @@ class Message(Entity):
     role: Mapped[str] = mapped_column(sa.String(16))
     text: Mapped[str]
     sources: Mapped[list] = mapped_column(JSONB, server_default=sa.text("'[]'::jsonb"))
+    tool_results: Mapped[list] = mapped_column(JSONB, server_default=sa.text("'[]'::jsonb"))
     status: Mapped[str] = mapped_column(sa.String(16), server_default="COMPLETED")
 
 

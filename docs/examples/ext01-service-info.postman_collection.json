@@ -1,0 +1,45 @@
+{
+  "info": {
+    "name": "Mini RAG — EXT-01 phase 1 service-info tool",
+    "description": "Operator-reviewed public data only. Requires migration 0018, approved HTTPS host and MR-23 policy. No real endpoint or secrets are included. Keep toolRequestKey for retries of the same operation; clear it for a fresh read.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {"type": "bearer", "bearer": [{"key": "token", "value": "{{accessToken}}", "type": "string"}]},
+  "variable": [
+    {"key": "baseUrl", "value": "http://127.0.0.1:5000"},
+    {"key": "accessToken", "value": ""},
+    {"key": "orgId", "value": ""},
+    {"key": "assistantId", "value": ""},
+    {"key": "toolUrl", "value": "https://service.example.test/info"},
+    {"key": "toolEnabled", "value": "false"},
+    {"key": "toolRevision", "value": "0"},
+    {"key": "toolRequestKey", "value": ""}
+  ],
+  "item": [
+    {
+      "name": "1 — Configure approval (owner/admin)",
+      "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": ["if (pm.response.code === 200) pm.collectionVariables.set('toolRevision', pm.response.json().revision);"]}}],
+      "request": {
+        "method": "PUT",
+        "header": [{"key": "Content-Type", "value": "application/json"}],
+        "url": "{{baseUrl}}/api/v1/organizations/{{orgId}}/assistants/{{assistantId}}/tools/service-info",
+        "body": {"mode": "raw", "raw": "{\n  \"expected_revision\": {{toolRevision}},\n  \"enabled\": {{toolEnabled}},\n  \"url\": \"{{toolUrl}}\",\n  \"credential_ref\": null,\n  \"timeout_seconds\": 5,\n  \"max_response_bytes\": 8192\n}", "options": {"raw": {"language": "json"}}}
+      }
+    },
+    {
+      "name": "2 — Read approval (owner/admin)",
+      "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": ["if (pm.response.code === 200) pm.collectionVariables.set('toolRevision', pm.response.json().revision);"]}}],
+      "request": {"method": "GET", "url": "{{baseUrl}}/api/v1/organizations/{{orgId}}/assistants/{{assistantId}}/tools/service-info"}
+    },
+    {
+      "name": "3 — Explicit read (owner/admin/editor)",
+      "event": [{"listen": "prerequest", "script": {"type": "text/javascript", "exec": ["if (!pm.collectionVariables.get('toolRequestKey')) pm.collectionVariables.set('toolRequestKey', pm.variables.replaceIn('{{$guid}}'));"]}}],
+      "request": {
+        "method": "POST",
+        "header": [{"key": "Content-Type", "value": "application/json"}, {"key": "Idempotency-Key", "value": "{{toolRequestKey}}"}],
+        "url": "{{baseUrl}}/api/v1/organizations/{{orgId}}/assistants/{{assistantId}}/tools/service-info/run",
+        "body": {"mode": "raw", "raw": "{}", "options": {"raw": {"language": "json"}}}
+      }
+    }
+  ]
+}

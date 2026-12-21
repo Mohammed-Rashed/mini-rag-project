@@ -32,17 +32,22 @@ class UsageMeter:
     def __init__(self,ticket):
         self.ticket=ticket
 
-    async def invoke(self,kind,provider,model,input_size,output_cap,call):
+    async def invoke(self,kind,provider,model,input_size,output_cap,call,*,fixed_cost_micro=None):
         service=self.ticket.service
         prices=self.ticket.context["pricing"]
         prefix="generation" if kind=="generation" else "embedding"
-        if provider!=prices[prefix+"_provider"] or model!=prices[prefix+"_model"]:
+        tool=kind=="tool"
+        if tool and (type(fixed_cost_micro) is not int or not 0<=fixed_cost_micro<=1000000):
+            raise QuotaError(503,"tool_pricing_unavailable")
+        if not tool and (provider!=prices[prefix+"_provider"] or model!=prices[prefix+"_model"]):
             raise QuotaError(503,"pricing_model_mismatch")
         input_cap=input_size+2048
         token_cap=input_cap+output_cap
         rate_in=prices["input_per_million_micro"] if kind=="generation" else prices["embedding_per_million_micro"]
         rate_out=prices["output_per_million_micro"] if kind=="generation" else 0
         cost_cap=price(input_cap,rate_in)+price(output_cap,rate_out)
+        if tool:
+            token_cap,cost_cap=0,fixed_cost_micro
         async with service.sessions.begin() as session:
             await scoped(session,self.ticket.org_id)
             policy=await service.policy(session,self.ticket.org_id)
@@ -53,6 +58,8 @@ class UsageMeter:
             if record.state!="PENDING" or record.lease_until<=await database_now(session):
                 raise QuotaError(409,"request_expired")
             prior=list(await session.scalars(select(UsageEvent).where(UsageEvent.org_id==self.ticket.org_id,UsageEvent.request_id==record.id)))
+            if tool and any(event.kind=="tool" for event in prior):
+                raise QuotaError(409,"tool_already_attempted")
             if sum(e.accounted_tokens for e in prior)+token_cap>record.reserved_tokens or sum(e.estimated_cost_micro for e in prior)+cost_cap>record.reserved_cost_micro:
                 raise QuotaError(429,"request_budget_exceeded")
             try:
@@ -64,7 +71,7 @@ class UsageMeter:
             session.add(event)
             event_id=event.id
         start=perf_counter()
-        usage={}
+        usage={"prompt_tokens":0,"completion_tokens":0,"total_tokens":0} if tool else {}
         status="SUCCEEDED"
         context_token=budgeted_call.set(True)
         try:
@@ -93,6 +100,8 @@ class UsageMeter:
                         stored.accounted_tokens=max(known) if known else token_cap
                         consistent=inp is not None and out is not None and total==inp+out
                         stored.estimated_cost_micro=(price(inp,rate_in)+price(out,rate_out)) if consistent else cost_cap
+                        if tool:
+                            stored.estimated_cost_micro=cost_cap
                         exceeded=(stored.accounted_tokens>token_cap or stored.estimated_cost_micro>cost_cap
                             or (inp is not None and inp>input_cap) or (out is not None and out>output_cap))
                         if exceeded:
@@ -148,3 +157,15 @@ class MeteredChat:
             return result
         return await self.meter.invoke("generation",self.settings.GENERATION_BACKEND,
             self.settings.GENERATION_MODEL_ID,size,output,call)
+
+    async def ainvoke_tools(self,messages,**kwargs):
+        output=self.settings.GENERATION_DEFAULT_MAX_TOKENS
+        if type(output) is not int or not 1<=output<=1000000:
+            raise QuotaError(503,"invalid_output_budget")
+        # Include native call IDs/arguments/tool-result messages and schema overhead.
+        size=sum(len(json.dumps(m.dict(),ensure_ascii=False).encode())+512 for m in messages)+len(json.dumps(kwargs.get("tools",[])).encode())
+        async def call(usage):
+            result=await self.delegate.ainvoke_tools(messages,**{**kwargs,"max_tokens":output})
+            usage.update(result.response_metadata.get("token_usage",{}))
+            return result
+        return await self.meter.invoke("generation",self.settings.GENERATION_BACKEND,self.settings.GENERATION_MODEL_ID,size,output,call)

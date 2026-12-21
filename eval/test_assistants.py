@@ -8,7 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from db.tenant import bind_tenant
-from postgres_fixture import PostgresFixture
+from postgres_fixture import PostgresFixture, migration_head
 from routes import assistants
 from routes.schemes.assistants import CreateAssistant, UpdateAssistant
 from services.assistant_settings import AssistantSettings
@@ -194,7 +194,7 @@ class AssistantMigrationTests(PostgresFixture, unittest.TestCase):
     def test_empty_round_trip_and_nonempty_downgrade_guard(self):
         self.migrate(command.downgrade, "0011")
         self.migrate(command.upgrade, "head")
-        self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0015")
+        self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), migration_head())
         kb = self.sql("INSERT INTO knowledge_bases(org_id,public_id,name) "
             "VALUES ('00000000-0000-4000-8000-000000000001','AssistantMigration','Test') RETURNING id")
         self.sql(f"INSERT INTO assistants(org_id,kb_id,public_id,name,settings) VALUES "
@@ -202,7 +202,7 @@ class AssistantMigrationTests(PostgresFixture, unittest.TestCase):
         with self.assertRaises(Exception):
             self.migrate(command.downgrade, "0011")
         self.assertEqual(self.sql("SELECT count(*) FROM assistants"), "1")
-        self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), "0015")
+        self.assertEqual(self.sql("SELECT version_num FROM alembic_version"), migration_head())
 
 
 if __name__ == "__main__":

@@ -1,0 +1,22 @@
+{
+  "enabled": false,
+  "period_seconds": 3600,
+  "request_limit": 1000,
+  "token_limit": 1000000,
+  "cost_limit_micro": 10000000,
+  "concurrency_limit": 4,
+  "rate_limit": 60,
+  "actor_rate_limit": 30,
+  "max_request_tokens": 131072,
+  "max_request_cost_micro": 1000000,
+  "pricing": {
+    "version": "REPLACE_WITH_REVIEWED_RATE_VERSION",
+    "generation_provider": "OPENAI",
+    "generation_model": "REPLACE_WITH_DEPLOYED_GENERATION_MODEL",
+    "embedding_provider": "OPENAI",
+    "embedding_model": "REPLACE_WITH_DEPLOYED_EMBEDDING_MODEL",
+    "input_per_million_micro": 0,
+    "output_per_million_micro": 0,
+    "embedding_per_million_micro": 0
+  }
+}

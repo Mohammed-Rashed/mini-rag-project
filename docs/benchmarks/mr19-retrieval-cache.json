@@ -1,0 +1,93 @@
+{
+  "schema": "mr19-retrieval-cache-benchmark-v1",
+  "fixture": {
+    "kind": "disposable PostgreSQL/pgvector and authenticated Redis; real API/scoped SQL; deterministic providers",
+    "documents": 16,
+    "chunks": 16,
+    "queries": 4,
+    "repeats": 5,
+    "warmup_rounds": 1,
+    "top_k": 5,
+    "dimension": 1024
+  },
+  "variants": [
+    {
+      "name": "noop",
+      "samples": 20,
+      "output_consistent": true,
+      "api_latency_ms": {
+        "p50": 181.84720999852289,
+        "p95": 233.50263100292068
+      },
+      "retrieval_latency_ms": {
+        "p50": 16.1,
+        "p95": 43.3
+      },
+      "measured_search_calls": 20,
+      "measured_query_embedding_calls": 20,
+      "measured_generation_calls": 20,
+      "warmup_search_calls": 4,
+      "metrics_including_warmup": {},
+      "redis_new_keys": 0,
+      "redis_key_memory_bytes": 0,
+      "errors": 0
+    },
+    {
+      "name": "embedding_only",
+      "samples": 20,
+      "output_consistent": true,
+      "api_latency_ms": {
+        "p50": 161.74478900211398,
+        "p95": 194.1083540004911
+      },
+      "retrieval_latency_ms": {
+        "p50": 13.5,
+        "p95": 23.0
+      },
+      "measured_search_calls": 20,
+      "measured_query_embedding_calls": 0,
+      "measured_generation_calls": 20,
+      "warmup_search_calls": 4,
+      "metrics_including_warmup": {
+        "operation_ms": 23.68250502331648,
+        "misses": 4,
+        "provider_calls": 4,
+        "hits": 20
+      },
+      "redis_new_keys": 4,
+      "redis_key_memory_bytes": 21408,
+      "errors": 0
+    },
+    {
+      "name": "retrieval_cache",
+      "samples": 20,
+      "output_consistent": true,
+      "api_latency_ms": {
+        "p50": 160.25713901035488,
+        "p95": 223.9420969999628
+      },
+      "retrieval_latency_ms": {
+        "p50": 28.6,
+        "p95": 45.2
+      },
+      "measured_search_calls": 0,
+      "measured_query_embedding_calls": 0,
+      "measured_generation_calls": 20,
+      "warmup_search_calls": 4,
+      "metrics_including_warmup": {
+        "operation_ms": 25.472222012467682,
+        "retrieval_misses": 4,
+        "retrieval_search_calls": 4,
+        "misses": 4,
+        "provider_calls": 4,
+        "retrieval_hits": 20
+      },
+      "redis_new_keys": 8,
+      "redis_key_memory_bytes": 24128,
+      "errors": 0
+    }
+  ],
+  "live_provider_calls": 0,
+  "production_changes": false,
+  "limitations": "Small synthetic corpus; fixed variant order; local test client; mocked providers; warm-hit workload. No production latency or model-quality claim."
+}

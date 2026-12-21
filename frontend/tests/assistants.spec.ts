@@ -187,3 +187,28 @@ test('usage admission error is explicit and Arabic mobile chat remains usable',a
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
   await page.screenshot({path:'test-results/mr27-playground-ar-mobile.png',fullPage:true})
 })
+
+test('native tool answer displays public API provenance instead of document citations',async({page})=>{
+  await setup(page)
+  await page.route('**/playground/chat',route=>route.fulfill({json:{...reply,answer:'The service is operational.',sources:[],tool_results:[{
+    tool:'service_info',tool_id:id(11),revision:2,executed_at:'2026-12-20T10:00:00Z',
+    result:{service_name:'Support',status:'operational',message:'Available <img src=x onerror=alert(1)>'},
+  }]}}))
+  await playground(page);await send(page,'Current operational status?')
+  await expect(page.getByRole('region',{name:'Service API result',exact:true})).toBeVisible()
+  await expect(page.getByText('Available <img src=x onerror=alert(1)>',{exact:true})).toBeVisible()
+  await expect(page.getByRole('region',{name:'Sources',exact:true})).toHaveCount(0)
+  await expect(page.locator('img')).toHaveCount(0)
+  await expect(page.getByText('Fetched at:',{exact:false})).toBeVisible()
+  await page.getByRole('button',{name:'العربية'}).click()
+  await expect(page.getByRole('region',{name:'نتيجة API الخدمة',exact:true})).toBeVisible()
+})
+
+test('invalid model tool provenance is rejected and safe retry retains one operation',async({page})=>{
+  await setup(page)
+  await page.route('**/playground/chat',route=>route.fulfill({json:{...reply,sources:[],tool_results:[{tool:'private_order_lookup'}]}}))
+  await playground(page);await send(page,'Current status?')
+  await expect(page.getByRole('alert')).toBeVisible()
+  await expect(page.getByRole('button',{name:'Retry request',exact:true})).toBeVisible()
+  await expect(page.getByText(reply.answer,{exact:true})).toHaveCount(0)
+})

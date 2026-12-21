@@ -154,6 +154,25 @@ class OpenAIProvider(LLMInterface):
             "content": self.process_text(prompt),
         }
 
+    def generate_tool_message(self,messages,tools,tool_choice,*,max_output_token,temperature,usage):
+        """One native Chat Completions request. Never strip tools or retry rejection."""
+        try:
+            response=self.client.chat.completions.create(model=self.generation_model_id,messages=messages,
+                tools=tools,tool_choice=tool_choice,parallel_tool_calls=False,max_tokens=max_output_token,
+                temperature=temperature,extra_body={"reasoning_effort":self.reasoning_effort} if self.reasoning_effort else None)
+        except OpenAIError:
+            return None
+        counts=getattr(response,"usage",None)
+        usage.update(token_usage(getattr(counts,"prompt_tokens",None),getattr(counts,"completion_tokens",None),getattr(counts,"total_tokens",None)))
+        if not response.choices:
+            return None
+        choice=response.choices[0]
+        message=choice.message
+        if message is None or getattr(message,"refusal",None) or choice.finish_reason not in ("stop","tool_calls"):
+            return None
+        return {"content":message.content or "", "tool_calls":[{"id":call.id,"name":call.function.name,
+            "arguments":call.function.arguments} for call in (getattr(message,"tool_calls",None) or [])],"finish_reason":choice.finish_reason}
+
     def close(self):
         self.client.close()
 
