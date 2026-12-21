@@ -10,6 +10,7 @@ import { integrationCopy } from './integration-copy'
 import { baseUrl, curlSnippet, laravelSnippets, nodeSnippet } from './snippets'
 import { CodeBlock } from './CodeBlock'
 import { WidgetPanel } from './WidgetPanel'
+import { ToolsPanel } from './ToolsPanel'
 import type { Snippet } from './snippets'
 
 type Labels = typeof integrationCopy.en
@@ -34,6 +35,7 @@ export function IntegrationWorkspace({ session, organization, locale, onFailure 
     <KeyManager api={keys} assistants={assistantPage.data?.items || []} names={names} locale={locale} t={t} onFailure={onFailure} />
     <Snippets assistants={assistantPage.data?.items || []} t={t} />
     <WidgetPanel session={session} organization={organization} assistants={assistantPage.data?.items || []} locale={locale} t={t} onFailure={onFailure} />
+    <ToolsPanel session={session} organization={organization} assistants={assistantPage.data?.items || []} locale={locale} onFailure={onFailure} />
   </section>
 }
 

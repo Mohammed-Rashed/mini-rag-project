@@ -432,3 +432,14 @@ label.check span:first-of-type { flex: 1; overflow-wrap: anywhere; }
   .chat-user, .chat-answer { max-width: 100%; }
   .playground > form .primary { width: 100%; float: none; }
 }
+
+/* EXT-01.3.B tools */
+.tool-list { list-style: none; padding: 0; display: grid; gap: 1rem; margin-block-start: 1rem; }
+.tool-card h4 { margin: 0; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+.tool-editor, .tool-preview { margin-block-start: 1rem; }
+.tool-editor h4 { margin-block: 1.4rem .3rem; }
+.tool-row { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: .8rem 1rem; margin-block: .7rem; }
+.tool-nested { border-inline-start: 3px solid var(--cyan); padding-inline-start: .8rem; margin-block: .5rem; }
+.tool-result pre { background: var(--surface-2); padding: .8rem 1rem; border-radius: 8px; overflow: auto; max-height: 22rem;
+  font-size: .8rem; white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; }
+.tool-grants { margin-block-start: 1rem; }

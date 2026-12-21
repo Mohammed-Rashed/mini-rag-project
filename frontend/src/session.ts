@@ -1,6 +1,13 @@
 export type Organization = { id: string; name: string; slug: string; role: 'OWNER' | 'ADMIN' | 'EDITOR' | 'VIEWER' }
 export type Identity = { id: string; email: string; memberships: Organization[] }
 type Tokens = { access_token: string; token_type: string; expires_in: number }
+/** Error-envelope codes the dashboard can explain (EXT-01.3.B tools). */
+export const ERROR_CODES = new Set(['tool_not_found', 'tool_not_granted', 'tool_disabled', 'tool_destination_denied',
+  'tool_credentials_unavailable', 'tool_arguments_invalid', 'tool_definition_invalid', 'tool_name_taken', 'tool_revision_changed',
+  'tool_limit_reached', 'tool_grant_limit_reached', 'tool_timeout', 'tool_upstream_error', 'tool_invalid_response',
+  'tool_schema_mismatch', 'tool_output_too_large', 'tool_already_attempted', 'replay_context_changed', 'request_budget_exceeded',
+  'quota_disabled', 'tool_pricing_unavailable'])
+
 export class ApiError extends Error {
   constructor(public status: number, public code = '') { super(`Request failed (${status})`) }
 }
@@ -51,8 +58,12 @@ export class DashboardSession {
       })
     } catch { throw new ApiError(0) }
     if (!response.ok) {
-      const detail = await response.json().then(value => value?.detail).catch(() => '')
-      const code = ['invalid_file', 'ocr_required', 'unsupported_file_type', 'invalid_filename', 'file_too_large'].includes(detail) ? detail : ''
+      const value = await response.json().catch(() => null)
+      const detail = value?.detail
+      // Only known machine codes are kept; server text is never shown to users.
+      const envelope = value?.error?.code
+      const code = ['invalid_file', 'ocr_required', 'unsupported_file_type', 'invalid_filename', 'file_too_large'].includes(detail) ? detail
+        : typeof envelope === 'string' && ERROR_CODES.has(envelope) ? envelope : ''
       throw new ApiError(response.status, code)
     }
     if (response.status === 204) return null

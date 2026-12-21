@@ -8,6 +8,7 @@ import { KnowledgeApi } from './knowledge-api'
 import { errorText, Pager, useCollection, useMutation } from './KnowledgeWorkspace'
 import { assistantCopy } from './assistant-copy'
 import { ToolEvidenceView } from './tool-evidence'
+import { ToolGrants } from './ToolsPanel'
 
 type Labels=typeof assistantCopy.en
 type Failure=(error:unknown)=>void
@@ -21,7 +22,7 @@ export function AssistantWorkspace({session,organization,locale,initialPlaygroun
   const knowledge=useMemo(()=>new KnowledgeApi(session,organization.id),[session,organization.id])
   const [selected,setSelected]=useState<string|null>(null)
   const t=assistantCopy[locale]
-  return selected ? <AssistantDetail key={selected} id={selected} api={api} knowledge={knowledge} role={organization.role}
+  return selected ? <AssistantDetail key={selected} id={selected} api={api} knowledge={knowledge} role={organization.role} session={session} organization={organization} locale={locale}
     t={t} initialPlayground={initialPlayground} onBack={()=>setSelected(null)} onFailure={onFailure}/> :
     <AssistantList api={api} knowledge={knowledge} role={organization.role} t={t} initialPlayground={initialPlayground} onSelect={setSelected} onFailure={onFailure}/>
 }
@@ -51,8 +52,8 @@ function AssistantList({api,knowledge,role,t,initialPlayground,onSelect,onFailur
   </section>
 }
 
-function AssistantDetail({id,api,knowledge,role,t,initialPlayground,onBack,onFailure}:{
-  id:string;api:AssistantApi;knowledge:KnowledgeApi;role:string;t:Labels;initialPlayground:boolean;onBack:()=>void;onFailure:Failure;
+function AssistantDetail({id,api,knowledge,role,session,organization,locale,t,initialPlayground,onBack,onFailure}:{
+  id:string;api:AssistantApi;knowledge:KnowledgeApi;role:string;session:DashboardSession;organization:Organization;locale:'en'|'ar';t:Labels;initialPlayground:boolean;onBack:()=>void;onFailure:Failure;
 }){
   const [assistant,setAssistant]=useState<Assistant|null>(null)
   const [error,setError]=useState<unknown>(null)
@@ -81,6 +82,7 @@ function AssistantDetail({id,api,knowledge,role,t,initialPlayground,onBack,onFai
           onSave={body=>void mutation.run(signal=>api.update(assistant.id,{expected_revision:assistant.revision,name:body.name,kb_id:body.kb_id,settings:body.settings},signal),setAssistant,t.saved)}/>
         {['OWNER','ADMIN'].includes(role) && <button className="publish-button" disabled={mutation.busy||dirty} onClick={()=>void mutation.run(signal=>api.update(assistant.id,
           {expected_revision:assistant.revision,status:assistant.status==='PUBLISHED'?'DRAFT':'PUBLISHED'},signal),setAssistant,t.published)}>{assistant.status==='PUBLISHED'?t.unpublish:t.publish}</button>}
+        {['OWNER','ADMIN'].includes(role) && <ToolGrants session={session} organization={organization} assistantId={assistant.id} locale={locale} onFailure={onFailure}/>}
       </> : role!=='VIEWER' && <Playground key={`${assistant.id}:${assistant.revision}`} api={api} assistant={assistant} t={t} onFailure={onFailure}/>}
     </>}
   </section>

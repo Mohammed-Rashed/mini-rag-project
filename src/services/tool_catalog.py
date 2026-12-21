@@ -85,7 +85,8 @@ async def page(session, tenant, token, settings, page_no, page_size):
     total = await session.scalar(select(func.count()).select_from(OrgTool).where(OrgTool.org_id == current.org_id))
     rows = await session.scalars(select(OrgTool).where(OrgTool.org_id == current.org_id)
                                  .order_by(OrgTool.name).offset((page_no - 1) * page_size).limit(page_size))
-    return {"items": [serialize(row, settings) for row in rows], "page": page_no, "page_size": page_size, "total": total}
+    return {"items": [serialize(row, settings) for row in rows], "page": page_no, "page_size": page_size, "total": total,
+            "total_pages": -(-total // page_size)}  # same paging contract as the other dashboard lists
 
 
 async def get(session, tenant, token, settings, tool_id):

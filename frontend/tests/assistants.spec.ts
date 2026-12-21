@@ -32,6 +32,9 @@ async function setup(page:Page,role='OWNER'){
       return route.fulfill({json:assistant})
     }
     if(path.endsWith('/playground/chat'))return route.fulfill({json:reply})
+    // EXT-01.3.B: owners/admins also load the tool grants panel.
+    if(path.endsWith('/tools'))return route.fulfill({json:pageOf([])})
+    if(path.endsWith('/tool-grants'))return route.fulfill({json:{assistant_id:initial.id,items:[]}})
     return route.fulfill({status:404,json:{}})
   })
   await page.goto('/')

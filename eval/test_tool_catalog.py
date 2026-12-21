@@ -81,7 +81,8 @@ class ToolCatalogTests(usage_fixture.UsageTests):
         self.assertEqual(self.grant(second["id"], self.catalog["id"]).status_code, 200)  # idempotent re-grant
         listed = self.client.get(f"{self.base}/assistants/{self.assistant['id']}/tool-grants", headers=self.auth()).json()
         self.assertEqual([item["tool"]["name"] for item in listed["items"]], ["branch_hours", "catalog_lookup"])
-        self.assertEqual(self.client.get(self.base + "/tools", headers=self.auth()).json()["total"], 2)
+        listing = self.client.get(self.base + "/tools", headers=self.auth()).json()
+        self.assertEqual((listing["total"], listing["total_pages"]), (2, 1))
 
         response = self.preview(self.catalog["id"], "p1", assistant=self.assistant["id"])
         self.assertEqual(response.status_code, 200, response.text)
