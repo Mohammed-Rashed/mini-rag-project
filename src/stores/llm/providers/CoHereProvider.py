@@ -135,6 +135,46 @@ class CoHereProvider(LLMInterface):
             "content": self.process_text(prompt),
         }
 
+    def generate_tool_message(self, messages, tools, tool_choice, *, max_output_token, temperature, usage):
+        """One Cohere v2 tool request, normalized to the shared native-message contract.
+
+        cohere 5.13.2 accepts tool_choice through additional_body_parameters. Never
+        retry without tools or relax NONE after a provider rejection.
+        """
+        wire = []
+        for message in messages:
+            item = dict(message)
+            if item["role"] == "tool":
+                item["content"] = [{"type": "document", "document": {"data": item["content"]}}]
+            elif item["role"] == "assistant" and item.get("tool_calls") and not item["content"]:
+                item["content"] = None
+            wire.append(item)
+        options = {"max_retries": 0}
+        if tool_choice == "none":
+            options["additional_body_parameters"] = {"tool_choice": "NONE"}
+        try:
+            response = self.client.chat(model=self.generation_model_id, messages=wire, tools=tools,
+                max_tokens=max_output_token, temperature=temperature, request_options=options)
+        except (ApiError, httpx.HTTPError):
+            self.logger.error("Cohere tool request failed")
+            return None
+        counts = getattr(getattr(response, "usage", None), "tokens", None)
+        usage.update(token_usage(getattr(counts, "input_tokens", None), getattr(counts, "output_tokens", None)))
+        reason = getattr(response, "finish_reason", "")
+        reason = reason.lower() if isinstance(reason, str) else ""
+        message = getattr(response, "message", None)
+        if message is None or reason not in {"complete", "tool_call"}:
+            return None
+        content = "".join(item.text for item in (getattr(message, "content", None) or [])
+                          if getattr(item, "type", None) == "text" and isinstance(getattr(item, "text", None), str))
+        try:
+            calls = [{"id": call.id, "name": call.function.name, "arguments": call.function.arguments}
+                     for call in (getattr(message, "tool_calls", None) or [])]
+        except AttributeError:
+            return None
+        return {"content": content, "tool_calls": calls,
+                "finish_reason": "tool_calls" if reason == "tool_call" else "stop"}
+
     def embed_batch(self, texts, document_type, *, usage=None):
         if not self.embedding_model_id or not texts:
             return None

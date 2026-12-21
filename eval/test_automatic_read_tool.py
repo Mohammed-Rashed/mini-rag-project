@@ -159,7 +159,7 @@ class AutomaticReadToolTests(ReadToolTests):
         self.assertEqual(response.status_code,429,response.text)
         self.reader.assert_not_called()
         self.assertEqual(self.model.ainvoke_tools.await_count,1)
-        self.settings.GENERATION_BACKEND="COHERE"
+        self.settings.GENERATION_BACKEND="UNSUPPORTED"
         response=self.ask("unsupported")
         self.assertEqual(response.status_code,503,response.text)
         self.assertEqual(self.model.ainvoke_tools.await_count,1)

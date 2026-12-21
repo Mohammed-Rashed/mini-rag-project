@@ -172,11 +172,48 @@ class CatalogRoutingTests(ToolCatalogTests):
         self.assertEqual(self.sql("SELECT count(*) FROM messages"), "0")
 
     def test_unsupported_provider_fails_before_http(self):
-        self.settings.GENERATION_BACKEND = "COHERE"
+        self.settings.GENERATION_BACKEND = "UNSUPPORTED"
         response = self.ask()
         self.assertEqual(response.status_code, 503, response.text)
         self.assertEqual(response.json()["error"]["code"], "tool_provider_unsupported")
         self.reader.assert_not_called()
+
+    def test_cohere_sdk_playground_round_trip_is_metered_and_replayed(self):
+        import json
+        import cohere
+        import httpx
+        from stores.llm import LLMProviderFactory
+        from test_cohere_tools import response, call
+        from test_langchain_providers import COHERE, settings as provider_settings
+
+        requests = []
+        def handler(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, json=response(calls=[call(name="branch_hours", arguments='{"branch_code":12}')])
+                if len(requests) == 1 else response(text="The North branch is open now.", finish="COMPLETE"))
+        self.settings.GENERATION_BACKEND = "COHERE"
+        self.settings.GENERATION_MODEL_ID = "command-a-03-2025"
+        self.settings.COHERE_API_KEY = "synthetic-test-key"
+        self.set_policy(pricing={**self.limits["pricing"], "version": "cohere-native-test-v1", "generation_provider": "COHERE",
+                                 "generation_model": "command-a-03-2025"})
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            sdk = cohere.ClientV2(api_key="synthetic-test-key", httpx_client=client)
+            with patch(COHERE, return_value=sdk):
+                config = provider_settings()
+                config.GENERATION_MODEL_ID = self.settings.GENERATION_MODEL_ID
+                model = LLMProviderFactory(config, max_retries=0).create("COHERE", for_generation=True)
+            self.factory.create.side_effect = lambda provider, **kwargs: model if kwargs.get("for_generation") else self.embeddings
+            result = self.ask("cohere-native")
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json()["answer"], "The North branch is open now.")
+            self.assertEqual(result.json()["tool_results"][0]["tool_name"], "branch_hours")
+            self.assertEqual(len(requests), 2)
+            self.assertEqual(requests[-1]["tool_choice"], "NONE")
+            self.assertEqual(self.reader.call_count, 1)
+            self.assertEqual(self.sql("SELECT count(*) FROM usage_events WHERE kind='generation'"), "2")
+            self.assertEqual(self.ask("cohere-native").json(), result.json())
+            self.assertEqual(len(requests), 2)
+            self.assertEqual(self.reader.call_count, 1)
 
 
 def load_tests(loader, tests, pattern):

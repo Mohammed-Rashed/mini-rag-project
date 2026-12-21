@@ -7,7 +7,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from openai import BadRequestError
 import httpx
 from stores.llm import LLMProviderFactory
-from stores.llm.langchain_adapters import ProviderError
+from stores.llm.langchain_adapters import ProviderChatModel, ProviderError
 from services.tool_messages import SERVICE_INFO_TOOL, combine_usage
 from test_langchain_providers import settings, OPENAI, COHERE
 
@@ -79,7 +79,7 @@ class NativeReadToolTests(unittest.IsolatedAsyncioTestCase):
 
     @patch(COHERE)
     async def test_unsupported_provider_is_rejected_before_any_native_sdk_call(self,sdk):
-        model=LLMProviderFactory(settings(),max_retries=0).create("COHERE",for_generation=True)
+        model=ProviderChatModel(sdk.return_value,"UNKNOWN","test")
         with self.assertRaises(ProviderError):
             await model.ainvoke_tools([HumanMessage(content="q")],tools=[SERVICE_INFO_TOOL],max_tokens=100)
         sdk.return_value.chat.assert_not_called()

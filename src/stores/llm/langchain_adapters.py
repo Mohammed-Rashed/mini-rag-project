@@ -49,7 +49,7 @@ class ProviderChatModel(BaseChatModel):
         self._provider.close()
 
     async def ainvoke_tools(self,messages,*,tools,tool_choice="auto",max_tokens=None,temperature=0):
-        if self.backend not in ("OPENAI","GROK") or tool_choice not in ("auto","none"):
+        if self.backend not in ("OPENAI","GROK","COHERE") or tool_choice not in ("auto","none"):
             raise ProviderError("Native tool calling is unavailable")
         return await asyncio.to_thread(self._tool_message,messages,tools,tool_choice,max_tokens,temperature)
 

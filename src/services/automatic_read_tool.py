@@ -61,7 +61,7 @@ async def tool_bindings(service,tenant,assistant,access,ticket):
 
 async def answer_with_tool(service,tenant,assistant,access,question,history,ticket):
     settings=service.settings
-    if settings.GENERATION_BACKEND not in ("OPENAI","GROK"):
+    if settings.GENERATION_BACKEND not in ("OPENAI","GROK","COHERE"):
         raise QuotaError(503,"tool_provider_unsupported")
     snapshot=await access.snapshot()
     factory=service.factory if service.factory is not None else LLMProviderFactory(settings,max_retries=0)
