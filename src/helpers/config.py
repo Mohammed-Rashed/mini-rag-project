@@ -8,8 +8,9 @@ from .cache_config import CacheOptions
 from .usage_config import UsageOptions
 from .widget_config import WidgetOptions
 from .tool_config import ToolOptions
+from .whatsapp_config import WhatsAppOptions
 
-class Settings(BaseSettings, QueueOptions, CacheOptions, UsageOptions, WidgetOptions, ToolOptions):
+class Settings(BaseSettings, QueueOptions, CacheOptions, UsageOptions, WidgetOptions, ToolOptions, WhatsAppOptions):
 
     App_name: str
     App_version: str

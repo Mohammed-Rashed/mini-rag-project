@@ -12,6 +12,7 @@ import { CodeBlock } from './CodeBlock'
 import { WidgetPanel } from './WidgetPanel'
 import { ToolsPanel } from './ToolsPanel'
 import { CredentialsPanel } from './CredentialsPanel'
+import { WhatsAppPanel } from './WhatsAppPanel'
 import { VerificationPanel } from './VerificationPanel'
 import type { Snippet } from './snippets'
 
@@ -41,6 +42,7 @@ export function IntegrationWorkspace({ session, organization, locale, onFailure 
     <ToolsPanel session={session} organization={organization} assistants={assistantPage.data?.items || []} locale={locale} onFailure={onFailure} credentialRevision={credentialRevision} />
     <CredentialsPanel session={session} organization={organization} locale={locale} onFailure={onFailure} onChange={() => setCredentialRevision(v => v + 1)} />
     <VerificationPanel session={session} organization={organization} locale={locale} onFailure={onFailure} />
+    <WhatsAppPanel session={session} organization={organization} assistants={assistantPage.data?.items || []} locale={locale} onFailure={onFailure} />
   </section>
 }
 

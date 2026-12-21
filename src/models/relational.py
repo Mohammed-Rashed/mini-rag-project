@@ -17,6 +17,27 @@ from db.base import Base, Entity
 LEGACY_ORG_ID = UUID("00000000-0000-4000-8000-000000000001")
 
 
+class WhatsAppNumber(Entity):
+    __tablename__ = "whatsapp_numbers"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["org_id", "assistant_id"], ["assistants.org_id", "assistants.id"]),
+        sa.UniqueConstraint("org_id", "id"),
+        sa.CheckConstraint("status IN ('pending_qr','connected','disconnected','paused')", name="ck_whatsapp_numbers_status"),
+        sa.CheckConstraint("revision > 0", name="ck_whatsapp_numbers_revision"),
+        sa.CheckConstraint("key_id <> 'plain' AND octet_length(nonce) = 12", name="ck_whatsapp_numbers_sealed"),
+    )
+    org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"))
+    assistant_id: Mapped[UUID]
+    display_name: Mapped[str] = mapped_column(sa.String(80))
+    instance_name: Mapped[str] = mapped_column(sa.String(40), unique=True)
+    status: Mapped[str] = mapped_column(sa.String(20), server_default="disconnected")
+    customer_identity: Mapped[bool] = mapped_column(server_default=sa.false())
+    revision: Mapped[int] = mapped_column(server_default="1")
+    key_id: Mapped[str] = mapped_column(sa.String(64))
+    nonce: Mapped[bytes] = mapped_column(sa.LargeBinary)
+    ciphertext: Mapped[bytes] = mapped_column(sa.LargeBinary)
+
+
 class AssistantReadTool(Entity):
     __tablename__ = "assistant_read_tools"
     __table_args__ = (
