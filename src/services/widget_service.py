@@ -111,8 +111,57 @@ def public_config(widget, assistant):
             "customer_verification": widget.verification_issuer_id is not None}
 
 
-async def open_session(sessions, settings, public_id, origin):
-    """Create a visitor, its conversation and a guest token in one transaction."""
+def bot_check_required(settings):
+    from helpers.widget_config import bot_check_available
+    if not bot_check_available(settings):
+        return WidgetError(503, "bot_check_unavailable")
+    # The public site key travels in a header so the iframe can render the challenge and retry.
+    return WidgetError(403, "bot_check_required", headers={"X-Bot-Check-Site-Key": settings.WIDGET_BOT_CHECK_SITE_KEY})
+
+
+async def open_session(sessions, settings, public_id, origin, *, bot_token=None, client_ip=None):
+    """Create a visitor, its conversation and a guest token in one transaction.
+
+    EXT-09.B: a widget with `bot_check` needs a verified Turnstile proof first. The proof is single-use and
+    bound to the session it opened; retrying with the same proof (a lost response) re-issues that session's
+    token for a short while instead of opening another one. The client cannot skip the check: it is decided
+    from the locked widget row, not from the request."""
+    from services.bot_check import TOKEN as PROOF, BotCheckUnavailable, verify_bot_token
+    proof = None
+    if bot_token is not None:
+        if not PROOF.fullmatch(bot_token):
+            raise WidgetError(403, "bot_check_failed")
+        proof = digest("bot-proof:" + bot_token)
+    async with sessions() as session:  # short read: no lock is held during the provider call
+        await session.execute(text("RESET ROLE"))
+        widget = await session.scalar(select(WidgetConfig).where(WidgetConfig.public_id == public_id))
+        if widget is None or not widget.enabled:
+            raise WidgetError(404, "widget_not_found")
+        if not usable(widget, origin):
+            raise WidgetError(403, "origin_not_allowed")
+        needed = widget.bot_check
+        seen = proof is not None and await session.scalar(
+            select(WidgetSession.id).where(WidgetSession.proof_digest == proof)) is not None
+        await session.rollback()
+    verified = False
+    if needed and not seen:
+        if proof is None:
+            raise bot_check_required(settings)
+        try:
+            verified = await verify_bot_token(settings, bot_token, client_ip, public_id)
+        except BotCheckUnavailable:
+            raise WidgetError(503, "bot_check_unavailable") from None
+        if not verified:
+            raise WidgetError(403, "bot_check_failed")
+    from sqlalchemy.exc import IntegrityError
+    try:
+        return await create_session(sessions, settings, public_id, origin, proof=proof, verified=verified, seen=seen)
+    except IntegrityError:
+        # The same proof opened a session concurrently: answer as a retry of that session.
+        return await create_session(sessions, settings, public_id, origin, proof=proof, verified=False, seen=True)
+
+
+async def create_session(sessions, settings, public_id, origin, *, proof, verified, seen):
     async with sessions() as session:
         await session.execute(text("RESET ROLE"))
         widget = await session.scalar(select(WidgetConfig).where(WidgetConfig.public_id == public_id))
@@ -131,22 +180,43 @@ async def open_session(sessions, settings, public_id, origin):
         assistant = await published_assistant(session, tenant.org_id, locked.assistant_id, lock=True)
         if assistant is None:
             raise WidgetError(404, "widget_not_found")
+        token, now = new_token(), await clock(session)
+        if locked.bot_check and seen:
+            return await reissue(session, settings, locked, assistant, origin, proof, token, now)
+        if locked.bot_check and not verified:
+            raise bot_check_required(settings) if proof is None else WidgetError(403, "bot_check_failed")
         scope = ConversationScope(tenant.org_id, "VISITOR", "v_" + secrets.token_hex(16), str(locked.id), CHANNEL)
         await bind_conversation(session, tenant, scope)
         conversation = Conversation(org_id=tenant.org_id, assistant_id=assistant.id,
             **{key: getattr(scope, key) for key in ("actor_kind", "actor_id", "integration_id", "channel")})
         session.add(conversation)
         await session.flush()
-        token, now = new_token(), await clock(session)
         renew_until = now + timedelta(seconds=settings.WIDGET_SESSION_MAX_AGE_SECONDS)
         session.add(WidgetSession(org_id=tenant.org_id, widget_id=locked.id, conversation_id=conversation.id,
             visitor_id=scope.actor_id, parent_origin=origin, token_digest=digest(token),
+            proof_digest=proof if verified else None,
             expires_at=min(now + timedelta(seconds=settings.WIDGET_SESSION_TTL_SECONDS), renew_until),
             renew_until=renew_until))
         config = public_config(locked, assistant)
         await session.commit()
     return {"session_token": token, "expires_in": settings.WIDGET_SESSION_TTL_SECONDS,
             "conversation_id": str(conversation.id), "config": config}
+
+
+async def reissue(session, settings, widget, assistant, origin, proof, token, now):
+    """A retried session request with an already used proof: rotate that session's token, open nothing new."""
+    existing = await session.scalar(select(WidgetSession).where(WidgetSession.org_id == widget.org_id,
+        WidgetSession.proof_digest == proof).with_for_update())
+    if (existing is None or existing.widget_id != widget.id or existing.parent_origin != origin
+            or existing.revoked_at is not None
+            or existing.created_at < now - timedelta(seconds=settings.WIDGET_BOT_CHECK_RETRY_SECONDS)):
+        raise WidgetError(403, "bot_check_failed")
+    expires = min(now + timedelta(seconds=settings.WIDGET_SESSION_TTL_SECONDS), existing.renew_until)
+    existing.token_digest, existing.expires_at = digest(token), expires
+    config = public_config(widget, assistant)
+    await session.commit()
+    return {"session_token": token, "expires_in": int((expires - now).total_seconds()),
+            "conversation_id": str(existing.conversation_id), "config": config}
 
 
 async def resolve_session(session, token, *, lock=False):

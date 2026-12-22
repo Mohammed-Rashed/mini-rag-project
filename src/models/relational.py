@@ -405,6 +405,7 @@ class WidgetConfig(Entity):
     daily_cost_limit_micro: Mapped[Optional[int]] = mapped_column(sa.BigInteger())
     # EXT-09.C: when set, a page may hand the widget a signed assertion from this issuer.
     verification_issuer_id: Mapped[Optional[UUID]]
+    bot_check: Mapped[bool] = mapped_column(server_default=sa.false())  # EXT-09.B
 
 
 class WidgetUsageDay(Base):
@@ -429,6 +430,7 @@ class WidgetSession(Entity):
         sa.ForeignKeyConstraint(["org_id", "conversation_id"], ["conversations.org_id", "conversations.id"]),
         sa.CheckConstraint("expires_at <= renew_until", name="ck_widget_sessions_expiry"),
         sa.Index("ix_widget_sessions_widget", "org_id", "widget_id", "expires_at"),
+        sa.UniqueConstraint("proof_digest", name="uq_widget_sessions_proof"),
     )
     org_id: Mapped[UUID]
     widget_id: Mapped[UUID]
@@ -436,6 +438,7 @@ class WidgetSession(Entity):
     visitor_id: Mapped[str] = mapped_column(sa.String(64))
     parent_origin: Mapped[str] = mapped_column(sa.String(300))
     token_digest: Mapped[str] = mapped_column(sa.String(64), unique=True)
+    proof_digest: Mapped[Optional[str]] = mapped_column(sa.String(64))  # EXT-09.B single-use bot proof
     expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
     renew_until: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
     revoked_at: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))

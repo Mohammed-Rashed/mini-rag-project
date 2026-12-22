@@ -14,15 +14,15 @@ import type { WidgetSettings } from './widget-admin-api'
 
 type Labels = typeof integrationCopy.en
 type Form = { enabled: boolean; origins: string; name: string; welcome: string; color: string; position: 'right' | 'left';
-  citations: 'none' | 'title' | 'page'; dailyMessages: string; dailyCost: string; issuer: string }
+  citations: 'none' | 'title' | 'page'; dailyMessages: string; dailyCost: string; issuer: string; botCheck: boolean }
 
 function formFrom(value: WidgetSettings | null, assistant?: Assistant): Form {
   return value ? { enabled: value.enabled, origins: value.allowed_origins.join('\n'), name: value.theme.name,
       welcome: value.theme.welcome_message, color: value.theme.primary_color, position: value.theme.position, citations: value.citations,
       dailyMessages: value.daily_message_limit === null ? '' : String(value.daily_message_limit), dailyCost: dollars(value.daily_cost_limit_micro),
-      issuer: value.verification_issuer_id ?? '' }
+      issuer: value.verification_issuer_id ?? '', botCheck: value.bot_check }
     : { enabled: false, origins: '', name: (assistant?.name || 'Support').slice(0, 60), welcome: '', color: '#0e7490',
-      position: 'right', citations: 'none', dailyMessages: '500', dailyCost: '', issuer: '' }
+      position: 'right', citations: 'none', dailyMessages: '500', dailyCost: '', issuer: '', botCheck: false }
 }
 
 export function testPage(snippet: string) {
@@ -89,6 +89,7 @@ export function WidgetPanel({ session, organization, assistants, locale, t, onFa
     void mutation.run(signal => api.save(assistantId, settings?.revision ?? 0, {
       enabled: form.enabled, allowed_origins: originList(form.origins), citations: form.citations,
       daily_message_limit, daily_cost_limit_micro, verification_issuer_id: form.issuer || null,
+      ...(form.botCheck !== (settings?.bot_check ?? false) ? { bot_check: form.botCheck } : {}),
       theme: { name: form.name.trim(), welcome_message: form.welcome.trim(), primary_color: form.color, position: form.position },
     }, signal), value => { setSettings(value); setForm(formFrom(value)) }, t.widgetSaved)
   }
@@ -172,6 +173,13 @@ export function WidgetPanel({ session, organization, assistants, locale, t, onFa
               <p className="muted small">{t.widgetIdentityPage} <code dir="ltr">{settings.public_id}</code></p>
               <CodeBlock code={identitySnippet()} label={t.widgetIdentity} t={t} />
             </>}
+          </fieldset>
+          <fieldset className="widget-bot-check">
+            <legend>{t.widgetBotCheck}</legend>
+            <label className="check"><input type="checkbox" checked={form.botCheck}
+              disabled={!form.botCheck && !settings?.bot_check_available} onChange={e => set('botCheck', e.target.checked)} />
+              <span>{t.widgetBotCheckLabel}</span></label>
+            <p className="muted small">{settings?.bot_check_available || form.botCheck ? t.widgetBotCheckHint : t.widgetBotCheckOff}</p>
           </fieldset>
           <div className="row-actions">
             <button className="primary">{settings === null ? t.widgetCreate : t.widgetSave}</button>

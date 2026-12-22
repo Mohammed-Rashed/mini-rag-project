@@ -9,6 +9,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from db.session import get_session
 from db.tenant import bind_tenant
+from helpers.config import get_settings
+from helpers.widget_config import bot_check_available
 from helpers.origins import normalize_origin
 from models.relational import CustomerVerification, VerificationIssuer, WidgetConfig, WidgetSession, WidgetUsageDay
 from repositories.assistant_repository import AssistantRepository
@@ -44,6 +46,8 @@ class UpdateWidget(BaseModel):
     daily_cost_limit_micro: Optional[int] = Field(default=None, ge=1, le=1_000_000_000_000, strict=True)
     # EXT-09.C: an active verification issuer of this org enables identified visitors; explicit null disables.
     verification_issuer_id: Optional[UUID] = None
+    # EXT-09.B: require an invisible Cloudflare Turnstile check before each new visitor session.
+    bot_check: Optional[bool] = None
 
     @field_validator("allowed_origins")
     @classmethod
@@ -60,7 +64,7 @@ class UpdateWidget(BaseModel):
         return normalized
 
 
-async def serialize(session, value):
+async def serialize(session, value, settings=None):
     # Today's usage is read-only here: config edits never reset it.
     day = await session.scalar(select(func.timezone("UTC", func.now())))
     usage = await session.scalar(select(WidgetUsageDay).where(WidgetUsageDay.widget_id == value.id,
@@ -70,6 +74,7 @@ async def serialize(session, value):
             "revision": value.revision, "created_at": value.created_at, "updated_at": value.updated_at,
             "daily_message_limit": value.daily_message_limit, "daily_cost_limit_micro": value.daily_cost_limit_micro,
             "verification_issuer_id": value.verification_issuer_id,
+            "bot_check": value.bot_check, "bot_check_available": bool(settings and bot_check_available(settings)),
             "today": {"day": day.date().isoformat(), "messages": usage.messages if usage else 0,
                       "cost_micro": usage.cost_micro if usage else 0}}
 
@@ -90,7 +95,7 @@ def no_store(response):
 
 
 @router.get("")
-async def get_widget(response: Response, ctx=Depends(context)):
+async def get_widget(response: Response, ctx=Depends(context), settings=Depends(get_settings)):
     tenant, session, assistant_id = ctx
     no_store(response)
     if await AssistantRepository(session, tenant.org_id).get(assistant_id) is None:
@@ -98,11 +103,11 @@ async def get_widget(response: Response, ctx=Depends(context)):
     value = await current(session, tenant, assistant_id)
     if value is None:
         raise HTTPException(404, "Widget not configured")
-    return await serialize(session, value)
+    return await serialize(session, value, settings)
 
 
 @router.patch("", dependencies=[Depends(require_writable)])
-async def save_widget(body: UpdateWidget, response: Response, ctx=Depends(context)):
+async def save_widget(body: UpdateWidget, response: Response, ctx=Depends(context), settings=Depends(get_settings)):
     tenant, session, assistant_id = ctx
     no_store(response)
     assistant = await AssistantRepository(session, tenant.org_id).get(assistant_id, lock=True)
@@ -121,6 +126,10 @@ async def save_widget(body: UpdateWidget, response: Response, ctx=Depends(contex
         value.updated_at = datetime.now(timezone.utc)
     # Whoever saves becomes the acting owner/admin; losing that role disables guest access.
     value.issuer_id = tenant.user_id
+    if body.bot_check is not None:
+        if body.bot_check and not value.bot_check and not bot_check_available(settings):
+            raise HTTPException(422, "The bot check is not configured on this server yet")
+        value.bot_check = body.bot_check
     for name in ("enabled", "allowed_origins", "citations"):
         if getattr(body, name) is not None:
             setattr(value, name, getattr(body, name))
@@ -153,7 +162,7 @@ async def save_widget(body: UpdateWidget, response: Response, ctx=Depends(contex
     # Commit ended the tenant-bound transaction; bind again so today's usage is read under RLS.
     await bind_tenant(session, tenant)
     await session.refresh(value)
-    return await serialize(session, value)
+    return await serialize(session, value, settings)
 
 
 @router.post("/sessions/revoke", dependencies=[Depends(require_writable)])

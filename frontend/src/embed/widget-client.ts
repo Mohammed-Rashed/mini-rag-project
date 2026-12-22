@@ -25,8 +25,10 @@ export type StaffMessage = { id: string; sequence: number; text: string }
 export type StaffUpdate = { handoff: 'bot' | 'waiting_for_staff' | 'staff' | 'closed'; messages: StaffMessage[] }
 
 export class WidgetError extends Error {
-  constructor(readonly status: number, readonly code: string) { super(code) }
+  /** EXT-09.B: the public Turnstile site key, when the server asks for a bot check. */
+  constructor(readonly status: number, readonly code: string, readonly siteKey?: string) { super(code) }
 }
+const SITE_KEY = /^[0-9A-Za-z_-]{1,100}$/
 
 type Transport = typeof fetch
 const text = (v: unknown, max: number, min = 0) => typeof v === 'string' && v.length >= min && v.length <= max
@@ -77,7 +79,8 @@ export class WidgetClient {
     try { payload = await response.json() } catch { /* empty or invalid body */ }
     if (!response.ok) {
       const code = typeof payload?.error?.code === 'string' && /^[a-z_]{1,64}$/.test(payload.error.code) ? payload.error.code : 'unavailable'
-      throw new WidgetError(response.status, code)
+      const siteKey = code === 'bot_check_required' ? response.headers.get('X-Bot-Check-Site-Key') ?? '' : ''
+      throw new WidgetError(response.status, code, SITE_KEY.test(siteKey) ? siteKey : undefined)
     }
     return payload
   }
@@ -95,8 +98,10 @@ export class WidgetClient {
   }
 
   /** Start a new visitor session and conversation. */
-  async open(signal?: AbortSignal): Promise<WidgetConfig> {
-    const value = await this.#post('session', { widget_id: this.widgetId, parent_origin: this.parentOrigin }, signal) as { config?: unknown }
+  async open(signal?: AbortSignal, botToken?: string): Promise<WidgetConfig> {
+    if (botToken !== undefined && !/^[\x21-\x7e]{1,2048}$/.test(botToken)) throw new WidgetError(403, 'bot_check_failed')
+    const body = { widget_id: this.widgetId, parent_origin: this.parentOrigin, ...(botToken ? { bot_token: botToken } : {}) }
+    const value = await this.#post('session', body, signal) as { config?: unknown }
     const parsed = config(value?.config)
     this.#accept(value)
     return parsed

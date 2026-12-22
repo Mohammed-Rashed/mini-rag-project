@@ -4,16 +4,18 @@ import { embedCopy } from './embed-copy'
 import type { EmbedLabels } from './embed-copy'
 import { identityMessage, isInit, widgetIdFrom } from './handshake'
 import { WidgetClient, WidgetError } from './widget-client'
+import { solveBotCheck } from './turnstile'
 import type { StaffUpdate, WidgetConfig, WidgetReply } from './widget-client'
 
 /** A visitor turn, or (EXT-03.B) a staff reply that arrived while the chat was with the support team. */
 type Turn = { id: string; question: string; reply?: WidgetReply; failed?: boolean; staff?: string }
 const POLL_MS = 5000
-type Phase = 'waiting' | 'connecting' | 'ready' | 'unavailable' | 'ended'
+type Phase = 'waiting' | 'connecting' | 'checking' | 'ready' | 'unavailable' | 'ended'
 
 function problem(error: unknown, t: EmbedLabels) {
   if (!(error instanceof WidgetError)) return t.failed
   if (error.status === 0) return t.offline
+  if (error.code.startsWith('bot_check')) return t.botCheck
   if (error.code === 'session_limit_reached') return t.limit
   if (error.code === 'widget_daily_limit') return t.daily
   if (error.status === 429 || error.status === 503) return t.busy
@@ -38,6 +40,7 @@ export function EmbedApp() {
   const parentOrigin = useRef<string | null>(null)
   const list = useRef<HTMLOListElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
+  const challenge = useRef<HTMLDivElement>(null)
   const locale = (config?.language ?? hinted) === 'ar' ? 'ar' : 'en'
   const t = embedCopy[locale]
 
@@ -77,7 +80,7 @@ export function EmbedApp() {
     client.current = next
     setPhase('connecting'); setTurns([]); setError(''); setHandoff('bot'); lastStaff.current = 0
     try {
-      const value = await next.open()
+      const value = await openChecked(next)
       if (client.current !== next) return
       setConfig(value); setPhase('ready')
       // Only non-sensitive presentation data goes to the verified parent origin.
@@ -86,9 +89,30 @@ export function EmbedApp() {
       setTimeout(() => input.current?.focus(), 0)
     } catch (failure) {
       if (client.current !== next) return
-      const blocked = failure instanceof WidgetError && [403, 404].includes(failure.status)
+      const blocked = failure instanceof WidgetError && [403, 404].includes(failure.status) && !failure.code.startsWith('bot_check')
       setPhase(blocked ? 'unavailable' : 'ended')
       setError(blocked ? t.unavailable : problem(failure, t))
+    }
+  }
+
+  async function openChecked(next: WidgetClient) {
+    try {
+      return await next.open()
+    } catch (failure) {
+      // EXT-09.B: the widget asks for a bot check; solve it (usually invisibly) and retry once with the proof.
+      if (!(failure instanceof WidgetError) || failure.code !== 'bot_check_required' || !failure.siteKey || !challenge.current) throw failure
+      setPhase('checking')
+      let token: string
+      try { token = await solveBotCheck(challenge.current, failure.siteKey, widgetId.current!, hinted) }
+      catch { throw new WidgetError(403, 'bot_check_failed') }
+      if (client.current !== next) throw failure
+      try {
+        return await next.open(undefined, token)
+      } catch (retry) {
+        // A lost response: the same proof safely returns the same session instead of opening another one.
+        if (retry instanceof WidgetError && retry.status === 0) return await next.open(undefined, token)
+        throw retry
+      }
     }
   }
 
@@ -186,6 +210,8 @@ export function EmbedApp() {
     </header>
     <main className="embed-body">
       {(phase === 'waiting' || phase === 'connecting') && <p className="embed-status" role="status">{t.connecting}</p>}
+      {phase === 'checking' && <p className="embed-status" role="status">{t.checking}</p>}
+      <div className="embed-challenge" ref={challenge} />
       {phase === 'unavailable' && <p className="embed-status" role="alert">{error || t.unavailable}</p>}
       {config && phase !== 'unavailable' && <ol className="embed-list" ref={list} aria-live="polite" aria-label={config.name}>
         {config.welcome_message && <li className="bubble bot" dir="auto">{config.welcome_message}</li>}

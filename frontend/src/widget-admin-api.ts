@@ -10,8 +10,10 @@ export type WidgetSettings = {
   today: { day: string; messages: number; cost_micro: number }
   /** EXT-09.C: verification issuer for identified visitors; null keeps the widget anonymous-only. */
   verification_issuer_id: string | null
+  /** EXT-09.B: invisible Cloudflare Turnstile before each new visitor session; available once the operator sets keys. */
+  bot_check: boolean; bot_check_available: boolean
 }
-export type WidgetChanges = Partial<Pick<WidgetSettings, 'enabled' | 'allowed_origins' | 'theme' | 'citations' | 'verification_issuer_id' |
+export type WidgetChanges = Partial<Pick<WidgetSettings, 'enabled' | 'allowed_origins' | 'theme' | 'citations' | 'verification_issuer_id' | 'bot_check' |
   'daily_message_limit' | 'daily_cost_limit_micro'>>
 
 export const PUBLIC_ID = /^w_[A-Za-z0-9_-]{2,80}$/
@@ -55,12 +57,15 @@ function decode(value: unknown): WidgetSettings {
       !Number.isSafeInteger(w.revision) || w.revision < 1 || !cap(w.daily_message_limit, MAX_DAILY_MESSAGES) ||
       !cap(w.daily_cost_limit_micro, MAX_DAILY_COST_MICRO) || !w.today || typeof w.today.day !== 'string' ||
       !/^\d{4}-\d{2}-\d{2}$/.test(w.today.day) || !count(w.today.messages) || !count(w.today.cost_micro) ||
-      !(w.verification_issuer_id == null || uuid(w.verification_issuer_id))) throw new ApiError(502)
+      !(w.verification_issuer_id == null || uuid(w.verification_issuer_id)) ||
+      !(w.bot_check === undefined || typeof w.bot_check === 'boolean') ||
+      !(w.bot_check_available === undefined || typeof w.bot_check_available === 'boolean')) throw new ApiError(502)
   return { id: w.id, assistant_id: w.assistant_id, public_id: w.public_id, enabled: w.enabled,
     allowed_origins: [...w.allowed_origins], citations: w.citations, revision: w.revision,
     daily_message_limit: w.daily_message_limit, daily_cost_limit_micro: w.daily_cost_limit_micro,
     today: { day: w.today.day, messages: w.today.messages, cost_micro: w.today.cost_micro },
     verification_issuer_id: w.verification_issuer_id ?? null,
+    bot_check: w.bot_check === true, bot_check_available: w.bot_check_available === true,
     theme: { name: t.name, welcome_message: t.welcome_message, primary_color: t.primary_color, position: t.position } }
 }
 

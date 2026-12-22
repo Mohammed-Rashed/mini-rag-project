@@ -9,7 +9,7 @@ const EMBED = 'http://127.0.0.1:5177'
 const TOKEN = `mr_ws_${'T'.repeat(43)}`
 const WIDGET = 'w_demoWidget01'
 
-type Options = { origin?: string; answer?: string; chatStatus?: number; identity?: boolean; handoff?: boolean }
+type Options = { origin?: string; answer?: string; chatStatus?: number; identity?: boolean; handoff?: boolean; botCheck?: boolean }
 async function widgetApi(page: Page, options: Options = {}) {
   const calls: { path: string; auth: string | null; body: any; origin: string | null }[] = []
   await page.route(`${EMBED}/api/v1/widget/**`, async (route: Route) => {
@@ -18,6 +18,8 @@ async function widgetApi(page: Page, options: Options = {}) {
     calls.push({ path, auth: req.headers().authorization ?? null, body: req.postDataJSON(), origin: req.headers().origin ?? null })
     if (path.endsWith('/session')) {
       if (req.postDataJSON().parent_origin !== (options.origin ?? SHOP)) return route.fulfill({ status: 403, json: { error: { code: 'origin_not_allowed' } } })
+      if (options.botCheck && req.postDataJSON().bot_token !== 'fake-proof')
+        return route.fulfill({ status: 403, headers: { 'X-Bot-Check-Site-Key': '0x4AAAAAAA' }, json: { error: { code: 'bot_check_required' } } })
       return route.fulfill({ status: 201, json: { session_token: TOKEN, expires_in: 900, conversation_id: id(7),
         config: { name: 'Nour Support', welcome_message: 'أهلاً! كيف أساعدك؟', primary_color: '#7c3aed', position: 'left', language: 'ar', citations: 'page',
           ...(options.identity ? { customer_verification: true } : {}) } } })
@@ -161,7 +163,8 @@ test('owner creates, enables and revokes a widget from Integration', async ({ pa
       saved = { id: id(5), assistant_id: assistant.id, public_id: WIDGET, enabled: body.enabled, allowed_origins: body.allowed_origins,
         theme: body.theme, citations: body.citations, revision: (saved?.revision ?? 0) + 1, created_at: '2026-12-20T00:00:00Z', updated_at: '2026-12-20T00:00:00Z',
         daily_message_limit: body.daily_message_limit, daily_cost_limit_micro: body.daily_cost_limit_micro,
-        today: { day: '2026-12-21', messages: 7, cost_micro: 1500 } }
+        today: { day: '2026-12-21', messages: 7, cost_micro: 1500 },
+        bot_check: body.bot_check ?? saved?.bot_check ?? false, bot_check_available: true }
       return route.fulfill({ json: saved })
     }
     if (path.endsWith('/widget/sessions/revoke')) { writes.push('revoke'); return route.fulfill({ json: { revoked: 3 } }) }
@@ -176,6 +179,9 @@ test('owner creates, enables and revokes a widget from Integration', async ({ pa
   await page.getByRole('button', { name: 'Website widget', exact: true }).click()
   const panel = page.getByRole('region', { name: 'Website widget' })
   await expect(panel.getByText('No widget yet for this assistant.')).toBeVisible()
+  const botCheck = panel.getByLabel('Check that each new visitor is a person', { exact: false })
+  await expect(botCheck).toBeDisabled()  // EXT-09.B: unavailable until the operator configures Turnstile
+  await expect(panel.getByText('the server operator must add the Turnstile', { exact: false })).toBeVisible()
   await panel.getByLabel('Widget enabled').check()
   await panel.getByLabel('Allowed websites').fill('http://shop.example.com')
   await panel.getByRole('button', { name: 'Create widget' }).click()
@@ -209,6 +215,12 @@ test('owner creates, enables and revokes a widget from Integration', async ({ pa
   await panel.getByRole('button', { name: 'Save widget' }).click()
   await expect(panel.getByText('Used today (UTC): 7 ·', { exact: false })).toContainText('$2.50')
   expect(writes.at(-1)).toMatchObject({ expected_revision: 2, daily_message_limit: null, daily_cost_limit_micro: 2_500_000 })
+  expect(writes.at(-1)).not.toHaveProperty('bot_check')  // unchanged settings are not sent
+  await botCheck.check()
+  await panel.getByRole('button', { name: 'Save widget' }).click()
+  await expect(panel.getByText('Widget saved.')).toBeVisible()
+  expect(writes.at(-1)).toMatchObject({ expected_revision: 3, bot_check: true })
+  await expect(botCheck).toBeChecked()
 })
 
 test('identified visitor: the page hands a signed assertion to the iframe, then signs out (EXT-09.C)', async ({ page }) => {
@@ -248,4 +260,32 @@ test('after a handoff the bubble shows the support team reply (EXT-03.B)', async
   expect(poll.auth).toBe(`Bearer ${TOKEN}`)
   await expect.poll(() => calls.filter(c => c.path.endsWith('/messages')).length, { timeout: 9000 }).toBeGreaterThan(1)
   await expect(frame.locator('.bubble.staff')).toHaveCount(1)  // the next poll asks only for newer replies
+})
+
+test('a widget with the bot check solves it invisibly and retries with the proof (EXT-09.B)', async ({ page }) => {
+  const calls = await widgetApi(page, { botCheck: true })
+  const rendered: any[] = []
+  await page.exposeFunction('recordChallenge', (value: string) => { rendered.push(JSON.parse(value)) })
+  // A stand-in for Cloudflare's script: no network, and it reports how it was asked to render.
+  await page.route('https://challenges.cloudflare.com/turnstile/v0/api.js*', route => route.fulfill({ contentType: 'text/javascript',
+    body: `window.turnstile = { render(el, o) { window.recordChallenge(JSON.stringify({ sitekey: o.sitekey, action: o.action,
+      cData: o.cData, appearance: o.appearance })); setTimeout(() => o.callback('fake-proof'), 50); return 'w1' }, remove() {} }` }))
+  await shop(page)
+  await launcher(page).click()
+  const frame = chat(page)
+  await expect(frame.getByText('أهلاً! كيف أساعدك؟')).toBeVisible()
+  expect(rendered).toEqual([{ sitekey: '0x4AAAAAAA', action: 'widget_session', cData: WIDGET, appearance: 'interaction-only' }])
+  const sessions = calls.filter(c => c.path.endsWith('/session'))
+  expect(sessions.map(c => c.body.bot_token ?? null)).toEqual([null, 'fake-proof'])
+})
+
+test('a failed bot check offers to try again instead of saying the chat is unavailable', async ({ page }) => {
+  await widgetApi(page, { botCheck: true })
+  await page.route('https://challenges.cloudflare.com/turnstile/v0/api.js*', route => route.fulfill({ contentType: 'text/javascript',
+    body: `window.turnstile = { render(el, o) { setTimeout(() => o['error-callback'](), 20); return 'w1' }, remove() {} }` }))
+  await shop(page)
+  await launcher(page).click()
+  const frame = chat(page)
+  await expect(frame.getByRole('alert')).toContainText('لم نتمكن من التحقق')
+  await expect(frame.getByRole('button', { name: 'محادثة جديدة' })).toBeVisible()
 })

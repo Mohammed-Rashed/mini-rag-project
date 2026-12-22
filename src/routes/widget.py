@@ -22,6 +22,8 @@ class SessionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     widget_id: str = Field(pattern=r"^w_[A-Za-z0-9_-]{2,80}$")
     parent_origin: str = Field(min_length=1, max_length=300)
+    # EXT-09.B: Turnstile proof, required only when the widget enables the bot check.
+    bot_token: str | None = Field(default=None, min_length=1, max_length=2048)
 
 
 class WidgetChatRequest(BaseModel):
@@ -88,7 +90,8 @@ async def create_session(body: SessionRequest, request: Request, settings=Depend
     try:
         await throttle(quota, (("ip", client_address(request, settings), settings.WIDGET_SESSION_RATE_PER_IP),
                                ("widget", body.widget_id, settings.WIDGET_SESSION_RATE_PER_WIDGET)))
-        result = await open_session(quota.sessions, settings, body.widget_id, origin)
+        result = await open_session(quota.sessions, settings, body.widget_id, origin, bot_token=body.bot_token,
+                                    client_ip=client_address(request, settings))
     finally:
         await quota.close()
     return no_store(201, result)

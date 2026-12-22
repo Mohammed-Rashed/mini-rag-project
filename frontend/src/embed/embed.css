@@ -45,3 +45,7 @@ body { font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Tahoma, Arial, sans-
 
 /* EXT-03.B: a reply from a person on the support team */
 .bubble.bot.staff { border-inline-start: 3px solid var(--brand); }
+
+/* EXT-09.B: Turnstile shows itself only when a visitor must interact */
+.embed-challenge { display: flex; justify-content: center; }
+.embed-challenge:empty { display: none; }

@@ -152,3 +152,20 @@ it('polls staff replies with the bearer token and validates their order (EXT-03.
   client.end()
   await expect(client.staffMessages(0)).rejects.toMatchObject({ status: 401 })
 })
+
+it('sends a bot proof when given and reads the public site key from a bot-check response (EXT-09.B)', async () => {
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 'bot_check_required' } }), { status: 403,
+      headers: { 'X-Bot-Check-Site-Key': '0x4AAAAAAA' } }))
+    .mockResolvedValueOnce(session())
+    .mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 'bot_check_required' } }), { status: 403,
+      headers: { 'X-Bot-Check-Site-Key': '<script>' } }))
+  const client = new WidgetClient('w_demo01', 'https://shop.example.com', transport)
+  await expect(client.open()).rejects.toMatchObject({ status: 403, code: 'bot_check_required', siteKey: '0x4AAAAAAA' })
+  await client.open(undefined, 'proof.token-1')
+  expect(JSON.parse(transport.mock.calls[1][1]!.body as string)).toEqual({ widget_id: 'w_demo01',
+    parent_origin: 'https://shop.example.com', bot_token: 'proof.token-1' })
+  await expect(client.open()).rejects.toMatchObject({ code: 'bot_check_required', siteKey: undefined })
+  await expect(client.open(undefined, 'has space')).rejects.toMatchObject({ code: 'bot_check_failed' })
+  client.end()
+})
