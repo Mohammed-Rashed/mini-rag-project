@@ -13,6 +13,11 @@ from repositories.membership_repository import MembershipRepository
 from services.conversation_scope import bind_conversation
 from services.tool_messages import EVIDENCE
 
+# EXT-07.B: `not_found` means the assistant looked and had no answer, whatever text the customer then saw;
+# `handoff` means the question went to staff before the assistant tried to answer it.
+OUTCOMES = ("answered", "tool", "not_found", "handoff")
+GREETING = "greeting"  # AQ-02: the message asked nothing, so its reply is not rated and not in the questions report
+
 
 class HandoffActive(Exception):
     """EXT-03.A: staff took the conversation while the bot was generating; its reply must not be stored or sent."""
@@ -60,7 +65,9 @@ class ConversationService:
 
     async def append_turn(self, conversation_id, assistant_id, question, answer, *, sources=(), failed=False,
                           tool_results=(), expected_sequence=None, authorize=None, finalize=None,
-                          require_bot=False, on_locked=None):
+                          require_bot=False, on_locked=None, outcome=None):
+        if outcome is not None and outcome not in (*OUTCOMES, GREETING):
+            raise ValueError("Invalid answer outcome")
         for value, limit in ((question, 1000), (answer, 200000)):
             if not isinstance(value, str) or not value.strip() or len(value) > limit or "\x00" in value:
                 raise ValueError("Invalid conversation text")
@@ -94,7 +101,8 @@ class ConversationService:
         for offset, role, content, refs in ((0, "user", question, []), (1, "assistant", answer, serialized)):
             message = Message(org_id=self.scope.org_id, conversation_id=value.id,
                 sequence=sequence + offset, role=role, text=content, sources=refs, status=status,
-                tool_results=tools if role=="assistant" else [])
+                tool_results=tools if role=="assistant" else [],
+                outcome=outcome if role == "assistant" else None)
             self.session.add(message)
         value.next_sequence += 2
         value.updated_at = datetime.now(timezone.utc)
@@ -104,7 +112,8 @@ class ConversationService:
         await self.session.commit()
         return message.id
 
-    async def append_user(self, conversation_id, assistant_id, question, *, authorize=None, finalize=None):
+    async def append_user(self, conversation_id, assistant_id, question, *, authorize=None, finalize=None,
+                          on_locked=None):
         """EXT-03.A: store a customer message while staff own the conversation; no bot reply is added."""
         if not isinstance(question, str) or not question.strip() or len(question) > 1000 or "\x00" in question:
             raise ValueError("Invalid conversation text")
@@ -112,6 +121,8 @@ class ConversationService:
         if authorize is not None:
             await authorize(self.session)
         value = await self.checked(conversation_id, assistant_id, lock=True)
+        if on_locked is not None:
+            on_locked(self.session, value)
         message = Message(org_id=self.scope.org_id, conversation_id=value.id, sequence=value.next_sequence,
             role="user", text=question, sources=[], status="COMPLETED", tool_results=[])
         self.session.add(message)

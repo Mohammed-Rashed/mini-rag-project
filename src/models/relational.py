@@ -353,6 +353,7 @@ class Conversation(Entity):
     handoff_reason: Mapped[Optional[str]] = mapped_column(sa.String(32))
     handoff_at: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))
     unanswered_streak: Mapped[int] = mapped_column(sa.Integer(), server_default="0")
+    away_notified_at: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))  # EXT-03.D
     assigned_user_id: Mapped[Optional[UUID]] = mapped_column(sa.ForeignKey("users.id"))  # EXT-03.B
 
 
@@ -456,6 +457,9 @@ class Message(Entity):
         sa.CheckConstraint("length(text) BETWEEN 1 AND 200000", name="ck_messages_text"),
         sa.CheckConstraint("jsonb_typeof(sources) = 'array'", name="ck_messages_sources"),
         sa.CheckConstraint("jsonb_typeof(tool_results) = 'array'", name="ck_messages_tool_results"),
+        sa.CheckConstraint("outcome IS NULL OR (role = 'assistant' AND outcome IN ('answered', 'not_found', 'handoff', 'tool', 'greeting'))",
+                           name="ck_messages_outcome"),
+        sa.Index("ix_messages_answers", "org_id", "created_at", postgresql_where=sa.text("role = 'assistant'")),
     )
     org_id: Mapped[UUID]
     conversation_id: Mapped[UUID]
@@ -466,6 +470,8 @@ class Message(Entity):
     sources: Mapped[list] = mapped_column(JSONB, server_default=sa.text("'[]'::jsonb"))
     tool_results: Mapped[list] = mapped_column(JSONB, server_default=sa.text("'[]'::jsonb"))
     status: Mapped[str] = mapped_column(sa.String(16), server_default="COMPLETED")
+    # EXT-07.B: what happened to the question this answer replies to; NULL = not recorded (older answers).
+    outcome: Mapped[Optional[str]] = mapped_column(sa.String(16))
 
 
 class Assistant(Entity):
@@ -494,6 +500,64 @@ class Organization(Entity):
     name: Mapped[str]
     slug: Mapped[str] = mapped_column(unique=True)
     status: Mapped[str] = mapped_column(server_default="ACTIVE")
+
+
+class SupportSettings(Base):
+    """EXT-03.D: one row per organization; a missing row means always open with built-in messages."""
+    __tablename__ = "support_settings"
+    __table_args__ = (
+        sa.CheckConstraint("overdue_minutes BETWEEN 1 AND 1440", name="ck_support_settings_overdue"),
+        sa.CheckConstraint("revision > 0", name="ck_support_settings_revision"),
+    )
+    org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"), primary_key=True)
+    hours_enabled: Mapped[bool] = mapped_column(server_default=sa.false())
+    timezone: Mapped[str] = mapped_column(sa.String(64), server_default="UTC")
+    weekly: Mapped[dict] = mapped_column(JSONB, server_default=sa.text("'{}'::jsonb"))
+    away_message_ar: Mapped[Optional[str]] = mapped_column(sa.String(500))
+    away_message_en: Mapped[Optional[str]] = mapped_column(sa.String(500))
+    overdue_minutes: Mapped[int] = mapped_column(server_default="15")
+    revision: Mapped[int] = mapped_column(server_default="1")
+    updated_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())
+    updated_by: Mapped[Optional[UUID]] = mapped_column(sa.ForeignKey("users.id"))
+
+
+class StaffPresence(Base):
+    __tablename__ = "staff_presence"
+    org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(sa.ForeignKey("users.id"), primary_key=True)
+    seen_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())
+
+
+class MessageFeedback(Base):
+    """EXT-07.A: a visitor's changeable rating of one assistant answer; details only with a down rating."""
+    __tablename__ = "message_feedback"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["org_id", "conversation_id"], ["conversations.org_id", "conversations.id"], ondelete="CASCADE"),
+        sa.CheckConstraint("rating IN ('up', 'down')", name="ck_message_feedback_rating"),
+        sa.CheckConstraint("reason IN ('wrong', 'not_answered', 'unclear', 'other')", name="ck_message_feedback_reason"),
+        sa.CheckConstraint("rating = 'down' OR (reason IS NULL AND comment IS NULL)", name="ck_message_feedback_details"),
+        sa.CheckConstraint("length(comment) BETWEEN 1 AND 300", name="ck_message_feedback_comment"),
+        sa.Index("ix_message_feedback_conversation", "org_id", "conversation_id"),
+    )
+    message_id: Mapped[UUID] = mapped_column(sa.ForeignKey("messages.id", ondelete="CASCADE"), primary_key=True)
+    org_id: Mapped[UUID]
+    conversation_id: Mapped[UUID]
+    channel: Mapped[str] = mapped_column(sa.String(32))
+    rating: Mapped[str] = mapped_column(sa.String(8))
+    reason: Mapped[Optional[str]] = mapped_column(sa.String(16))
+    comment: Mapped[Optional[str]] = mapped_column(sa.String(300))
+    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())
+    updated_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())
+
+
+class StaffPreference(Base):
+    """EXT-03.F: which alerts one staff member wants in one organization; no row means none."""
+    __tablename__ = "staff_preferences"
+    org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(sa.ForeignKey("users.id"), primary_key=True)
+    notify_browser: Mapped[bool] = mapped_column(server_default=sa.false())
+    notify_sound: Mapped[bool] = mapped_column(server_default=sa.false())
+    updated_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())
 
 
 class User(Entity):

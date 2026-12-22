@@ -5,7 +5,7 @@ class AssistantTemplates(TemplateParser):
     """Fixed, versioned style instructions; customer fallback is never a system prompt."""
     TONES = {"professional":"Use a professional tone.", "friendly":"Use a friendly tone.",
              "concise":"Use a concise tone."}
-    REVISION = "v1"
+    REVISION = "v2"  # v2: personal-request and third-party privacy rules
 
     def __init__(self, config):
         super().__init__(config.language, config.language)

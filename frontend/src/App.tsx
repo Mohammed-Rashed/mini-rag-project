@@ -8,9 +8,11 @@ import { IntegrationWorkspace, integrationPages } from './IntegrationWorkspace'
 import type { IntegrationPage } from './IntegrationWorkspace'
 import { integrationCopy } from './integration-copy'
 import { ConversationsWorkspace, UsageWorkspace } from './InsightsWorkspace'
+import { QuestionsReport } from './QuestionsReport'
+import { questionsReportCopy } from './questions-report-copy'
 import { InboxWorkspace } from './InboxWorkspace'
 import { TeamWorkspace } from './TeamWorkspace'
-import { InboxApi } from './inbox-api'
+import { useStaffAlerts } from './staff-alerts'
 import { inboxCopy } from './inbox-copy'
 
 const copy = {
@@ -80,30 +82,23 @@ export function App() {
   // settles we show a neutral splash, never the sign-in form (no login flash).
   const [restoring, setRestoring] = useState(true)
   const [message, setMessage] = useState<Message | null>(null)
-  const [view, setView] = useState<'home' | 'knowledge' | 'assistants' | 'playground' | 'integration' | 'conversations' | 'usage' | 'inbox' | 'team'>('home')
-  const [waiting, setWaiting] = useState(0)
+  const [view, setView] = useState<'home' | 'knowledge' | 'assistants' | 'playground' | 'integration' | 'conversations' | 'questions' | 'usage' | 'inbox' | 'team'>('home')
   const [integrationPage, setIntegrationPage] = useState<IntegrationPage>('api')
   const request = useRef(0)
   const selected = account?.memberships.find(o => o.id === orgId)
   const staffOrg = selected && ['OWNER', 'ADMIN', 'AGENT'].includes(selected.role) ? selected.id : null
 
-  useEffect(() => {
-    // EXT-03.B: new-handoff notification — the sidebar shows how many conversations wait for a person.
-    setWaiting(0)
-    if (!staffOrg) return
-    const api = new InboxApi(session, staffOrg)
-    const controller = new AbortController()
-    const read = () => api.summary(controller.signal).then(s => { if (!controller.signal.aborted) setWaiting(s.waiting) }).catch(() => undefined)
-    void read()
-    const timer = setInterval(read, 20000)
-    return () => { controller.abort(); clearInterval(timer) }
-  }, [session, staffOrg])
+  // EXT-03.B/F: the waiting badge, the tab counter and staff notifications share one poll.
+  const [target, setTarget] = useState<{ id: string } | null>(null)
+  const alerts = useStaffAlerts(session, staffOrg, locale, id => { setView('inbox'); setTarget(id ? { id } : null) })
+  const waiting = alerts.waiting
+  useEffect(() => setTarget(null), [staffOrg])
 
   useEffect(() => {
     document.documentElement.lang = locale
     document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
-    document.title = locale === 'ar' ? 'سَنَد كونكت · مساحة ذكاء اصطناعي موثّقة' : 'Sanad Connect · Grounded AI workspace'
-  }, [locale])
+    document.title = (waiting ? `(${waiting}) ` : '') + (locale === 'ar' ? 'سَنَد كونكت · مساحة ذكاء اصطناعي موثّقة' : 'Sanad Connect · Grounded AI workspace')
+  }, [locale, waiting])
 
   function fail(error: unknown, login: boolean) {
     if (error instanceof ApiError && (error.status === 401 || (login && error.status === 422))) {
@@ -192,7 +187,7 @@ export function App() {
       </form><p className="privacy"><Icon name="lock" />{t.session}</p></div></section>
   </main>
 
-  const sections = { home: t.home, knowledge: t.knowledge, assistants: t.assistants, playground: t.playground, integration: t.integration, conversations: t.conversations, usage: t.usage, inbox: inboxCopy[locale].inbox, team: t.team }
+  const sections = { home: t.home, knowledge: t.knowledge, assistants: t.assistants, playground: t.playground, integration: t.integration, conversations: t.conversations, questions: questionsReportCopy[locale].title, usage: t.usage, inbox: inboxCopy[locale].inbox, team: t.team }
   // EXT-03.B: a support agent works the inbox only; everything else stays closed to them.
   const agent = selected?.role === 'AGENT'
   const inboxBlocked = !selected || !['OWNER', 'ADMIN', 'AGENT'].includes(selected.role)
@@ -203,7 +198,7 @@ export function App() {
       <div className="brand"><Logo size={34} /><Wordmark locale={locale} /></div>
       <p className="eyebrow">{t.workspace}</p><nav aria-label={t.workspace}>
         <button aria-current={view === 'home' ? 'page' : undefined} onClick={() => setView('home')}><Icon name="home" />{t.workspace}</button>
-        <button disabled={inboxBlocked} aria-current={view==='inbox'?'page':undefined} onClick={()=>setView('inbox')}><Icon name="inbox" />{inboxCopy[locale].inbox}
+        <button disabled={inboxBlocked} aria-current={view==='inbox'?'page':undefined} onClick={()=>{ setTarget(null); setView('inbox') }}><Icon name="inbox" />{inboxCopy[locale].inbox}
           {waiting > 0 && <span className="nav-badge" aria-label={`${waiting} ${inboxCopy[locale].newWaiting}`}>{waiting}</span>}</button>
         <button disabled={!selected || agent} aria-current={view === 'knowledge' ? 'page' : undefined} onClick={() => setView('knowledge')}><Icon name="book" />{t.knowledge}</button>
         <button disabled={!selected || agent} aria-current={view==='assistants'?'page':undefined} onClick={()=>setView('assistants')}><Icon name="bot" />{t.assistants}</button>
@@ -214,6 +209,7 @@ export function App() {
           {integrationPages.map(id => <button key={id} aria-current={integrationPage === id ? 'page' : undefined}
             onClick={() => setIntegrationPage(id)}>{integrationCopy[locale].pages[id]}</button>)}</div>}
         <button disabled={integrationBlocked} aria-current={view==='conversations'?'page':undefined} onClick={()=>setView('conversations')}><Icon name="history" />{t.conversations}</button>
+        <button disabled={integrationBlocked} aria-current={view==='questions'?'page':undefined} onClick={()=>setView('questions')}><Icon name="question" />{questionsReportCopy[locale].title}</button>
         <button disabled={integrationBlocked} aria-current={view==='usage'?'page':undefined} onClick={()=>setView('usage')}><Icon name="chart" />{t.usage}</button>
         <button disabled={integrationBlocked} aria-current={view==='team'?'page':undefined} onClick={()=>setView('team')}><Icon name="team" />{t.team}</button>
       </nav>
@@ -234,7 +230,8 @@ export function App() {
               {account.memberships.map(org => <option key={org.id} value={org.id}>{org.name} · {org.role}</option>)}</select></div>
               {selected ? view === 'inbox' ? inboxBlocked ? <section className="card empty"><p>{t.denied}</p></section> :
                 <InboxWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
-                  locale={locale} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
+                  locale={locale} alerts={alerts} target={target}
+                  onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
                 agent && view !== 'home' ? <section className="card empty"><p>{t.denied}</p></section> :
                 view === 'team' ? integrationBlocked ? <section className="card empty"><p>{t.denied}</p></section> :
                 <TeamWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected} locale={locale} me={account?.id}
@@ -243,9 +240,12 @@ export function App() {
                 locale={locale} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
                 view === 'integration' ? <IntegrationWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
                   locale={locale} page={integrationPage} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
-                (view === 'conversations' || view === 'usage') && integrationBlocked ? <section className="card empty"><p>{t.denied}</p></section> :
+                (view === 'conversations' || view === 'questions' || view === 'usage') && integrationBlocked ? <section className="card empty"><p>{t.denied}</p></section> :
                 view === 'conversations' ? <ConversationsWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
                   locale={locale} me={account?.id} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
+                view === 'questions' ? <QuestionsReport key={`${selected.id}:${selected.role}`} session={session} organization={selected}
+                  locale={locale} openKnowledge={() => setView('knowledge')}
+                  onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
                 view === 'usage' ? <UsageWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
                   locale={locale} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
                 view==='assistants'||view==='playground' ? <AssistantWorkspace key={`${selected.id}:${selected.role}:${view}`} session={session} organization={selected}
@@ -313,6 +313,7 @@ const paths: Record<string, string> = {
   spark: 'M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M18 6l-2.5 2.5M8.5 15.5 6 18',
   doc: 'M7 3h7l4 4v14H7zM14 3v4h4',
   history: 'M3 12a9 9 0 1 0 3-6.7M3 4v4h4M12 7.5V12l3 2',
+  question: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.6 9.3a2.5 2.5 0 1 1 3.5 2.6c-.8.4-1.1.9-1.1 1.8M12 16.6h.01',
   chart: 'M4 20V4M4 20h16M8 16v-4M12 16V8M16 16v-6',
   chevron: 'M9 6l6 6-6 6',
   key: 'M14.5 9.5a4.5 4.5 0 1 1-1.3-3.2 4.5 4.5 0 0 1 1.3 3.2zM13.2 12.7 21 20.5M17.5 17l2-2M15 14.5l2-2',

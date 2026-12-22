@@ -9,12 +9,21 @@ import { InsightsApi } from './insights-api'
 import type { Member } from './insights-api'
 import { inboxCopy } from './inbox-copy'
 import type { InboxLabels } from './inbox-copy'
+import { SupportSettingsPanel } from './SupportSettingsPanel'
+import { AlertSettings } from './AlertSettings'
+import { FeedbackView } from './message-feedback'
+import type { StaffAlerts } from './staff-alerts'
 
 type Locale = 'en' | 'ar'
-type Props = { session: DashboardSession; organization: Organization; locale: Locale; onFailure: (error: unknown) => void }
+type Props = { session: DashboardSession; organization: Organization; locale: Locale; onFailure: (error: unknown) => void
+  alerts: StaffAlerts; /** Conversation opened from a notification. */ target: { id: string } | null }
 const REFRESH_MS = 10000
 const when = (value: string, locale: Locale) =>
   new Intl.DateTimeFormat(locale === 'ar' ? 'ar-EG' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
+
+function waited(item: InboxItem, now: number) {
+  return item.handoff.at ? Math.max(0, Math.floor((now - Date.parse(item.handoff.at)) / 60000)) : null
+}
 
 function who(item: InboxItem, t: InboxLabels) {
   return item.actor_kind === 'VISITOR' ? t.visitor : `${t.customer} · ${item.actor_id}`
@@ -26,7 +35,7 @@ function holder(item: InboxItem, members: Map<string, string>, t: InboxLabels) {
   return item.handoff.assigned_to_me ? t.you : members.get(id) ?? t.someone
 }
 
-export function InboxWorkspace({ session, organization, locale, onFailure }: Props) {
+export function InboxWorkspace({ session, organization, locale, onFailure, alerts, target }: Props) {
   const t = inboxCopy[locale]
   const api = useMemo(() => new InboxApi(session, organization.id), [session, organization.id])
   const manager = organization.role === 'OWNER' || organization.role === 'ADMIN'
@@ -35,8 +44,12 @@ export function InboxWorkspace({ session, organization, locale, onFailure }: Pro
   const [openId, setOpenId] = useState<string | null>(null)
   const [members, setMembers] = useState<Member[]>([])
   const [tick, setTick] = useState(0)
+  const [hoursOpen, setHoursOpen] = useState(false)
   const failure = useRef(onFailure)
   failure.current = onFailure
+  const now = Date.now()
+
+  useEffect(() => { if (target) setOpenId(target.id) }, [target])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -61,7 +74,11 @@ export function InboxWorkspace({ session, organization, locale, onFailure }: Pro
 
   const names = useMemo(() => new Map(members.map(m => [m.id, m.email])), [members])
   return <section className="inbox" aria-label={t.inbox}>
-    <div className="section-heading"><div><h2>{t.inbox}</h2><p className="muted">{t.intro}</p></div></div>
+    <div className="section-heading"><div><h2>{t.inbox}</h2><p className="muted">{t.intro}</p></div>
+      {manager && !hoursOpen && <button onClick={() => setHoursOpen(true)}>{t.hoursOpen}</button>}</div>
+    <AlertSettings alerts={alerts} t={t} />
+    {manager && hoursOpen && <SupportSettingsPanel session={session} orgId={organization.id} t={t} onFailure={onFailure}
+      close={() => setHoursOpen(false)} />}
     <div className="history-layout inbox-layout">
       <div className="history-list inbox-list">
         <div className="segmented" role="tablist" aria-label={t.inbox}>
@@ -71,9 +88,12 @@ export function InboxWorkspace({ session, organization, locale, onFailure }: Pro
           <ul className="conversation-list">{items.map(item => <li key={item.id}>
             <button className="conversation-row" aria-current={openId === item.id ? 'true' : undefined} onClick={() => setOpenId(item.id)}>
               <span className="row-top"><span className={`channel channel-${item.channel}`}>{item.channel}</span>
-                <span dir="auto">{who(item, t)}</span></span>
+                <span dir="auto">{who(item, t)}</span>
+                {item.handoff.overdue && <span className="overdue-tag">{t.overdue}</span>}</span>
               {item.preview && <span className="preview" dir="auto">{item.preview}</span>}
-              <span className="row-meta">{t.reasons[item.handoff.reason ?? ''] ?? ''}{item.handoff.at && <> · {when(item.handoff.at, locale)}</>}
+              <span className="row-meta">{item.handoff.reason?.startsWith('topic:') ? <span className="reason-chip">{t.reasons[item.handoff.reason] ?? ''}</span>
+                : t.reasons[item.handoff.reason ?? ''] ?? ''}{item.handoff.at && <> · {item.handoff.state === 'waiting_for_staff' && waited(item, now) !== null
+                  ? t.waitingFor(waited(item, now)!) : when(item.handoff.at, locale)}</>}
                 {' · '}{t.assign}: {holder(item, names, t)}</span>
             </button></li>)}</ul>}
       </div>
@@ -147,7 +167,7 @@ function Conversation({ api, id, locale, t, manager, members, names, onChange, o
     {notice && <p className="alert" role="alert">{notice}</p>}
     <ol className="transcript">{detail.messages.map(m => <li key={m.id} className={`turn turn-${m.role}`}>
       <span className="turn-author">{m.role === 'user' ? t.customer : m.role === 'staff' ? t.staff : t.assistant}</span>
-      <p dir="auto">{m.text}</p><time dateTime={m.created_at}>{when(m.created_at, locale)}</time></li>)}</ol>
+      <p dir="auto">{m.text}</p><FeedbackView value={m.feedback} locale={locale} /><time dateTime={m.created_at}>{when(m.created_at, locale)}</time></li>)}</ol>
     <div className="inbox-actions">
       {withStaff && !mine && h.assigned_user_id === null && <button className="primary" disabled={busy}
         onClick={() => void act(revision => api.claim(id, revision))}>{t.claim}</button>}

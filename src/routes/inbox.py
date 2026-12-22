@@ -36,6 +36,25 @@ class Reply(Revisioned):
     text: str = Field(min_length=1, max_length=MAX_REPLY)
 
 
+class Preferences(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    browser: bool = Field(strict=True)
+    sound: bool = Field(strict=True)
+
+
+@router.get("/preferences")
+async def get_preferences(response: Response, service=Depends(inbox)):
+    """EXT-03.F: the caller's own notification choices in this organization."""
+    response.headers["Cache-Control"] = "no-store"
+    return await service.preferences()
+
+
+@router.put("/preferences", dependencies=WRITE)
+async def save_preferences(body: Preferences, response: Response, service=Depends(inbox)):
+    response.headers["Cache-Control"] = "no-store"
+    return await service.save_preferences(body.browser, body.sound)
+
+
 @router.get("/summary")
 async def summary(response: Response, service=Depends(inbox)):
     response.headers["Cache-Control"] = "no-store"

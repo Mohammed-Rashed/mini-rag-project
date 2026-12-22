@@ -246,3 +246,19 @@ test('invalid model tool provenance is rejected and safe retry retains one opera
   await expect(page.getByRole('button',{name:'Retry request',exact:true})).toBeVisible()
   await expect(page.getByText(reply.answer,{exact:true})).toHaveCount(0)
 })
+
+test('handoff topics and custom phrases appear with handoff and are saved as clean lists (EXT-03.E)',async({page})=>{
+  const writes=await setup(page)
+  await configure(page)
+  await expect(page.getByLabel('files a complaint')).toHaveCount(0)  // only with handoff on
+  await page.getByLabel('Hand conversations to staff').check()
+  await page.getByLabel('files a complaint').check()
+  await page.getByLabel('wants a refund',{exact:false}).check()
+  await page.getByLabel('wants a refund',{exact:false}).uncheck()
+  await page.getByLabel('wants a refund',{exact:false}).check()
+  await page.getByLabel('Your own phrases',{exact:false}).fill('  cancel   my subscription \n\nإلغاء الاشتراك\n')
+  await page.getByRole('button',{name:'Save changes',exact:true}).click()
+  await expect.poll(()=>writes.length).toBe(1)
+  expect(writes[0].body.settings).toMatchObject({handoff:true,handoff_topics:['complaint','refund'],
+    handoff_phrases:['cancel my subscription','إلغاء الاشتراك']})
+})

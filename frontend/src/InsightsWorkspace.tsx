@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { StaleSession } from './session'
 import { ToolEvidenceView } from './tool-evidence'
+import { FeedbackView } from './message-feedback'
 import type { DashboardSession, Organization } from './session'
 import { AssistantApi } from './assistant-api'
 import type { Assistant } from './assistant-api'
@@ -16,7 +17,7 @@ type Props = { session: DashboardSession; organization: Organization; locale: Lo
 type Labels = typeof insightsCopy.en
 const noPolling = () => false
 
-function useLoad<T>(read: ((signal: AbortSignal) => Promise<T>) | null, onFailure: Failure) {
+export function useLoad<T>(read: ((signal: AbortSignal) => Promise<T>) | null, onFailure: Failure) {
   const [state, setState] = useState<{ data: T | null; error: unknown; loading: boolean }>({ data: null, error: null, loading: true })
   const failure = useRef(onFailure)
   failure.current = onFailure
@@ -34,11 +35,11 @@ function useLoad<T>(read: ((signal: AbortSignal) => Promise<T>) | null, onFailur
   return state
 }
 
-const when = (value: string, locale: Locale) =>
+export const when = (value: string, locale: Locale) =>
   new Intl.DateTimeFormat(locale === 'ar' ? 'ar-EG' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
-const number = (value: number, locale: Locale) => new Intl.NumberFormat(locale === 'ar' ? 'ar-EG' : 'en-US').format(value)
+export const number = (value: number, locale: Locale) => new Intl.NumberFormat(locale === 'ar' ? 'ar-EG' : 'en-US').format(value)
 
-function actorLabel(item: ConversationSummary, members: Map<string, string>, me: string | undefined, t: Labels) {
+export function actorLabel(item: ConversationSummary, members: Map<string, string>, me: string | undefined, t: Labels) {
   if (item.actor_kind === 'USER') return item.actor_id === me ? t.you : members.get(item.actor_id) ?? t.teamMember
   if (item.actor_kind === 'EXTERNAL') return `${t.customer} · ${item.actor_id}`
   return t.visitor
@@ -107,7 +108,7 @@ export function ConversationsWorkspace({ session, organization, locale, onFailur
   </section>
 }
 
-function ConversationView({ api, id, locale, t, onFailure, actor, close }: { api: InsightsApi; id: string; locale: Locale; t: Labels;
+export function ConversationView({ api, id, locale, t, onFailure, actor, close }: { api: InsightsApi; id: string; locale: Locale; t: Labels;
   onFailure: Failure; actor: (item: ConversationSummary) => string; close: () => void }) {
   const k = knowledgeCopy[locale]
   const first = useLoad(useCallback((signal: AbortSignal) => api.conversation(id, 0, signal), [api, id]), onFailure)
@@ -148,6 +149,7 @@ function ConversationView({ api, id, locale, t, onFailure, actor, close }: { api
       {m.status === 'FAILED' && m.role === 'assistant' && <span className="badge badge-off">{t.failedReply}</span>}
       {m.sources.length > 0 && <ul className="source-chips">{m.sources.map(s =>
         <li key={`${s.file_name}:${s.page}`} dir="auto">{s.file_name}{s.page ? ` · ${s.page}` : ''}</li>)}</ul>}
+      <FeedbackView value={m.feedback} locale={locale} />
       <time dateTime={m.created_at}>{when(m.created_at, locale)}</time>
     </li>)}</ol>
     {more.error != null && <p role="alert" className="alert">{errorText(more.error, k)}</p>}

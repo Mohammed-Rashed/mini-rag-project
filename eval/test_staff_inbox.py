@@ -52,7 +52,7 @@ class StaffInboxTests(Base):
                      f"/api/v1/organizations/{self.org}/members", f"/api/v1/organizations/{self.org}/usage"):
             with self.subTest(path=path):
                 self.assertEqual(self.client.get(path, headers=self.agent_headers).status_code, 403)
-        self.assertEqual(self.client.get(self.inbox + "/summary", headers=self.agent_headers).json(), {"waiting": 0, "mine": 0})
+        self.assertEqual(self.counts(self.agent_headers), {"waiting": 0, "mine": 0, "overdue": 0})
         editor, headers = self.member("editor", "EDITOR")
         self.assertEqual(self.client.get(self.inbox + "/summary", headers=headers).status_code, 403)
         _, outsider, _, _ = self.account("outsider")
@@ -101,7 +101,7 @@ class StaffInboxTests(Base):
         assigned = self.act(conversation, "assign", self.headers, expected_revision=2, user_id=self.other)
         self.assertEqual(assigned.json()["handoff"]["assigned_user_id"], self.other, assigned.text)
         self.assertEqual(self.act(conversation, "claim", expected_revision=3).status_code, 404)  # hidden from agent 1
-        self.assertEqual(self.client.get(self.inbox + "/summary", headers=self.other_headers).json(), {"waiting": 1, "mine": 0})
+        self.assertEqual(self.counts(self.other_headers), {"waiting": 1, "mine": 0, "overdue": 0})
         claimed = self.act(conversation, "claim", self.other_headers, expected_revision=3)
         self.assertEqual(claimed.json()["handoff"]["state"], "staff", claimed.text)
         released = self.act(conversation, "state", self.other_headers, expected_revision=4, state="waiting_for_staff")
@@ -110,6 +110,68 @@ class StaffInboxTests(Base):
         closed = self.act(conversation, "state", self.headers, expected_revision=5, state="closed")
         self.assertEqual(closed.json()["handoff"]["state"], "closed", closed.text)
         self.assertEqual(self.sql("SELECT count(*) FROM conversation_handoff_events WHERE actor_user_id IS NULL"), "0")
+
+    def test_overdue_conversations_come_first_and_polling_marks_presence(self):
+        _, recent = self.waiting_widget_conversation()
+        self.assertEqual(self.sql("SELECT count(*) FROM staff_presence"), "0")
+        self.assertEqual(self.counts(self.agent_headers), {"waiting": 1, "mine": 0, "overdue": 0})
+        self.assertEqual(self.sql(f"SELECT count(*) FROM staff_presence WHERE user_id = '{self.agent}'"), "1")
+        self.sql(f"UPDATE conversations SET handoff_at = now() - interval '20 minutes' WHERE id = '{recent}'")
+        self.assertEqual(self.client.get(self.inbox + "/summary", headers=self.agent_headers).json()["overdue"], 1)
+        listed = self.client.get(self.inbox + "/conversations", headers=self.agent_headers).json()["items"]
+        self.assertEqual([(i["id"], i["handoff"]["overdue"]) for i in listed], [(recent, True)])
+        # The org's own threshold applies.
+        self.sql(f"INSERT INTO support_settings (org_id, overdue_minutes) VALUES ('{self.org}', 30)")
+        self.assertEqual(self.client.get(self.inbox + "/summary", headers=self.agent_headers).json()["overdue"], 0)
+
+    def summary(self, headers):
+        response = self.client.get(self.inbox + "/summary", headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def counts(self, headers):
+        return {k: v for k, v in self.summary(headers).items() if k != "alerts"}
+
+    def alerts(self, headers):
+        return {(a["kind"], a["conversation_id"]): a["key"] for a in self.summary(headers)["alerts"]}
+
+    def test_alerts_have_one_stable_key_per_event_and_carry_no_customer_text(self):
+        token, conversation = self.waiting_widget_conversation()
+        first = self.alerts(self.agent_headers)
+        self.assertEqual(list(first), [("waiting", conversation)])
+        self.assertEqual(self.alerts(self.agent_headers), first)  # the next poll is the same event
+        claimed = self.act(conversation, "claim", expected_revision=2)
+        self.assertEqual(claimed.status_code, 200, claimed.text)
+        self.assertEqual(self.alerts(self.agent_headers), {})  # its older messages are not announced
+        self.assertEqual(self.ask(token, "m2", "Secret order 55").json()["status"], "with_staff")
+        raw = self.client.get(self.inbox + "/summary", headers=self.agent_headers)
+        self.assertNotIn("Secret", raw.text)
+        second = self.alerts(self.agent_headers)
+        self.assertEqual(list(second), [("message", conversation)])
+        self.ask(token, "m3", "Still there?")
+        self.assertNotEqual(self.alerts(self.agent_headers), second)  # a new message is a new event
+        self.assertEqual(self.alerts(self.other_headers), {})  # another agent's conversation
+        self.assertEqual(self.alerts(self.headers), {})  # the owner sees it, but it is not assigned to them
+        released = self.act(conversation, "state", expected_revision=3, state="waiting_for_staff")
+        self.assertEqual(released.status_code, 200, released.text)
+        self.assertNotEqual(self.alerts(self.other_headers)[("waiting", conversation)], first[("waiting", conversation)])
+        self.sql(f"UPDATE conversations SET handoff_at = now() - interval '20 minutes' WHERE id = '{conversation}'")
+        self.assertEqual(set(self.alerts(self.agent_headers)), {("waiting", conversation), ("overdue", conversation)})
+        _, outsider, org, _ = self.account("outsider")
+        other = self.client.get(f"/api/v1/organizations/{org}/inbox/summary", headers={"Authorization": "Bearer " + outsider})
+        self.assertEqual(other.json()["alerts"], [])
+
+    def test_notification_preferences_are_personal(self):
+        path = self.inbox + "/preferences"
+        off, on = {"browser": False, "sound": False}, {"browser": True, "sound": False}
+        self.assertEqual(self.client.get(path, headers=self.agent_headers).json(), off)
+        self.assertEqual(self.client.put(path, headers=self.agent_headers, json=on).json(), on)
+        self.assertEqual(self.client.put(path, headers=self.agent_headers, json={**on, "sound": True}).status_code, 200)
+        self.assertEqual(self.client.get(path, headers=self.agent_headers).json(), {"browser": True, "sound": True})
+        self.assertEqual(self.client.get(path, headers=self.other_headers).json(), off)
+        self.assertEqual(self.client.put(path, headers=self.agent_headers, json={"browser": "yes", "sound": True}).status_code, 422)
+        _, headers = self.member("editor", "EDITOR")
+        self.assertEqual(self.client.put(path, headers=headers, json=on).status_code, 403)
 
     def test_owner_adds_members_by_email(self):
         members = f"/api/v1/organizations/{self.org}/members"

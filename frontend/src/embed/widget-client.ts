@@ -17,12 +17,18 @@ export type WidgetConfig = {
 }
 export type Source = { document_name: string; page: number | null }
 export type WidgetReply = {
-  conversation_id: string; message_id: string; status: 'answered' | 'answer_not_found' | 'handed_off' | 'with_staff'; answer: string; sources: Source[]
+  conversation_id: string; message_id: string; status: 'answered' | 'answer_not_found' | 'handed_off' | 'with_staff' | 'away'; answer: string; sources: Source[]
+  /** AQ-02: false under a greeting, which is not an answer. */
+  rateable: boolean
 }
 
 /** EXT-03.B: a staff reply in this visitor's conversation. */
 export type StaffMessage = { id: string; sequence: number; text: string }
 export type StaffUpdate = { handoff: 'bot' | 'waiting_for_staff' | 'staff' | 'closed'; messages: StaffMessage[] }
+
+/** EXT-07.A: the visitor's rating of one answer; reason and comment only explain a down rating. */
+export type FeedbackReason = 'wrong' | 'not_answered' | 'unclear' | 'other'
+export type Rating = { rating: 'up' } | { rating: 'down'; reason?: FeedbackReason; comment?: string }
 
 export class WidgetError extends Error {
   /** EXT-09.B: the public Turnstile site key, when the server asks for a bot check. */
@@ -44,14 +50,14 @@ function config(value: unknown): WidgetConfig {
 
 function reply(value: unknown): WidgetReply {
   const r = value as WidgetReply
-  if (!r || !UUID.test(r.conversation_id) || !UUID.test(r.message_id) || !['answered', 'answer_not_found', 'handed_off', 'with_staff'].includes(r.status) ||
+  if (!r || !UUID.test(r.conversation_id) || !UUID.test(r.message_id) || !['answered', 'answer_not_found', 'handed_off', 'with_staff', 'away'].includes(r.status) ||
       !text(r.answer, 200000) || !Array.isArray(r.sources) || r.sources.length > 50) throw new WidgetError(502, 'bad_response')
   const sources = r.sources.map(s => {
     if (!s || !text(s.document_name, 255, 1) || !(s.page === undefined || s.page === null || (Number.isInteger(s.page) && s.page > 0)))
       throw new WidgetError(502, 'bad_response')
     return { document_name: s.document_name, page: s.page ?? null }
   })
-  return { conversation_id: r.conversation_id, message_id: r.message_id, status: r.status, answer: r.answer, sources }
+  return { conversation_id: r.conversation_id, message_id: r.message_id, status: r.status, answer: r.answer, sources, rateable: r.rateable !== false }
 }
 
 export class WidgetClient {
@@ -128,6 +134,20 @@ export class WidgetClient {
       if (!(error instanceof WidgetError) || error.status !== 401) throw error
       if (!await this.refresh()) throw new WidgetError(401, 'session_ended')
       return reply(await this.#post('chat', body, signal, true))
+    }
+  }
+
+  /** EXT-07.A: save or change the rating of one answer in this conversation. Safe to repeat. */
+  async rate(messageId: string, value: Rating, signal?: AbortSignal): Promise<void> {
+    if (!UUID.test(messageId)) throw new WidgetError(422, 'invalid_request')
+    if (!this.#token) throw new WidgetError(401, 'session_ended')
+    const body = { message_id: messageId, ...value }
+    try {
+      await this.#post('feedback', body, signal, true)
+    } catch (error) {
+      if (!(error instanceof WidgetError) || error.status !== 401) throw error
+      if (!await this.refresh()) throw new WidgetError(401, 'session_ended')
+      await this.#post('feedback', body, signal, true)
     }
   }
 

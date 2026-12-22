@@ -343,6 +343,8 @@ def widget_reply(request_id, conversation_id, message_id, answer, *, citations):
             if name and key not in seen:
                 seen.add(key)
                 sources.append(item)
-    return {"status": 200, "headers": {"Cache-Control": "no-store"}, "body": {
-        "request_id": str(request_id), "conversation_id": str(conversation_id), "message_id": str(message_id),
-        "status": reply_status(answer), "answer": answer.answer, "sources": sources}}
+    body = {"request_id": str(request_id), "conversation_id": str(conversation_id), "message_id": str(message_id),
+            "status": reply_status(answer), "answer": answer.answer, "sources": sources}
+    if getattr(answer, "greeting", False):
+        body["rateable"] = False  # AQ-02: the bubble shows no 👍/👎 under a greeting
+    return {"status": 200, "headers": {"Cache-Control": "no-store"}, "body": body}

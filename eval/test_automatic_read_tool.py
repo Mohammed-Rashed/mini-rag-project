@@ -69,6 +69,7 @@ class AutomaticReadToolTests(ReadToolTests):
         self.assertEqual(history["messages"][0]["tool_results"],[])
         self.assertEqual(history["messages"][1]["tool_results"],value["tool_results"])
         self.assertEqual(history["messages"][1]["sources"],[])
+        self.assertEqual(self.sql("SELECT outcome FROM messages WHERE role='assistant'"),"tool")  # EXT-07.B
 
     def test_no_tool_decision_discards_ungrounded_text_and_uses_existing_rag(self):
         self.model.ainvoke_tools.side_effect=None

@@ -411,7 +411,7 @@ class RAGApiTests(DocumentFixture, unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json(), {"signal":"answer_generated","answer":"Friday","sources":[
             {"chunk_id":str(chunk),"text":"Library opens Friday.","file_name":"hours.pdf","page":1}]})
-        self.assertEqual(response.headers["x-prompt-version"],"rag-en-v3")
+        self.assertEqual(response.headers["x-prompt-version"],"rag-en-v4")
         self.assertEqual(response.headers["x-total-tokens"],"13")
         self.assertEqual(response.headers["cache-control"],"no-store")
         self.assertEqual(response.headers["x-structured-output"],"schema")
@@ -419,7 +419,7 @@ class RAGApiTests(DocumentFixture, unittest.TestCase):
         self.chat.ainvoke.return_value = AIMessage(content='{"answer":"المكتبة تفتح الجمعة","source_numbers":[1]}')
         arabic = self.post("المكتبة بتفتح امتى؟")
         self.assertEqual(arabic.status_code,200,arabic.text)
-        self.assertEqual(arabic.headers["x-prompt-version"],"rag-ar-v3")
+        self.assertEqual(arabic.headers["x-prompt-version"],"rag-ar-v4")
         self.assertEqual(arabic.json()["answer"],"المكتبة تفتح الجمعة")
         self.assertNotIn("private",str(arabic.json()))
         self.factory_class.assert_called_with(self.settings,max_retries=0)

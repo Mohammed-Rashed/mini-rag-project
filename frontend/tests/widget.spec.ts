@@ -9,7 +9,7 @@ const EMBED = 'http://127.0.0.1:5177'
 const TOKEN = `mr_ws_${'T'.repeat(43)}`
 const WIDGET = 'w_demoWidget01'
 
-type Options = { origin?: string; answer?: string; chatStatus?: number; identity?: boolean; handoff?: boolean; botCheck?: boolean }
+type Options = { origin?: string; answer?: string; chatStatus?: number; identity?: boolean; handoff?: boolean; botCheck?: boolean; feedbackFails?: number }
 async function widgetApi(page: Page, options: Options = {}) {
   const calls: { path: string; auth: string | null; body: any; origin: string | null }[] = []
   await page.route(`${EMBED}/api/v1/widget/**`, async (route: Route) => {
@@ -30,8 +30,14 @@ async function widgetApi(page: Page, options: Options = {}) {
       if (options.chatStatus) return route.fulfill({ status: options.chatStatus, json: { error: { code: 'rate_limited' } } })
       if (options.handoff) return route.fulfill({ json: { request_id: id(8), conversation_id: id(7), message_id: id(9), status: 'handed_off',
         answer: 'حوّلت محادثتك لفريق خدمة العملاء.', sources: [] } })
+      if (req.postDataJSON().message === 'السلام عليكم') return route.fulfill({ json: { request_id: id(8), conversation_id: id(7),
+        message_id: id(10), status: 'answered', answer: 'وعليكم السلام ورحمة الله وبركاته!', sources: [], rateable: false } })
       return route.fulfill({ json: { request_id: id(8), conversation_id: id(7), message_id: id(9), status: 'answered',
         answer: options.answer ?? 'خلال يومين.', sources: [{ document_name: 'shipping.pdf', page: 3 }] } })
+    }
+    if (path.endsWith('/feedback')) {
+      if (options.feedbackFails) { options.feedbackFails -= 1; return route.fulfill({ status: 503, json: { error: { code: 'unavailable' } } }) }
+      return route.fulfill({ json: { message_id: id(9), rating: req.postDataJSON().rating } })
     }
     if (path.endsWith('/messages')) return route.fulfill({ json: { handoff: 'staff',
       messages: Number(new URL(req.url()).searchParams.get('after')) < 3 ? [{ id: id(20), sequence: 3,
@@ -256,6 +262,7 @@ test('after a handoff the bubble shows the support team reply (EXT-03.B)', async
   expect(calls.some(c => c.path.endsWith('/messages'))).toBe(false)  // no polling before the handoff
   await expect(frame.locator('.bubble.staff')).toContainText('أهلاً، أنا منى من فريق الدعم', { timeout: 9000 })
   await expect(frame.locator('.bubble.staff .embed-tag')).toHaveText('فريق الدعم')
+  await expect(frame.locator('.embed-feedback')).toHaveCount(0)  // notices and staff replies are not rated
   const poll = calls.find(c => c.path.endsWith('/messages'))!
   expect(poll.auth).toBe(`Bearer ${TOKEN}`)
   await expect.poll(() => calls.filter(c => c.path.endsWith('/messages')).length, { timeout: 9000 }).toBeGreaterThan(1)
@@ -288,4 +295,50 @@ test('a failed bot check offers to try again instead of saying the chat is unava
   const frame = chat(page)
   await expect(frame.getByRole('alert')).toContainText('لم نتمكن من التحقق')
   await expect(frame.getByRole('button', { name: 'محادثة جديدة' })).toBeVisible()
+})
+
+test('a visitor rates an answer, explains a thumbs down and can change it (EXT-07.A)', async ({ page }) => {
+  const calls = await widgetApi(page, { feedbackFails: 1 })
+  const messages = await shop(page)
+  await launcher(page).click()
+  const frame = chat(page)
+  await expect(frame.getByText('أهلاً! كيف أساعدك؟')).toBeVisible()
+  await expect(frame.locator('.embed-feedback')).toHaveCount(0)  // the welcome message is not an answer
+  await frame.getByPlaceholder('اكتب سؤالك…').fill('كم مدة التوصيل؟')
+  await frame.getByPlaceholder('اكتب سؤالك…').press('Enter')
+  const up = frame.getByRole('button', { name: 'إجابة مفيدة', exact: true }), down = frame.getByRole('button', { name: 'إجابة غير مفيدة' })
+  await down.click()
+  await expect(frame.getByText('لم يُحفظ التقييم. حاول مرة أخرى.')).toBeVisible()
+  await expect(down).toHaveAttribute('aria-pressed', 'false')
+  await down.click()
+  await expect(down).toHaveAttribute('aria-pressed', 'true')
+  await frame.getByRole('button', { name: 'معلومة خاطئة' }).click()
+  await frame.getByLabel('أخبرنا بالمزيد (اختياري)').fill('  المدة أسبوع  ')
+  await frame.locator('.embed-feedback-send').click()
+  await expect(frame.getByText('شكرًا على رأيك.')).toBeVisible()
+  await expect(frame.locator('.embed-feedback form')).toHaveCount(0)
+  await up.click()
+  await expect(up).toHaveAttribute('aria-pressed', 'true')
+  const sent = calls.filter(c => c.path.endsWith('/feedback'))
+  expect(sent.map(c => c.body)).toEqual([{ message_id: id(9), rating: 'down' }, { message_id: id(9), rating: 'down' },
+    { message_id: id(9), rating: 'down', reason: 'wrong', comment: 'المدة أسبوع' }, { message_id: id(9), rating: 'up' }])
+  expect(sent.every(c => c.auth === `Bearer ${TOKEN}`)).toBe(true)
+  expect(messages.join()).not.toContain('المدة أسبوع')  // the host page never sees the comment
+  await expect(frame.getByPlaceholder('اكتب سؤالك…')).toBeEnabled()
+})
+
+test('a greeting gets a normal reply without rating buttons (AQ-02)', async ({ page }) => {
+  await widgetApi(page)
+  await shop(page)
+  await launcher(page).click()
+  const frame = chat(page), box = frame.getByPlaceholder('اكتب سؤالك…')
+  await box.fill('السلام عليكم')
+  await box.press('Enter')
+  await expect(frame.getByText('وعليكم السلام ورحمة الله وبركاته!')).toBeVisible()
+  await expect(frame.locator('.embed-feedback')).toHaveCount(0)
+  await expect(frame.locator('.embed-tag')).toHaveCount(0)
+  await box.fill('كم مدة التوصيل؟')
+  await box.press('Enter')
+  await expect(frame.getByText('خلال يومين.')).toBeVisible()
+  await expect(frame.locator('.embed-feedback')).toHaveCount(1)  // under the answer only
 })

@@ -12,9 +12,10 @@ from repositories.rag_repository import RAGRepository
 from services.api_key_service import authenticate_key, require_assistant_grant
 from services.assistant_settings import AssistantSettings
 from services.conversation_scope import ConversationScope, bind_conversation
-from services.conversation_service import ConversationService, HandoffActive
+from services.conversation_service import GREETING, ConversationService, HandoffActive
+from services.greetings import GreetingResult, greeting_reply
 from services.handoff import (UNANSWERED_LIMIT, WITH_STAFF, HandoffResult, asks_for_human, notice as handoff_notice,
-    transition as handoff_transition)
+    topic_reason, transition as handoff_transition)
 from services.rag_service import RAGService
 from services.usage_meter import UsageMeter
 from services.quota_service import QuotaError
@@ -255,16 +256,36 @@ class ChatService:
             await access.snapshot()
 
     async def _staff_owned(self,tenant,assistant,scope,access,body,usage_ticket,conversation_id,config,render):
-        """EXT-03.A: keep the customer's message for staff; the bot adds nothing and calls no model."""
-        result=HandoffResult(handoff_notice(config,"with_staff"),"with_staff")
+        """EXT-03.A: keep the customer's message for staff; the bot adds nothing and calls no model.
+
+        EXT-03.D: while still waiting and the team is closed or absent, repeat the away message at most once
+        per AWAY_REPEAT (decided under the conversation lock, so concurrent messages send it once)."""
+        from services.support_hours import away_message, reminder_due, utcnow
+        away=await away_message(self.sessions,tenant,config.language)
+        chosen={"result":HandoffResult(handoff_notice(config,"with_staff"),"with_staff")}
+        def on_locked(current,conversation):
+            now=utcnow()
+            if away and conversation.handoff_state=="waiting_for_staff" and reminder_due(conversation,now):
+                conversation.away_notified_at=now
+                chosen["result"]=HandoffResult(away,"away")
+        async def finalize(current,reply_id):
+            done=self._reply(usage_ticket,conversation_id,chosen["result"],render,False)
+            if done:
+                await done(current,reply_id)
         await self._pin_knowledge(access)
         async with self.sessions() as session:
             conversations=ConversationService(session,tenant,scope,self.settings)
             message_id=await conversations.append_user(conversation_id,assistant.id,body.message,
-                authorize=access.persist_guard,finalize=self._reply(usage_ticket,conversation_id,result,render,False))
+                authorize=access.persist_guard,finalize=finalize,on_locked=on_locked)
         if usage_ticket:
             usage_ticket.completed=True
-        return conversation_id,message_id,result
+        return conversation_id,message_id,chosen["result"]
+
+    async def _handoff_notice(self,tenant,config):
+        """EXT-03.D: the away message replaces "a staff member will reply soon" when nobody can reply now."""
+        from services.support_hours import away_message
+        away=await away_message(self.sessions,tenant,config.language)
+        return away or handoff_notice(config,"handed_off"), away is not None
 
     async def _answer(self,tenant,assistant,scope,access,body,usage_ticket,*,playground=False,render=None,public=False):
         async with self.sessions() as session:
@@ -282,11 +303,22 @@ class ChatService:
         handoff_reason=None
         if not playground and config.handoff and asks_for_human(body.message):
             handoff_reason="customer_request"  # no model call: the customer asked for a person
+        elif not playground and config.handoff:
+            # EXT-03.E: complaints, refunds and the org's own phrases also go to staff before any model call.
+            handoff_reason=topic_reason(body.message,config.handoff_topics,config.handoff_phrases)
         # Only public first turns may share an answer, and only within one API key or widget.
         answer_scope = (AnswerCacheScope(scope.channel, scope.integration_id, assistant.id, assistant.revision)
             if public and not playground and eligible(self.settings, self.cache, config, scope, history) else None)
-        result=HandoffResult(handoff_notice(config,"handed_off"),"handed_off") if handoff_reason else None
-        if result is not None:
+        result=None
+        away=False
+        if handoff_reason:
+            notice_text,away=await self._handoff_notice(tenant,config)
+            result=HandoffResult(notice_text,"handed_off")
+            await self._pin_knowledge(access)
+        # AQ-02: only a greeting, thanks or a goodbye. The Playground replies the same way, so owners can test it.
+        greeting=greeting_reply(body.message,config.language) if result is None else None
+        if greeting:
+            result=GreetingResult(greeting)
             await self._pin_knowledge(access)
         planner_usage=None
         stamp=usage_ticket.context["stamp"] if usage_ticket else {}
@@ -306,11 +338,16 @@ class ChatService:
                 result=replace(result,usage=combine_usage(planner_usage,result.usage),
                     generation_ms=result.generation_ms+planner_usage.get("_generation_ms",0))
         found=result.found
+        # EXT-07.B: recorded for the questions report. A fallback that the handoff notice replaces below is still
+        # a question the assistant could not answer.
+        outcome=("handoff" if handoff_reason else GREETING if greeting else "tool" if result.tool_results
+                 else "answered" if found else "not_found")
         if (handoff_reason is None and not playground and config.handoff and not found
                 and streak+1>=UNANSWERED_LIMIT):
             # Second unanswered turn in a row: the model's usage is kept, its fallback is replaced by the notice.
             handoff_reason="unanswered"
-            result=HandoffResult(handoff_notice(config,"handed_off"),"handed_off",usage=result.usage,
+            notice_text,away=await self._handoff_notice(tenant,config)
+            result=HandoffResult(notice_text,"handed_off",usage=result.usage,
                 retrieval_ms=result.retrieval_ms,generation_ms=result.generation_ms)
         def on_locked(current,conversation):
             if playground:
@@ -319,7 +356,10 @@ class ChatService:
                 handoff_transition(current,conversation,"bot","customer_returned")
             if handoff_reason:
                 handoff_transition(current,conversation,"waiting_for_staff",handoff_reason)
-            else:
+                if away:
+                    from services.support_hours import utcnow
+                    conversation.away_notified_at=utcnow()
+            elif not greeting:  # "thanks" between two unanswered questions neither adds to the count nor clears it
                 conversation.unanswered_streak=0 if found else conversation.unanswered_streak+1
         refs = [{"chunk_id":s.id, "text":s.text, "file_name":s.metadata["file_name"],
                  "page":s.metadata.get("display_page")} for s in result.sources]
@@ -329,7 +369,7 @@ class ChatService:
                 message_id = await conversations.append_turn(conversation_id, assistant.id, body.message, result.answer,
                     sources=refs,tool_results=result.tool_results, expected_sequence=sequence,
                     authorize=access.persist_guard,finalize=self._reply(usage_ticket,conversation_id,result,render,playground),
-                    require_bot=not playground,on_locked=on_locked)
+                    require_bot=not playground,on_locked=on_locked,outcome=outcome)
         except HandoffActive:
             # Staff took over during generation: drop the late reply, keep the message and the incurred usage.
             return await self._staff_owned(tenant,assistant,scope,access,body,usage_ticket,conversation_id,config,render)

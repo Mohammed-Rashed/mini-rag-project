@@ -76,7 +76,7 @@ class ScopedEvaluationTests(unittest.TestCase):
     def test_errors_stay_in_denominator_and_revisions_match_across_locales(self):
         case = self.dataset["cases"][0]
         rows = [{**case, **score_answer(case, {"status": status, **self.response(case)}),
-                 "prompt_version": version} for status, version in ((200, "rag-en-v3"), (500, "rag-ar-v3"))]
+                 "prompt_version": version} for status, version in ((200, "rag-en-v4"), (500, "rag-ar-v4"))]
         result = summarize(rows)
         self.assertEqual(result["overall_success_proxy"], .5)
         self.assertFalse(result["mixed_prompt_revisions"])
@@ -138,7 +138,7 @@ class ScopedEvaluationTests(unittest.TestCase):
                 value["sources"][0]["file_name"] = "private.txt"
                 value["sources"][0]["text"] = "private excerpt"
                 value["answer"] = "private answer"
-            return httpx.Response(200, json=value, headers={"X-Prompt-Version": f"rag-{case['lang']}-v3",
+            return httpx.Response(200, json=value, headers={"X-Prompt-Version": f"rag-{case['lang']}-v4",
                 "Server-Timing": "retrieval;dur=1.5, generation;dur=2", "X-Total-Tokens": "12"})
         with tempfile.TemporaryDirectory() as directory, self.client(handler) as client:
             args = SimpleNamespace(output=directory, config_label="mock-only", limit=None, top_k=3,

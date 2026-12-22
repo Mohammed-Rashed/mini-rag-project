@@ -47,6 +47,28 @@ PATTERNS = [
 ]
 
 
+# EXT-03.E topics. A refund needs an intent ("I want to return this", "رجعولي فلوسي"): asking about the
+# return policy is answered by the assistant from the documents.
+_AR_OBJECT = r"(المنتج|الطلب|الاوردر|اوردر|الحاجه|الحاجات|القطعه|الجهاز|الشحنه|المبلغ|فلوسي|الفلوس|الموبايل|ده|دي|دا)"
+# "ممكن ارجع المنتج بعد 14 يوم؟" asks about the policy; "عايز ارجع المنتج بعد ما جربته" is an intent.
+_AR_POLICY = r"(?!.*(سياسه|شروط|اعرف))(?!.*ممكن.*(بعد|خلال|كام))"
+TOPICS = {
+    "complaint": [
+        re.compile(r"(شكوي|شكاوي|اشتكي|بشتكي|هشتكي|اشتكيت|عايز اشتكي|اقدم شكوي|تقديم شكوي)"),
+        re.compile(r"\b(complaint|complain|complaining)\b"),
+    ],
+    "refund": [
+        re.compile(rf"^{_AR_POLICY}.*{_AR_WANT}\s+(ا)?(استرجع|استرد|ارجع|ارجّع|ابدل|استبدل|ترجيع|استرجاع|استرداد|ارجاع|استبدال)\s+{_AR_OBJECT}"),
+        re.compile(r"(رجعولي|رجعلي|رجعوا لي|ترجعولي|ترجعوا لي|رجعو لي)\s+(فلوسي|الفلوس|المبلغ)"),
+        re.compile(rf"{_AR_WANT}\s+(فلوسي|استرداد فلوسي|استرجاع فلوسي)"),
+        re.compile(r"\b(i want|i'd like|i would like|i need|can i get|can i have|give me)\s+(a\s+)?refund\b"),
+        re.compile(r"\brefund\s+(me|my)\b"),
+        re.compile(r"\b(i want|i'd like|i would like|i need)\s+to\s+(return|exchange)\s+(it|this|my|the)\b"),
+        re.compile(r"\bmy money back\b"),
+    ],
+}
+
+
 def normalize(value):
     value = unicodedata.normalize("NFKC", value or "").lower()
     return " ".join(_MARKS.sub("", value).translate(_ALEF).split())
@@ -55,6 +77,20 @@ def normalize(value):
 def asks_for_human(message):
     text = normalize(message)[:1000]
     return any(pattern.search(text) for pattern in PATTERNS)
+
+
+def topic_reason(message, topics=(), phrases=()):
+    """EXT-03.E: `topic:complaint`, `topic:refund` or `topic:custom` when the message matches, else None."""
+    text = normalize(message)[:1000]
+    for topic in ("complaint", "refund"):
+        if topic in topics and any(pattern.search(text) for pattern in TOPICS[topic]):
+            return "topic:" + topic
+    padded = f" {text} "
+    for phrase in phrases:
+        wanted = normalize(phrase)
+        if wanted and f" {wanted} " in padded:
+            return "topic:custom"
+    return None
 
 
 def notice(settings, kind):
@@ -66,7 +102,9 @@ def notice(settings, kind):
 class HandoffResult:
     """Shaped like RAGResult so the existing renderers and ledger finish it; no model call, no sources."""
     answer: str
-    handoff: str  # "handed_off": this turn moved the chat to staff; "with_staff": the bot stays silent
+    # "handed_off": this turn moved the chat to staff; "with_staff": the bot stays silent;
+    # "away" (EXT-03.D): still waiting and nobody can reply now, so the away message is sent (WhatsApp too).
+    handoff: str
     found: bool = True
     sources: list = field(default_factory=list)
     prompt_version: str = "handoff-v1"

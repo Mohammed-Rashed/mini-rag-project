@@ -7,9 +7,13 @@ const me = id(9)
 const message = (sequence: number, role: string, text: string) => ({ id: id(100 + sequence), sequence, role, text, status: 'COMPLETED',
   created_at: '2026-12-21T10:00:00Z', sources: [], tool_results: [], author_user_id: role === 'staff' ? me : null })
 
-async function setup(page: Page, role: 'AGENT' | 'OWNER') {
+async function setup(page: Page, role: 'AGENT' | 'OWNER', overdue = false) {
   const state = { handoff: { state: 'waiting_for_staff', revision: 2, reason: 'customer_request', at: '2026-12-21T10:00:00Z',
-    assigned_user_id: null as string | null, assigned_to_me: false },
+    assigned_user_id: null as string | null, assigned_to_me: false, overdue },
+    support: { revision: 0, hours_enabled: false, timezone: 'UTC', weekly: {} as Record<string, unknown>, away_message_ar: null,
+      away_message_en: null as string | null, overdue_minutes: 15, open_now: true,
+      default_away_message: { ar: 'الفريق مش متاح دلوقتي', en: 'Our team is away' } },
+    preferences: { browser: false, sound: false }, alerts: [] as { key: string; kind: string; conversation_id: string }[],
     messages: [message(1, 'user', 'عايز أكلم موظف'), message(2, 'assistant', 'حوّلت محادثتك لفريق خدمة العملاء.')] }
   const writes: { path: string; body: any }[] = []
   const conversation = () => ({ id: id(7), assistant_id: id(4), assistant_name: 'Support', assistant_status: 'PUBLISHED',
@@ -20,7 +24,19 @@ async function setup(page: Page, role: 'AGENT' | 'OWNER') {
     if (path.endsWith('/auth/refresh')) return route.fulfill({ status: 401, json: {} })
     if (path.endsWith('/auth/login')) return route.fulfill({ json: { access_token: 'a'.repeat(43), token_type: 'bearer', expires_in: 900 } })
     if (path.endsWith('/me')) return route.fulfill({ json: { id: me, email: 'mona@example.test', memberships: [{ ...org, role }] } })
-    if (path.endsWith('/inbox/summary')) return route.fulfill({ json: { waiting: state.handoff.state === 'waiting_for_staff' ? 1 : 0, mine: 0 } })
+    if (path.endsWith('/inbox/summary')) return route.fulfill({ json: { waiting: state.handoff.state === 'waiting_for_staff' ? 1 : 0, mine: 0, alerts: state.alerts } })
+    if (path.endsWith('/inbox/preferences')) {
+      if (req.method() === 'PUT') { state.preferences = req.postDataJSON(); writes.push({ path: 'preferences', body: state.preferences }) }
+      return route.fulfill({ json: state.preferences })
+    }
+    if (path.endsWith('/support-settings') && req.method() === 'GET') return route.fulfill({ json: state.support })
+    if (path.endsWith('/support-settings') && req.method() === 'PUT') {
+      const body = req.postDataJSON(); writes.push({ path: 'support', body })
+      if (body.expected_revision !== state.support.revision) return route.fulfill({ status: 409, json: {} })
+      const { expected_revision: _, ...rest } = body
+      Object.assign(state.support, rest, { revision: state.support.revision + 1, open_now: !rest.hours_enabled })
+      return route.fulfill({ json: state.support })
+    }
     if (path.endsWith('/members')) return route.fulfill({ json: [{ id: me, email: 'mona@example.test', role: 'OWNER' },
       { id: id(10), email: 'ali@example.test', role: 'AGENT' }, { id: id(11), email: 'editor@example.test', role: 'EDITOR' }] })
     if (path.endsWith('/inbox/conversations')) {
@@ -82,4 +98,91 @@ test('owner assigns to staff members only and a stale revision reloads with a cl
   await expect(page.getByRole('alert')).toContainText('This conversation changed')
   await page.getByRole('button', { name: 'Take over' }).click()
   await expect(page.getByRole('button', { name: 'Close conversation' })).toBeVisible()
+})
+
+test('overdue conversations are marked and the owner sets working hours and the away message (EXT-03.D)', async ({ page }) => {
+  const { writes, state } = await setup(page, 'OWNER', true)
+  await page.getByRole('button', { name: /Inbox/ }).click()
+  const row = page.getByRole('button', { name: /Website visitor/ })
+  await expect(row.locator('.overdue-tag')).toHaveText('Overdue')
+  await expect(row).toContainText(/waiting \d+ h/)
+  await page.getByRole('button', { name: 'Working hours & away message' }).click()
+  const panel = page.getByRole('form', { name: 'Working hours' })
+  await expect(panel.getByRole('status').first()).toHaveText('Open now')
+  await expect(panel.getByLabel('Away message (English)')).toHaveAttribute('placeholder', 'Our team is away')
+  await panel.getByLabel('Use working hours', { exact: false }).check()
+  await panel.getByLabel('Time zone').selectOption('Africa/Cairo')
+  await panel.getByLabel('Saturday').check()
+  await panel.getByLabel('Saturday from').fill('10:00')
+  await panel.getByLabel('Saturday to').fill('09:00')
+  await panel.getByRole('button', { name: 'Save working hours' }).click()
+  await expect(panel.getByRole('alert')).toContainText('closing time after its opening time')
+  expect(writes.filter(w => w.path === 'support')).toHaveLength(0)
+  await panel.getByLabel('Saturday to').fill('00:00')  // midnight
+  await panel.getByLabel('Away message (English)').fill('  Back at 10 tomorrow  ')
+  await panel.getByLabel('Mark a waiting conversation as overdue after', { exact: false }).fill('30')
+  await panel.getByRole('button', { name: 'Save working hours' }).click()
+  await expect(panel.getByText('Working hours saved.')).toBeVisible()
+  await expect(panel.getByRole('status').first()).toHaveText('Closed now')
+  expect(writes.at(-1)!.body).toEqual({ expected_revision: 0, hours_enabled: true, timezone: 'Africa/Cairo',
+    weekly: { sat: [{ open: '10:00', close: '24:00' }] }, away_message_ar: null, away_message_en: 'Back at 10 tomorrow',
+    overdue_minutes: 30 })
+  expect(state.support.revision).toBe(1)
+})
+
+test('support agents do not see the working hours settings', async ({ page }) => {
+  await setup(page, 'AGENT')
+  await page.getByRole('button', { name: /Inbox/ }).click()
+  await expect(page.getByRole('button', { name: /Website visitor/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Working hours & away message' })).toHaveCount(0)
+})
+
+/** Records notifications instead of showing them; `answer` is what the visitor picks in the permission prompt. */
+async function fakeNotifications(page: Page, answer: 'granted' | 'denied') {
+  await page.clock.install()
+  await page.addInitScript(result => {
+    const shown: any[] = []
+    class Fake {
+      static permission = 'default'
+      static requestPermission = async () => (Fake.permission = result)
+      onclick: null | (() => void) = null
+      constructor(public title: string, public options: any) { shown.push(this) }
+      close() {}
+    }
+    Object.assign(window, { Notification: Fake, shown })
+  }, answer)
+}
+
+test('staff turn on browser alerts: one per event, no customer text, and a click opens the conversation (EXT-03.F)', async ({ page }) => {
+  await fakeNotifications(page, 'granted')
+  const { state, writes } = await setup(page, 'AGENT')
+  await expect(page).toHaveTitle(/^\(1\) Sanad Connect/)
+  await page.getByRole('button', { name: /Inbox/ }).click()
+  await page.getByLabel('Browser notifications').click()
+  await expect(page.getByLabel('Browser notifications')).toBeChecked()
+  expect(writes).toEqual([{ path: 'preferences', body: { browser: true, sound: false } }])
+  const poll = async () => {
+    const answered = page.waitForResponse(r => r.url().endsWith('/inbox/summary'))
+    await page.clock.runFor(20_000); await answered
+  }
+  const titles = () => page.evaluate(() => (window as any).shown.map((n: any) => `${n.title} | ${n.options.body}`))
+  state.alerts = [{ key: `waiting:${id(7)}:1`, kind: 'waiting', conversation_id: id(7) }]
+  await poll()
+  await expect.poll(titles).toEqual(['New conversation waiting for staff | Open the inbox to see it.'])
+  await poll(); await poll()
+  expect(await titles()).toHaveLength(1)
+  await page.getByRole('button', { name: 'Workspace', exact: true }).click()
+  await page.evaluate(() => (window as any).shown[0].onclick())
+  await expect(page.getByRole('button', { name: 'Take over' })).toBeVisible()
+  expect(await page.evaluate(() => Object.keys(localStorage).filter(k => k !== 'sanad.locale'))).toEqual([])
+})
+
+test('a refused notification permission saves nothing and explains what to do', async ({ page }) => {
+  await fakeNotifications(page, 'denied')
+  const { writes } = await setup(page, 'AGENT')
+  await page.getByRole('button', { name: /Inbox/ }).click()
+  await page.getByLabel('Browser notifications').click()
+  await expect(page.getByText('Notifications are blocked for this site.', { exact: false })).toBeVisible()
+  await expect(page.getByLabel('Browser notifications')).not.toBeChecked()
+  expect(writes).toEqual([])
 })

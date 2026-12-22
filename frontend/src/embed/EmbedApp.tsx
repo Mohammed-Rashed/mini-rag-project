@@ -5,6 +5,7 @@ import type { EmbedLabels } from './embed-copy'
 import { identityMessage, isInit, widgetIdFrom } from './handshake'
 import { WidgetClient, WidgetError } from './widget-client'
 import { solveBotCheck } from './turnstile'
+import { AnswerFeedback } from './AnswerFeedback'
 import type { StaffUpdate, WidgetConfig, WidgetReply } from './widget-client'
 
 /** A visitor turn, or (EXT-03.B) a staff reply that arrived while the chat was with the support team. */
@@ -176,7 +177,7 @@ export function EmbedApp() {
     try {
       const reply = await current.chat(turn.question, turn.id)
       setTurns(rows => rows.map(row => row.id === turn.id ? { ...row, reply } : row))
-      if (reply.status === 'handed_off' || reply.status === 'with_staff') setHandoff(h => h === 'staff' ? h : 'waiting_for_staff')
+      if (reply.status === 'handed_off' || reply.status === 'with_staff' || reply.status === 'away') setHandoff(h => h === 'staff' ? h : 'waiting_for_staff')
     } catch (failure) {
       setTurns(rows => rows.map(row => row.id === turn.id ? { ...row, failed: true } : row))
       setError(problem(failure, t))
@@ -221,12 +222,14 @@ export function EmbedApp() {
           {turn.reply && <div className="bubble bot">
             <span className="sr-only">{t.assistant}: </span>
             {turn.reply.status === 'answer_not_found' && <span className="embed-tag">{t.notFound}</span>}
-            {(turn.reply.status === 'handed_off' || turn.reply.status === 'with_staff') && <span className="embed-tag">{t.withStaff}</span>}
+            {(turn.reply.status === 'handed_off' || turn.reply.status === 'with_staff' || turn.reply.status === 'away') && <span className="embed-tag">{t.withStaff}</span>}
             <p dir="auto">{turn.reply.answer}</p>
             {turn.reply.sources.length > 0 && <ul className="embed-sources" aria-label={t.sources}>
               {turn.reply.sources.map((s, i) => <li key={i} dir="auto">{s.document_name}{s.page !== null ? ` · ${t.page} ${s.page}` : ''}</li>)}
             </ul>}
           </div>}
+          {(turn.reply?.status === 'answered' || turn.reply?.status === 'answer_not_found') && turn.reply.rateable && phase === 'ready' &&
+            <AnswerFeedback t={t} save={value => client.current!.rate(turn.reply!.message_id, value)} />}
         </li>)}
         {busy && <li className="bubble bot typing" role="status"><span className="sr-only">{t.typing}</span><i /><i /><i /></li>}
       </ol>}

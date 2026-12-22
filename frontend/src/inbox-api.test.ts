@@ -19,7 +19,9 @@ async function fixture() {
 it('reads the queue and summary and rejects malformed handoff data', async () => {
   const { api, transport } = await fixture()
   transport.mockResolvedValueOnce(json({ waiting: 2, mine: 1 }))
-  expect(await api.summary()).toEqual({ waiting: 2, mine: 1 })
+  expect(await api.summary()).toEqual({ waiting: 2, mine: 1, overdue: 0, alerts: [] })  // older servers send no overdue count
+  transport.mockResolvedValueOnce(json({ waiting: 2, mine: 1, overdue: 1 }))
+  expect(await api.summary()).toEqual({ waiting: 2, mine: 1, overdue: 1, alerts: [] })
   transport.mockResolvedValueOnce(json({ items: [item], page: 1, page_size: 50, total: 1, total_pages: 1 }))
   const items = await api.list('waiting_for_staff')
   expect(items[0].handoff.reason).toBe('customer_request')

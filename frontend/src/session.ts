@@ -65,7 +65,7 @@ export class DashboardSession {
       const detail = value?.detail
       // Only known machine codes are kept; server text is never shown to users.
       const envelope = value?.error?.code
-      const code = ['invalid_file', 'ocr_required', 'unsupported_file_type', 'invalid_filename', 'file_too_large'].includes(detail) ? detail
+      const code = ['invalid_file', 'ocr_required', 'unsupported_file_type', 'invalid_filename', 'file_too_large', 'report_timeout'].includes(detail) ? detail
         : typeof envelope === 'string' && ERROR_CODES.has(envelope) ? envelope : ''
       throw new ApiError(response.status, code)
     }

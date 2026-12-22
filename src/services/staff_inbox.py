@@ -6,19 +6,22 @@ the assignee must be a current OWNER/ADMIN/AGENT member. Reads use the org-wide 
 write runs under the conversation's own actor scope (the dedicated staff-write path), so actor RLS is never
 relaxed and no same-org user can rewrite messages: staff only append new `staff` messages.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import case, func, or_, select, text
+from sqlalchemy.dialects.postgresql import insert
 
 from db.tenant import bind_tenant
-from models.relational import Conversation, Membership, Message, WhatsAppContact, WhatsAppNumber, WhatsAppTurn
+from models.relational import (Conversation, Membership, Message, StaffPreference, WhatsAppContact, WhatsAppNumber,
+    WhatsAppTurn)
 from services.auth import Role
 from services.handoff import WITH_STAFF, transition
 
 STAFF_ROLES = ("OWNER", "ADMIN", "AGENT")
 REPLY_CHANNELS = ("widget", "whatsapp")  # channels a staff reply can reach; API integrators poll nothing yet
 MAX_REPLY = 2000
+MAX_ALERTS = 50  # per kind and poll
 
 
 def is_manager(tenant):
@@ -69,6 +72,15 @@ async def locate(session, tenant, conversation_id):
     return value
 
 
+def overdue_clause(cutoff):
+    """EXT-03.D: waiting for staff longer than the org's threshold (no staff has taken it yet)."""
+    return (Conversation.handoff_state == "waiting_for_staff") & (Conversation.handoff_at <= cutoff)
+
+
+def is_overdue(value, cutoff):
+    return value.handoff_state == "waiting_for_staff" and value.handoff_at is not None and value.handoff_at <= cutoff
+
+
 def expect(value, revision):
     if value.handoff_revision != revision:
         raise HTTPException(409, "Conversation handoff changed; reload before retrying")
@@ -90,26 +102,73 @@ class StaffInbox:
             raise HTTPException(422, "Unknown handoff state")
         await read_scope(self.session, self.tenant)
         history = HistoryService(self.session, self.tenant)
+        from services.support_hours import load, overdue_minutes
         query = history._query().where(visible_to(self.tenant),
             Conversation.handoff_state.in_((state,) if state else WITH_STAFF))
         total = await self.session.scalar(select(func.count()).select_from(
             query.with_only_columns(Conversation.id).subquery()))
-        # Oldest waiting first: the queue is served in order.
-        rows = (await self.session.execute(query.order_by(Conversation.handoff_at.asc().nulls_last(), Conversation.id)
-            .offset((page - 1) * size).limit(size))).all()
-        items = [{**history._item(row), "handoff": handoff_view(row[0], self.tenant)} for row in rows]
+        now = await self.session.scalar(select(func.now()))
+        cutoff = now - timedelta(minutes=overdue_minutes(await load(self.session, self.tenant.org_id)))
+        overdue = overdue_clause(cutoff)
+        # EXT-03.D: overdue first, then oldest waiting first: the queue is served in order.
+        rows = (await self.session.execute(query.order_by(case((overdue, 0), else_=1),
+            Conversation.handoff_at.asc().nulls_last(), Conversation.id).offset((page - 1) * size).limit(size))).all()
+        items = [{**history._item(row), "handoff": {**handoff_view(row[0], self.tenant),
+                  "overdue": is_overdue(row[0], cutoff)}} for row in rows]
         await self.session.rollback()
         return items, total
 
     async def summary(self):
+        from services.support_hours import load, mark_present, overdue_minutes
+        # EXT-03.D: the dashboard polls this, so it also says "a staff member is here" for the away message.
+        await mark_present(self.session, self.tenant)
         await read_scope(self.session, self.tenant)
         base = select(func.count()).select_from(Conversation).where(Conversation.org_id == self.tenant.org_id,
                                                                      visible_to(self.tenant))
         waiting = await self.session.scalar(base.where(Conversation.handoff_state == "waiting_for_staff"))
         mine = await self.session.scalar(base.where(Conversation.handoff_state == "staff",
                                                      Conversation.assigned_user_id == self.tenant.user_id))
+        now = await self.session.scalar(select(func.now()))
+        cutoff = now - timedelta(minutes=overdue_minutes(await load(self.session, self.tenant.org_id)))
+        overdue = await self.session.scalar(base.where(overdue_clause(cutoff)))
+        alerts = await self.alerts(cutoff)
         await self.session.rollback()
-        return {"waiting": waiting, "mine": mine}
+        return {"waiting": waiting, "mine": mine, "overdue": overdue, "alerts": alerts}
+
+    async def alerts(self, cutoff):
+        """EXT-03.F: current events with a stable key, so a client alerts once per event, not once per poll.
+        IDs only: customer text never leaves the inbox through a notification."""
+        scope = (Conversation.org_id == self.tenant.org_id, visible_to(self.tenant), Conversation.handoff_at.is_not(None))
+        async def queued(kind, *clauses):
+            rows = await self.session.execute(select(Conversation.id, Conversation.handoff_at).where(*scope, *clauses)
+                .order_by(Conversation.handoff_at.desc(), Conversation.id).limit(MAX_ALERTS))
+            return [{"key": f"{kind}:{id}:{int(at.timestamp() * 1000)}", "kind": kind, "conversation_id": id}
+                    for id, at in rows]
+        result = await queued("waiting", Conversation.handoff_state == "waiting_for_staff")
+        result += await queued("overdue", overdue_clause(cutoff))
+        # Only messages after the last state change: claiming a conversation does not announce its old messages.
+        latest = func.max(Message.sequence)
+        rows = await self.session.execute(select(Conversation.id, latest).join(Message,
+            (Message.org_id == Conversation.org_id) & (Message.conversation_id == Conversation.id)).where(*scope,
+                Conversation.handoff_state.in_(WITH_STAFF), Conversation.assigned_user_id == self.tenant.user_id,
+                Message.role == "user", Message.created_at > Conversation.handoff_at)
+            .group_by(Conversation.id).order_by(func.max(Message.created_at).desc(), Conversation.id).limit(MAX_ALERTS))
+        return result + [{"key": f"message:{id}:{sequence}", "kind": "message", "conversation_id": id}
+                         for id, sequence in rows]
+
+    async def preferences(self):
+        await bind_tenant(self.session, self.tenant)
+        row = await self.session.scalar(select(StaffPreference).where(StaffPreference.org_id == self.tenant.org_id,
+                                                                      StaffPreference.user_id == self.tenant.user_id))
+        return {"browser": bool(row and row.notify_browser), "sound": bool(row and row.notify_sound)}
+
+    async def save_preferences(self, browser, sound):
+        await bind_tenant(self.session, self.tenant)
+        values = {"notify_browser": browser, "notify_sound": sound, "updated_at": func.now()}
+        await self.session.execute(insert(StaffPreference).values(org_id=self.tenant.org_id,
+            user_id=self.tenant.user_id, **values).on_conflict_do_update(index_elements=["org_id", "user_id"], set_=values))
+        await self.session.commit()
+        return {"browser": browser, "sound": sound}
 
     async def detail(self, conversation_id, after, size):
         from services.history_service import HistoryService

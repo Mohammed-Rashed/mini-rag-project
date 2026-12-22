@@ -4,7 +4,9 @@ import type { Page } from './knowledge-api'
 import { readToolEvidence } from './tool-evidence'
 import type { ToolEvidence } from './tool-evidence'
 
-export type AssistantSettings = { language:'en'|'ar'; tone:'professional'|'friendly'|'concise'; fallback:string; top_k:number; score_threshold:number|null; answer_cache?:boolean; handoff?:boolean }
+export type AssistantSettings = { language:'en'|'ar'; tone:'professional'|'friendly'|'concise'; fallback:string; top_k:number; score_threshold:number|null; answer_cache?:boolean; handoff?:boolean
+  /** EXT-03.E: hand off complaints/refund intents and the org's own phrases (plain text). */
+  handoff_topics?:('complaint'|'refund')[]; handoff_phrases?:string[] }
 export type Assistant = { id:string; org_id:string; kb_id:string; name:string; public_id:string; status:'DRAFT'|'PUBLISHED'; revision:number; settings:AssistantSettings }
 export type Source = { chunk_id:string; text:string; document_name:string; page:number|null }
 export type Reply = { request_id:string; conversation_id:string; message_id:string; status:'answered'|'answer_not_found'; answer:string; sources:Source[];tool_results?:ToolEvidence[];
@@ -20,7 +22,9 @@ function decode(value:unknown,orgId:string):Assistant {
       !['DRAFT','PUBLISHED'].includes(a.status) || !count(a.revision) || a.revision<1 || !s ||
       !['en','ar'].includes(s.language) || !['professional','friendly','concise'].includes(s.tone) || !text(s.fallback) ||
       !count(s.top_k) || s.top_k<1 || s.top_k>100 || !(s.score_threshold===null || typeof s.score_threshold==='number' && Number.isFinite(s.score_threshold) && Math.abs(s.score_threshold)<=1) ||
-      !(s.answer_cache===undefined || typeof s.answer_cache==='boolean') || !(s.handoff===undefined || typeof s.handoff==='boolean')) throw new ApiError(502)
+      !(s.answer_cache===undefined || typeof s.answer_cache==='boolean') || !(s.handoff===undefined || typeof s.handoff==='boolean') ||
+      !(s.handoff_topics===undefined || Array.isArray(s.handoff_topics) && s.handoff_topics.length<=2 && s.handoff_topics.every(v=>v==='complaint'||v==='refund')) ||
+      !(s.handoff_phrases===undefined || Array.isArray(s.handoff_phrases) && s.handoff_phrases.length<=20 && s.handoff_phrases.every(v=>typeof v==='string' && v.length<=80))) throw new ApiError(502)
   return a
 }
 function reply(value:unknown):Reply {

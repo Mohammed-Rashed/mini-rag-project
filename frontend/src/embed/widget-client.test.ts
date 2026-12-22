@@ -169,3 +169,41 @@ it('sends a bot proof when given and reads the public site key from a bot-check 
   await expect(client.open(undefined, 'has space')).rejects.toMatchObject({ code: 'bot_check_failed' })
   client.end()
 })
+
+it('accepts the away notice sent while a conversation waits for staff (EXT-03.D)', async () => {
+  const away = { ...answer, status: 'away', answer: 'Our team is away; we will reply here.', sources: [] }
+  const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(session()).mockResolvedValueOnce(json(away))
+    .mockResolvedValueOnce(json({ ...answer, status: 'sleeping' }))
+  const client = new WidgetClient('w_demo01', 'https://a.com', transport)
+  await client.open()
+  expect(await client.chat('still there?', 'm-1')).toMatchObject({ status: 'away', answer: away.answer })
+  await expect(client.chat('again', 'm-2')).rejects.toMatchObject({ status: 502 })
+  client.end()
+})
+
+it('knows which replies can be rated: every answer except a greeting (AQ-02)', async () => {
+  const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(session()).mockResolvedValueOnce(json(answer))
+    .mockResolvedValueOnce(json({ ...answer, answer: 'Hello! How can I help you?', sources: [], rateable: false }))
+  const client = new WidgetClient('w_demo01', 'https://a.com', transport)
+  await client.open()
+  expect(await client.chat('q', 'm-1')).toMatchObject({ status: 'answered', rateable: true })
+  expect(await client.chat('hi', 'm-2')).toMatchObject({ status: 'answered', rateable: false })
+  client.end()
+})
+
+it('rates one answer with the session token, renewing once after a 401 (EXT-07.A)', async () => {
+  const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(session(token('a')))
+    .mockResolvedValueOnce(json({ error: { code: 'session_expired' } }, 401))
+    .mockResolvedValueOnce(json({ session_token: token('b'), expires_in: 900, conversation_id: conv }))
+    .mockResolvedValueOnce(json({ message_id: msg, rating: 'down' }))
+  const client = new WidgetClient('w_demo01', 'https://a.com', transport)
+  await expect(client.rate(msg, { rating: 'up' })).rejects.toMatchObject({ status: 401 })
+  await client.open()
+  await expect(client.rate('../chat', { rating: 'up' })).rejects.toMatchObject({ status: 422 })
+  await client.rate(msg, { rating: 'down', reason: 'unclear' })
+  const [url, init] = transport.mock.calls[3]
+  expect(url).toBe('/api/v1/widget/feedback')
+  expect((init!.headers as Record<string, string>).Authorization).toBe(`Bearer ${token('b')}`)
+  expect(JSON.parse(init!.body as string)).toEqual({ message_id: msg, rating: 'down', reason: 'unclear' })
+  client.end()
+})

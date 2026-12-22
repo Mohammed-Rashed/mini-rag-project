@@ -57,6 +57,18 @@ class ChatSchemaTests(unittest.TestCase):
         self.assertNotIn("$private fallback", system)
         self.assertEqual(templates.get("rag", "not_found"), "$private fallback")
 
+    def test_personal_requests_never_answered_from_other_peoples_records(self):
+        # Answer quality: "Where is my order?" must not be answered from another customer's ticket.
+        for language, own, privacy in (("en", "Where is my order?", "personal data of other people"),
+                                       ("ar", "فين طلبي؟", "البيانات الشخصية لأشخاص آخرين")):
+            with self.subTest(language=language):
+                templates = AssistantTemplates(AssistantSettings(language=language, tone="friendly", fallback="x"))
+                system = templates.get("rag", "service_system_prompt")
+                self.assertIn(own, system)
+                self.assertIn(privacy, system)
+                self.assertIn('{"answer": null, "source_numbers": []}', system.split(own, 1)[1])
+                self.assertEqual(templates.get("rag", "SERVICE_PROMPT_VERSION"), f"assistant-rag-{language}-v2")
+
 
 @unittest.skipUnless(os.getenv("MR22_INTEGRATION") == "1", "requires disposable PostgreSQL")
 class ChatTests(DocumentFixture, unittest.TestCase):
@@ -243,7 +255,7 @@ class ChatTests(DocumentFixture, unittest.TestCase):
         system = self.model.ainvoke.call_args.args[0][0].content
         self.assertIn("Respond in Arabic", system)
         self.assertIn("concise tone", system)
-        self.assertEqual(response.headers["x-prompt-version"], "assistant-rag-ar-v1")
+        self.assertEqual(response.headers["x-prompt-version"], "assistant-rag-ar-v2")
         changed = self.client.patch(self.assistants_path + "/" + value["id"], headers=self.headers,
             json={"expected_revision":2,"settings":{"score_threshold":.99},"status":"PUBLISHED"})
         self.assertEqual(changed.status_code, 200, changed.text)

@@ -12,6 +12,7 @@ from sqlalchemy import func, select, text
 from db.tenant import bind_tenant
 from models.relational import ApiKey, Assistant, Conversation, Message, WidgetSession
 from services.auth import Role
+from services.message_feedback import feedback_for
 
 CHANNELS = ("dashboard", "api", "widget", "whatsapp")
 HANDOFF_FILTERS = ("bot", "waiting_for_staff", "staff", "closed")
@@ -119,10 +120,11 @@ class HistoryService:
             .order_by(Message.sequence).limit(size + 1)))
         more = len(messages) > size
         messages = messages[:size]
+        ratings = await feedback_for(self.session, self.tenant.org_id, [m.id for m in messages if m.role == "assistant"])
         return {**self._item(row), "messages": [{"id": m.id, "sequence": m.sequence, "role": m.role,
                 "text": m.text, "status": m.status, "created_at": m.created_at,
                 "sources": public_sources(m.sources),"tool_results":m.tool_results,
-                "author_user_id": m.author_user_id} for m in messages],
+                "author_user_id": m.author_user_id, "feedback": ratings.get(m.id)} for m in messages],
             "has_more": more, "next_after": messages[-1].sequence if more else None}
 
 

@@ -100,6 +100,10 @@ function AssistantForm({initial,knowledge,t,busy,editable,onSave,onFailure,onDir
   const bases=useCollection(read,noPolling,onFailure)
   useEffect(()=>{onDirty?.(!!initial && (name!==initial.name||kbId!==initial.kb_id||JSON.stringify(settings)!==JSON.stringify(initial.settings)))},[name,kbId,settings,initial,onDirty])
   const change=<K extends keyof AssistantSettings>(key:K,value:AssistantSettings[K])=>setSettings(s=>({...s,[key]:value}))
+  // EXT-03.E: one phrase per line; the raw text keeps what is being typed, the settings keep clean phrases.
+  const [phrases,setPhrases]=useState((initial?.settings.handoff_phrases??[]).join('\n'))
+  const topics=settings.handoff_topics??[]
+  const toggleTopic=(topic:'complaint'|'refund',on:boolean)=>change('handoff_topics',on?[...topics.filter(v=>v!==topic),topic]:topics.filter(v=>v!==topic))
   function submit(e:FormEvent){e.preventDefault();onSave({name:name.trim(),public_id:publicId.trim(),kb_id:kbId,settings})}
   return <form className="card assistant-form" onSubmit={submit} aria-label={initial?t.configuration:t.create}>
     <p className="muted">{initial?t.editedHint:t.draftHint}</p>
@@ -126,6 +130,19 @@ function AssistantForm({initial,knowledge,t,busy,editable,onSave,onFailure,onDir
       <label className="check"><input type="checkbox" checked={settings.handoff===true} onChange={e=>change('handoff',e.target.checked)}/>
         <span>{t.handoff}</span></label>
       <small className="muted">{t.handoffHint}</small>
+      {settings.handoff===true && <fieldset className="handoff-topics">
+        <legend>{t.handoffTopics}</legend>
+        <label className="check"><input type="checkbox" checked={topics.includes('complaint')} onChange={e=>toggleTopic('complaint',e.target.checked)}/>
+          <span>{t.topicComplaint}</span></label>
+        <label className="check"><input type="checkbox" checked={topics.includes('refund')} onChange={e=>toggleTopic('refund',e.target.checked)}/>
+          <span>{t.topicRefund}</span></label>
+        <label htmlFor="assistant-phrases">{t.handoffPhrases}</label>
+        <textarea id="assistant-phrases" rows={3} dir="auto" value={phrases} onChange={e=>{
+          setPhrases(e.target.value)
+          change('handoff_phrases',e.target.value.split('\n').map(v=>v.trim().replace(/\s+/g,' ')).filter(Boolean).slice(0,20).map(v=>v.slice(0,80)))
+        }}/>
+        <small className="muted">{t.handoffPhrasesHint}</small>
+      </fieldset>}
       <label htmlFor="assistant-fallback">{t.fallback}</label><textarea id="assistant-fallback" required maxLength={500} rows={3} value={settings.fallback} onChange={e=>change('fallback',e.target.value)}/>
       {editable && <button className="primary" disabled={!kbId}>{busy?t.loading:initial?t.save:t.create}</button>}
     </fieldset>

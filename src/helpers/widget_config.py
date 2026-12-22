@@ -10,6 +10,7 @@ class WidgetOptions(BaseModel):
     WIDGET_SESSION_RATE_PER_IP: int = Field(default=20, ge=1, le=10000)
     WIDGET_SESSION_RATE_PER_WIDGET: int = Field(default=120, ge=1, le=100000)
     WIDGET_REFRESH_RATE_PER_SESSION: int = Field(default=6, ge=1, le=100)
+    WIDGET_FEEDBACK_RATE_PER_SESSION: int = Field(default=30, ge=1, le=1000)  # EXT-07.A, per minute
     WIDGET_MAX_TURNS_PER_SESSION: int = Field(default=30, ge=1, le=500)
     # Origins allowed to host the widget iframe and call the guest API (MR-30). Empty: not enforced.
     WIDGET_EMBED_ORIGINS: list[str] = Field(default_factory=list, max_length=10)

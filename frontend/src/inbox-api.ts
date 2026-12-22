@@ -7,10 +7,16 @@ import type { ConversationSummary, HistoryMessage } from './insights-api'
 
 export type HandoffState = 'bot' | 'waiting_for_staff' | 'staff' | 'closed'
 export type Handoff = { state: HandoffState; revision: number; reason: string | null; at: string | null;
-  assigned_user_id: string | null; assigned_to_me: boolean }
+  assigned_user_id: string | null; assigned_to_me: boolean
+  /** EXT-03.D: waiting longer than the org's threshold (list items only). */
+  overdue?: boolean }
 export type InboxItem = ConversationSummary & { handoff: Handoff }
 export type InboxDetail = InboxItem & { messages: HistoryMessage[] }
-export type InboxSummary = { waiting: number; mine: number }
+/** EXT-03.F: one event with a stable key (alert once per key); never contains customer text. */
+export type AlertKind = 'waiting' | 'overdue' | 'message'
+export type InboxAlert = { key: string; kind: AlertKind; conversation_id: string }
+export type AlertPreferences = { browser: boolean; sound: boolean }
+export type InboxSummary = { waiting: number; mine: number; overdue: number; alerts: InboxAlert[] }
 export const MAX_REPLY = 2000
 const STATES: HandoffState[] = ['bot', 'waiting_for_staff', 'staff', 'closed']
 const count = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0
@@ -20,9 +26,25 @@ export function handoff(value: unknown): Handoff {
   if (!h || !STATES.includes(h.state) || !count(h.revision) || h.revision < 1 ||
       !(h.reason === null || (typeof h.reason === 'string' && h.reason.length <= 32)) ||
       !(h.at === null || (typeof h.at === 'string' && !Number.isNaN(Date.parse(h.at)))) ||
-      !(h.assigned_user_id === null || uuid(h.assigned_user_id)) || typeof h.assigned_to_me !== 'boolean') throw new ApiError(502)
+      !(h.assigned_user_id === null || uuid(h.assigned_user_id)) || typeof h.assigned_to_me !== 'boolean' ||
+      !(h.overdue === undefined || typeof h.overdue === 'boolean')) throw new ApiError(502)
   return { state: h.state, revision: h.revision, reason: h.reason, at: h.at, assigned_user_id: h.assigned_user_id,
-    assigned_to_me: h.assigned_to_me }
+    assigned_to_me: h.assigned_to_me, ...(h.overdue !== undefined ? { overdue: h.overdue } : {}) }
+}
+
+function alerts(value: unknown): InboxAlert[] {
+  if (!Array.isArray(value) || value.length > 150) throw new ApiError(502)
+  return value.map((a: InboxAlert) => {
+    if (!a || typeof a.key !== 'string' || a.key.length > 100 || !['waiting', 'overdue', 'message'].includes(a.kind) ||
+        !uuid(a.conversation_id)) throw new ApiError(502)
+    return { key: a.key, kind: a.kind, conversation_id: a.conversation_id }
+  })
+}
+
+function preferences(value: unknown): AlertPreferences {
+  const p = value as AlertPreferences
+  if (!p || typeof p.browser !== 'boolean' || typeof p.sound !== 'boolean') throw new ApiError(502)
+  return { browser: p.browser, sound: p.sound }
 }
 
 function item(value: unknown): InboxItem {
@@ -38,8 +60,15 @@ export class InboxApi {
 
   async summary(signal?: AbortSignal): Promise<InboxSummary> {
     const r = await this.session.request(`${this.#prefix}/summary`, 'GET', undefined, signal) as InboxSummary
-    if (!r || !count(r.waiting) || !count(r.mine)) throw new ApiError(502)
-    return { waiting: r.waiting, mine: r.mine }
+    if (!r || !count(r.waiting) || !count(r.mine) || !(r.overdue === undefined || count(r.overdue))) throw new ApiError(502)
+    return { waiting: r.waiting, mine: r.mine, overdue: r.overdue ?? 0, alerts: alerts(r.alerts ?? []) }
+  }
+
+  async preferences(signal?: AbortSignal) {
+    return preferences(await this.session.request(`${this.#prefix}/preferences`, 'GET', undefined, signal))
+  }
+  async savePreferences(value: AlertPreferences) {
+    return preferences(await this.session.request(`${this.#prefix}/preferences`, 'PUT', value))
   }
 
   async list(state: 'waiting_for_staff' | 'staff', signal?: AbortSignal): Promise<InboxItem[]> {

@@ -46,7 +46,8 @@ async function mock(page: Page, role = 'OWNER') {
     if (path.endsWith(`/history/conversations/${rows[0].id}`)) {
       const after = Number(url.searchParams.get('after'))
       return route.fulfill({ json: after === 0
-        ? { ...rows[0], messages: [message(1, 'user', 'متى يصل الطلب؟'), message(2, 'assistant', 'خلال يومين.', { sources: [{ file_name: 'shipping.pdf', page: 3 }] })], has_more: true, next_after: 2 }
+        ? { ...rows[0], messages: [message(1, 'user', 'متى يصل الطلب؟'), message(2, 'assistant', 'خلال يومين.', { sources: [{ file_name: 'shipping.pdf', page: 3 }],
+          feedback: { rating: 'down', reason: 'wrong', comment: '<b>المدة أسبوع</b>' } })], has_more: true, next_after: 2 }
         : { ...rows[0], messages: [message(3, 'user', 'شكرا'), message(4, 'assistant', 'Provider down', { status: 'FAILED' })], has_more: false, next_after: null } })
     }
     if (path.endsWith('/usage/summary')) return route.fulfill({ json: summary(85) })
@@ -82,6 +83,8 @@ test('owner filters history across channels and reads a transcript safely', asyn
   const detail = page.locator('.conversation-detail')
   await expect(detail.getByText('خلال يومين.')).toBeVisible()
   await expect(detail.getByText('shipping.pdf · 3')).toBeVisible()
+  await expect(detail.locator('.feedback-down')).toContainText('Wrong information')
+  await expect(detail.getByText('<b>المدة أسبوع</b>')).toBeVisible()  // visitor comment stays text
   await expect(detail.getByText('https://shop.example.com')).toBeVisible()
   await detail.getByRole('button', { name: 'Load more messages' }).click()
   await expect(detail.getByText('Reply failed')).toBeVisible()

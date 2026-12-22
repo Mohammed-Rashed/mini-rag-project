@@ -10,6 +10,7 @@ from routes.auth import bearer
 from routes.chat import ChatRoute
 from routes.projects import require_writable
 from services.chat_service import ChatService
+from services.message_feedback import FeedbackBody, rate_message
 from services.quota_service import QuotaError, QuotaService
 from services.widget_service import (TOKEN, WidgetError, authorize_chat, digest, open_session,
                                      refresh_session, sign_out_visitor, verify_visitor)
@@ -153,6 +154,18 @@ async def staff_messages(request: Request, after: int = Query(0, ge=0, le=2**62)
     require_enforcement(settings)
     from services.staff_inbox import widget_staff_messages
     return no_store(200, await widget_staff_messages(request.app.state.postgres_sessions, token, after))
+
+
+@router.post("/feedback", dependencies=GUARDS)
+async def feedback(body: FeedbackBody, request: Request, token=Depends(guest_token), settings=Depends(get_settings)):
+    """EXT-07.A: rate one answer of this visitor's own conversation. No model call and no usage charge."""
+    require_enforcement(settings)
+    quota = QuotaService(request.app.state.postgres_sessions, settings)
+    try:
+        await throttle(quota, (("feedback", digest(token.get_secret_value()), settings.WIDGET_FEEDBACK_RATE_PER_SESSION),))
+    finally:
+        await quota.close()
+    return no_store(200, await rate_message(request.app.state.postgres_sessions, token, body))
 
 
 @router.post("/chat", dependencies=GUARDS)
