@@ -74,6 +74,30 @@ an existing installation requires a reviewed database restore and matching sourc
 files in the documents volume, with UID/GID 10001 ownership and the verified
 embedding UUID. Do not point a new installation at an old data volume casually.
 
+## The first account, and the companies after it (EXT-03.H)
+
+Nobody can register or create a company over the API unless `app.env` says so. A new
+server needs that once, while only you can reach it:
+
+1. Add `REGISTRATION_OPEN=true` to `app.env` and start the runtime.
+2. On the API page (`http://127.0.0.1:5000/docs`) send `POST /api/v1/auth/register` and
+   `POST /api/v1/auth/login`, put the access token in **Authorize**, and send
+   `POST /api/v1/organizations` with your company's name and its name in links (`slug`).
+3. Give your company its usage limits with
+   [`scripts.configure_usage_policy`](../docs/MR-23-usage-quotas-idempotency.md).
+4. In `app.env`, remove `REGISTRATION_OPEN=true`, add `PLATFORM_COMPANY=<that name in links>`
+   and start the runtime again, with `--force-recreate api web` at the end of the command.
+   Compose does not notice a change inside `app.env`, so without it the old settings stay.
+
+An installation that already has its company only needs the `PLATFORM_COMPANY` line. The owner
+of that company then adds the others on the dashboard's **Companies** page: a name, the owner's
+email, and a link to send. Each one starts with a copy of your company's usage limits; the
+command of step 3 changes them for one company, by the `id` that
+`GET /api/v1/organizations/{org_id}/companies` lists. When you change the model or its prices,
+run it for **every** company, because an assistant does not answer while its company's copy
+names another model. Then press **New link** for those who have not joined yet: an open link
+carries the older copy. See [the report](../docs/EXT-03H-company-invite.md).
+
 ## Production on one Docker host
 
 Generate a separate configuration on the production host:

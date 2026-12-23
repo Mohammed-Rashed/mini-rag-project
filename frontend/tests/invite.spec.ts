@@ -10,7 +10,7 @@ const PASSWORD = 'a long password', team = { id: id(1), name: 'متجر نور',
 async function server(context: BrowserContext) {
   const accounts: Record<string, { password: string; companies: object[] }> = {
     'owner@example.test': { password: 'synthetic-password', companies: [{ ...team, role: 'OWNER' }] } }
-  const state = { accounts, answer: 200, joins: [] as string[], looks: 0 }
+  const state = { accounts, answer: 200, role: 'AGENT', joins: [] as string[], looks: 0 }
   let me = '', issued = 0
   await context.route('**/api/v1/**', async route => {
     const request = route.request(), path = new URL(request.url()).pathname.replace('/api/v1', ''), body = request.postDataJSON()
@@ -25,9 +25,9 @@ async function server(context: BrowserContext) {
       if (body.token !== TOKEN) return json({}, 404)
       if (state.answer === 0) return route.abort()
       if (state.answer !== 200) return json({ detail: 'secret detail' }, state.answer)
-      if (looking) return json({ organization: { name: team.name, slug: team.slug }, email: 'mona@example.test', role: 'AGENT', has_account: !!mona })
+      if (looking) return json({ organization: { name: team.name, slug: team.slug }, email: 'mona@example.test', role: state.role, has_account: !!mona })
       if (mona && mona.password !== body.password) return json({}, 401)
-      accounts['mona@example.test'] = { password: body.password, companies: [...mona?.companies ?? [], { ...team, role: 'AGENT' }] }
+      accounts['mona@example.test'] = { password: body.password, companies: [...mona?.companies ?? [], { ...team, role: state.role }] }
       state.answer = 410
       return enter('mona@example.test')
     }
@@ -85,6 +85,27 @@ test('somebody with an account joins with its password, also when the account is
   await expect(page).toHaveURL('/app/nour')
   await expect(page.getByLabel('Organization', { exact: true }).locator('option')).toHaveText(['Hers', 'متجر نور'])
   expect(state.joins).toEqual([PASSWORD, 'the one she has'])
+})
+
+test('an invited owner opens a company of their own', async ({ context, page }) => {
+  const state = await server(context)
+  state.role = 'OWNER'
+  await page.goto(link('ar'))
+  await expect(page.getByRole('heading', { name: 'افتح شركتك: متجر نور' })).toBeVisible()
+  await expect(page.getByText('اختار كلمة مرور، وشركتك تبقى جاهزة.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'افتح شركتي' })).toBeVisible()
+  await page.getByRole('button', { name: 'English' }).click()
+  await expect(page.getByRole('heading', { name: 'Open your company: متجر نور' })).toBeVisible()
+  await expect(page.getByText('role in the team')).toHaveCount(0)
+  state.accounts['mona@example.test'] = { password: 'the one she has', companies: [] }
+  await page.reload()
+  await expect(page.getByText('Enter its password to open your company.')).toBeVisible()
+  await page.getByLabel('Password', { exact: true }).fill('the one she has')
+  await page.getByRole('button', { name: 'Open my company' }).click()
+  await expect(page).toHaveURL('/app/nour')
+  const menu = page.getByRole('navigation', { name: 'Menu' })
+  await expect(menu.getByRole('link', { name: 'Team' })).toBeVisible()
+  await expect(menu.getByRole('link', { name: 'Companies' })).toHaveCount(0)
 })
 
 test('a link that cannot be used says why, and what to do', async ({ context, page }) => {

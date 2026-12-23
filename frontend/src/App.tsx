@@ -3,6 +3,7 @@ import { ApiError, DashboardSession, StaleSession } from './session'
 import type { Identity, Organization } from './session'
 import { appCopy, roleNames } from './app-copy'
 import { AssistantWorkspace } from './AssistantWorkspace'
+import { CompaniesWorkspace } from './CompaniesWorkspace'
 import type { Locale } from './format'
 import { HomePage } from './HomePage'
 import { InboxWorkspace } from './InboxWorkspace'
@@ -33,10 +34,11 @@ const pages: Record<PageId, { icon: IconName; roles: Role[] }> = {
   conversations: { icon: 'chats', roles: managers }, questions: { icon: 'question', roles: managers },
   knowledge: { icon: 'book', roles: readers }, assistants: { icon: 'bot', roles: readers }, playground: { icon: 'chat', roles: [...managers, 'EDITOR'] },
   integrations: { icon: 'plug', roles: managers }, usage: { icon: 'chart', roles: managers }, team: { icon: 'team', roles: managers },
+  companies: { icon: 'company', roles: ['OWNER'] },  // EXT-03.H: and only in the company that runs the platform
 }
 const menuGroups: { name?: 'daily' | 'assistant' | 'manage'; pages: PageId[] }[] = [{ pages: ['home'] },
   { name: 'daily', pages: ['inbox', 'conversations', 'questions'] }, { name: 'assistant', pages: ['knowledge', 'assistants', 'playground'] },
-  { name: 'manage', pages: ['integrations', 'usage', 'team'] }]
+  { name: 'manage', pages: ['integrations', 'usage', 'team', 'companies'] }]
 
 const session = new DashboardSession(undefined, 'BroadcastChannel' in window ? new BroadcastChannel('sanad.session') : undefined,
   () => window.location.reload())  // somebody signed in or out in another tab: start over as that account
@@ -187,7 +189,7 @@ export function App() {
   if (!signedIn) return <SignIn t={t} locale={locale} hint={place ? t.toOpen : t.credentials} busy={busy} alert={alert} language={language}
     submit={(email, password) => void signIn(email, password)} />
 
-  const allowed = (id: PageId, org = selected) => !!org && pages[id].roles.includes(org.role)
+  const allowed = (id: PageId, org = selected) => !!org && pages[id].roles.includes(org.role) && (id !== 'companies' || !!org.platform)
   /** The same page in another company. The open item belongs to this one. */
   const sameIn = (org: Organization) => routePath(org.slug, allowed(page, org) ? page : 'home', page === 'integrations' && allowed(page, org) ? place?.id : undefined)
   const companies = account?.memberships ?? []
@@ -255,6 +257,7 @@ function PageView({ page, id, alerts, me, ...props }: { page: PageId; id?: strin
     case 'integrations': return <IntegrationWorkspace {...shared} page={id as IntegrationPage | undefined} />
     case 'usage': return <UsageWorkspace {...shared} />
     case 'team': return <TeamWorkspace {...shared} me={me} />
+    case 'companies': return <CompaniesWorkspace {...shared} />
     default: return <HomePage {...shared} alerts={alerts} />
   }
 }

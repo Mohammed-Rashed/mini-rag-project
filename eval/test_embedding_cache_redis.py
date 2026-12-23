@@ -72,7 +72,7 @@ class RedisEmbeddingCacheTests(unittest.TestCase):
             "-e", "CACHE_TEST_PASSWORD", image, "sh", "-ec",
             'exec redis-server --save "" --appendonly no --maxmemory 16mb --maxmemory-policy ' + policy + ' --requirepass "$CACHE_TEST_PASSWORD"'],
             env=dict(os.environ, CACHE_TEST_PASSWORD=password), text=True).strip()
-        cls.addCleanup(subprocess.run, ["docker", "rm", "-f", cls.container], capture_output=True)
+        cls.addCleanup(subprocess.run, ["docker", "rm", "-fv", cls.container], capture_output=True)  # -v: its unnamed volume too
         port = json.loads(subprocess.check_output(["docker", "inspect", cls.container], text=True))[0][
             "NetworkSettings"]["Ports"]["6379/tcp"][0]["HostPort"]
         cls.options = CacheOptions(CACHE_BACKEND="REDIS", CACHE_REDIS_URL=f"redis://:{password}@127.0.0.1:{port}/0",

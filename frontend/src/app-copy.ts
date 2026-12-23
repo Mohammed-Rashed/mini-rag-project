@@ -7,10 +7,10 @@ import { questionsReportCopy } from './questions-report-copy'
 import type { Locale } from './format'
 import type { PageId } from './routes'
 
-const pages = (locale: Locale, home: string, team: string): Record<PageId, string> => ({ home, inbox: inboxCopy[locale].inbox,
+const pages = (locale: Locale, home: string, team: string, companies: string): Record<PageId, string> => ({ home, inbox: inboxCopy[locale].inbox,
   conversations: insightsCopy[locale].conversations, questions: questionsReportCopy[locale].title, knowledge: knowledgeCopy[locale].title,
   assistants: assistantCopy[locale].title, playground: assistantCopy[locale].playground, integrations: integrationCopy[locale].title,
-  usage: insightsCopy[locale].usage, team })
+  usage: insightsCopy[locale].usage, team, companies })
 
 export const roleNames = {
   en: { OWNER: 'Owner', ADMIN: 'Admin', EDITOR: 'Editor', VIEWER: 'Viewer', AGENT: 'Support agent' },
@@ -19,7 +19,7 @@ export const roleNames = {
 
 export const appCopy = {
   en: {
-    product: 'Sanad Connect', pages: pages('en', 'Home', 'Team'),
+    product: 'Sanad Connect', pages: pages('en', 'Home', 'Team', 'Companies'),
     eyebrow: 'KNOWLEDGE · CITATIONS · CLARITY', tagline: 'Answers your team can trust.', intro: 'Sanad Connect turns your documents into an AI assistant that answers in Arabic and English, and shows the source behind every answer.',
     signIn: 'Sign in', email: 'Email address', password: 'Password', welcome: 'Welcome back',
     credentials: 'Sign in with your Sanad Connect account.', toOpen: 'Sign in to open the page you asked for.',
@@ -39,7 +39,7 @@ export const appCopy = {
     outside: 'This organization is not in your account', outsideHint: 'Ask its owner for an invitation link. Or open one of yours:',
   },
   ar: {
-    product: 'سَنَد كونكت', pages: pages('ar', 'الرئيسية', 'الفريق'),
+    product: 'سَنَد كونكت', pages: pages('ar', 'الرئيسية', 'الفريق', 'الشركات'),
     eyebrow: 'معرفة · مصادر · وضوح', tagline: 'إجابات يثق بها فريقك.', intro: 'سَنَد كونكت يحوّل مستنداتك إلى مساعد ذكي يجيب بالعربية والإنجليزية، ويُظهر مصدر كل إجابة.',
     signIn: 'تسجيل الدخول', email: 'البريد الإلكتروني', password: 'كلمة المرور', welcome: 'أهلًا بعودتك',
     credentials: 'سجّل الدخول بحسابك في سَنَد كونكت.', toOpen: 'سجّل الدخول عشان تفتح الصفحة اللي طلبتها.',

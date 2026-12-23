@@ -1,4 +1,5 @@
-/* EXT-03.G: where an invitation link opens. The person joins with a new password, or with the one of the account they have. */
+/* EXT-03.G: where an invitation link opens. The person joins with a new password, or with the one of the account they have.
+ * EXT-03.H: an invited owner opens a company of their own, which starts then. */
 import { useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { roleNames } from './app-copy'
@@ -21,6 +22,8 @@ const copy = {
     gone: 'This link doesn’t work', goneHint: 'It may be incomplete, out of date, cancelled, or replaced by a newer one. Ask the person who invited you for a new link.',
     used: 'This link was already used', usedHint: 'If you joined with it, sign in with your email and password. If not, ask the person who invited you for a new link.',
     failed: 'The invitation did not open', signIn: 'Go to sign in',
+    owner: { title: 'Open your company:', join: 'Open my company', joining: 'Opening your company…', fresh: 'Choose a password, and your company is ready.',
+      known: 'You already have a Sanad Connect account with this email. Enter its password to open your company.' },
   },
   ar: {
     opening: 'جاري فتح الدعوة…', title: 'انضم لفريق', role: 'دورك في الفريق:', join: 'انضم للفريق', joining: 'جاري الانضمام…',
@@ -32,6 +35,8 @@ const copy = {
     gone: 'الرابط ده مش شغال', goneHint: 'ممكن يكون ناقص، أو مدته خلصت، أو اتلغى، أو اتعمل بداله رابط أحدث. اطلب رابط جديد من اللي دعاك.',
     used: 'الرابط ده اتستخدم قبل كده', usedHint: 'لو إنت اللي انضميت بيه، سجّل الدخول بإيميلك وكلمة المرور. لو لأ، اطلب رابط جديد من اللي دعاك.',
     failed: 'الدعوة مفتحتش', signIn: 'روح لتسجيل الدخول',
+    owner: { title: 'افتح شركتك:', join: 'افتح شركتي', joining: 'جاري تجهيز شركتك…', fresh: 'اختار كلمة مرور، وشركتك تبقى جاهزة.',
+      known: 'عندك حساب على سَنَد كونكت بالإيميل ده. اكتب كلمة مروره عشان تفتح شركتك.' },
   },
 }
 
@@ -64,7 +69,7 @@ export function JoinPage({ t, locale, session, token, me, language, joined }: { 
     </Entrance>
   }
   if (!token || !invitation) return <Entrance t={t} locale={locale} language={language}><Loading text={c.opening} /></Entrance>
-  const { organization, email, role, has_account: known } = invitation
+  const { organization, email, role, has_account: known } = invitation, own = role === 'OWNER', w = own ? c.owner : c
 
   async function join(event: FormEvent) {
     event.preventDefault()
@@ -83,8 +88,8 @@ export function JoinPage({ t, locale, session, token, me, language, joined }: { 
   }
 
   return <Entrance t={t} locale={locale} language={language}>
-    <h2>{c.title} <bdi>{organization.name}</bdi></h2>
-    <p className="muted">{c.role} <strong>{roleNames[locale][role]}</strong>. {known ? c.known : c.fresh}</p>
+    <h2>{w.title} <bdi>{organization.name}</bdi></h2>
+    <p className="muted">{!own && <>{c.role} <strong>{roleNames[locale][role]}</strong>. </>}{known ? w.known : w.fresh}</p>
     {me && me !== email && <p className="warning"><Icon name="alert" /><span>{c.here} <bdi>{me}</bdi>. {c.leaves}</span></p>}
     {alert && <p className="alert" role="alert">{alert}</p>}
     <form onSubmit={join}>
@@ -95,7 +100,7 @@ export function JoinPage({ t, locale, session, token, me, language, joined }: { 
       <small className="muted" id="join-hint">{known ? c.lost : c.rule}</small>
       {!known && <><label htmlFor="join-again">{c.repeat}</label><input id="join-again" type="password" autoComplete="new-password"
         required maxLength={1024} value={again} onChange={e => setAgain(e.target.value)} disabled={busy} /></>}
-      <button className="primary" disabled={busy}>{busy ? c.joining : c.join}</button>
+      <button className="primary" disabled={busy}>{busy ? w.joining : w.join}</button>
     </form><p className="privacy"><Icon name="lock" size={15} />{t.session}</p>
   </Entrance>
 }

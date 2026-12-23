@@ -65,6 +65,31 @@ class PlaygroundTests(usage_fixture.UsageTests):
         self.assertEqual(self.ask("unknown",assistant_id=str(uuid4())).status_code,404)
         self.assertEqual(self.model.ainvoke.await_count,1)
 
+    def test_a_company_from_a_link_answers_within_its_own_copy_of_the_limits(self):
+        # EXT-03.H: without limits it would refuse every question.
+        from routes import companies, invitations
+        for module in (companies,invitations):
+            self.client.app.include_router(module.router)
+        self.client.app.state.platform_company="alpha"
+        def send(path,body,headers):
+            response=self.client.post("/api/v1"+path,headers=headers,json=body)
+            self.assertIn(response.status_code,(200,201),response.text)
+            return response.json()
+        link=send(f"/organizations/{self.org}/companies",{"name":"Nour","slug":"nour","email":"mona@example.test"},self.headers)
+        joined=send("/auth/invitations/accept",{"token":link["token"],"password":"fixture-password-123"},{})
+        mona={"Authorization":"Bearer "+joined["access_token"],"Idempotency-Key":"first"}
+        org=self.client.get("/api/v1/me",headers=mona).json()["memberships"][0]["id"]
+        kb=send(f"/organizations/{org}/knowledge-bases",{"public_id":"files","name":"Files"},mona)
+        assistant=send(f"/organizations/{org}/assistants",{"kb_id":kb["id"],"public_id":"first","name":"First"},mona)
+        reply=send(f"/organizations/{org}/playground/chat",{"assistant_id":assistant["id"],"message":"When does the library open?"},mona)
+        self.assertEqual(reply["status"],"answer_not_found")  # it has no files yet, and never sees another company's
+        def counted(org,headers):
+            return [bucket["admitted_operations"] for bucket in self.client.get(f"/api/v1/organizations/{org}/usage",headers=headers).json()["buckets"]]
+        self.assertEqual((counted(org,mona),counted(self.org,self.headers)),([1],[]))
+        changed=self.client.put(f"/api/v1/organizations/{org}/usage/policy",headers=mona,
+            json={"expected_revision":1,"limits":{**self.limits,"request_limit":self.limits["request_limit"]+1}})
+        self.assertEqual(changed.status_code,403,changed.text)  # raising them stays with the operator
+
     def test_missing_enforcement_policy_pause_redis_fail_closed(self):
         self.settings.USAGE_ENFORCEMENT_ENABLED=False
         self.assertEqual(self.ask().status_code,503)

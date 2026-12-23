@@ -1,4 +1,5 @@
-export type Organization = { id: string; name: string; slug: string; role: 'OWNER' | 'ADMIN' | 'EDITOR' | 'VIEWER' | 'AGENT' }
+/** EXT-03.H: `platform` marks the company that runs the platform. Its owner adds the other companies. */
+export type Organization = { id: string; name: string; slug: string; role: 'OWNER' | 'ADMIN' | 'EDITOR' | 'VIEWER' | 'AGENT'; platform?: boolean }
 export type Identity = { id: string; email: string; memberships: Organization[] }
 /** EXT-03.G: what an invited person sees before joining. */
 export type Invitation = { organization: { name: string; slug: string }; email: string; role: Organization['role']; has_account: boolean }
@@ -80,7 +81,7 @@ export class DashboardSession {
       const detail = value?.detail
       // Only known machine codes are kept; server text is never shown to users.
       const envelope = value?.error?.code
-      const code = ['invalid_file', 'ocr_required', 'unsupported_file_type', 'invalid_filename', 'file_too_large', 'report_timeout'].includes(detail) ? detail
+      const code = ['invalid_file', 'ocr_required', 'unsupported_file_type', 'invalid_filename', 'file_too_large', 'report_timeout', 'limits_not_set'].includes(detail) ? detail
         : typeof envelope === 'string' && ERROR_CODES.has(envelope) ? envelope : ''
       throw new ApiError(response.status, code)
     }

@@ -51,6 +51,7 @@ class KnowledgeBaseTests(PostgresFixture, unittest.TestCase):
                 yield
 
         app = FastAPI(lifespan=lifespan)
+        app.state.registration_open = True  # EXT-03.H: closed on a real server
         app.include_router(auth.router)
         app.include_router(knowledge_bases.router)
         self.client = TestClient(app).__enter__()

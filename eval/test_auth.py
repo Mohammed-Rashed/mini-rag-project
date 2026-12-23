@@ -41,6 +41,7 @@ class AuthTests(PostgresFixture, unittest.TestCase):
                 yield
 
         app = FastAPI(lifespan=lifespan)
+        app.state.registration_open = True  # EXT-03.H: closed on a real server
         app.include_router(router)
         self.client = TestClient(app).__enter__()
         self.addCleanup(self.client.__exit__, None, None, None)

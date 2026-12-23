@@ -7,8 +7,9 @@ export const ROLES = ['OWNER', 'ADMIN', 'EDITOR', 'VIEWER', 'AGENT'] as const
 export type Role = typeof ROLES[number]
 export type AssignableRole = Exclude<Role, 'OWNER'>
 export type TeamMember = { id: string; email: string; role: Role }
-export type SentInvitation = { id: string; email: string; role: AssignableRole; expires_at: string; expired: boolean }
-const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
+/** Somebody whose link was not used yet, whatever it opens. */
+export type Invited = { id: string; email: string; expires_at: string; expired: boolean }
+export type SentInvitation = Invited & { role: AssignableRole }
 const assignable = (role: Role) => ROLES.includes(role) && role !== 'OWNER'
 
 function member(value: unknown): TeamMember {
@@ -17,10 +18,30 @@ function member(value: unknown): TeamMember {
   return { id: m.id, email: m.email, role: m.role }
 }
 
+export function invited(value: unknown): Invited {
+  const i = value as Invited
+  if (!i || !uuid(i.id) || typeof i.email !== 'string' || i.email.length > 254 || typeof i.expires_at !== 'string' ||
+      Number.isNaN(Date.parse(i.expires_at)) || typeof i.expired !== 'boolean') throw new ApiError(502)
+  return { id: i.id, email: i.email, expires_at: i.expires_at, expired: i.expired }
+}
+
+/** The secret part of a link to send. It comes once. */
+export function linkToken(value: unknown): string {
+  const { token } = value as { token: string }
+  if (typeof token !== 'string' || !/^[\w-]{43}$/.test(token)) throw new ApiError(502)
+  return token
+}
+
+export function emailToSend(typed: string): string {
+  const email = typed.trim().toLowerCase()
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || email.length > 254) throw new ApiError(422)
+  return email
+}
+
 function invitation(value: unknown): SentInvitation {
-  const { id, email, role } = member(value), { expires_at, expired } = value as SentInvitation
-  if (!assignable(role) || typeof expires_at !== 'string' || Number.isNaN(Date.parse(expires_at)) || typeof expired !== 'boolean') throw new ApiError(502)
-  return { id, email, role: role as AssignableRole, expires_at, expired }
+  const one = invited(value), { role } = value as SentInvitation
+  if (!assignable(role)) throw new ApiError(502)
+  return { ...one, role }
 }
 
 export class TeamApi {
@@ -41,13 +62,11 @@ export class TeamApi {
   /** Those nobody accepted yet. Their links are never shown again. */
   invitations(signal?: AbortSignal) { return this.list(this.#invitations, invitation, signal) }
 
-  /** The token is the secret part of the link to send. It comes once, and replaces the one sent to this email before. */
+  /** The new link replaces the one sent to this email before. */
   async invite(email: string, role: AssignableRole): Promise<SentInvitation & { token: string }> {
-    const value = email.trim().toLowerCase()
-    if (!EMAIL.test(value) || value.length > 254 || !assignable(role)) throw new ApiError(422)
-    const r = await this.session.request(this.#invitations, 'POST', { email: value, role }) as { token: string }
-    if (typeof r?.token !== 'string' || !/^[\w-]{43}$/.test(r.token)) throw new ApiError(502)
-    return { ...invitation(r), token: r.token }
+    if (!assignable(role)) throw new ApiError(422)
+    const r = await this.session.request(this.#invitations, 'POST', { email: emailToSend(email), role })
+    return { ...invitation(r), token: linkToken(r) }
   }
 
   async setRole(id: string, role: AssignableRole): Promise<void> {

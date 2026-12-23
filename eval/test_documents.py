@@ -36,6 +36,7 @@ class DocumentFixture(PostgresFixture):
                 yield
 
         app = FastAPI(lifespan=lifespan)
+        app.state.registration_open = True  # EXT-03.H: closed on a real server
         for router in (auth.router, knowledge_bases.router, documents.router):
             app.include_router(router)
         app.dependency_overrides[documents.get_document_storage] = lambda: self.storage

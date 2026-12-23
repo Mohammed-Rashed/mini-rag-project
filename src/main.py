@@ -5,7 +5,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 
 from db.session import postgres_lifespan
 from helpers.config import Settings, get_settings
-from routes import answers, api_keys, assistants, assistant_tools, auth, base, chat, conversations, credentials, data, documents, health, history, inbox, invitations, knowledge_bases, nlp, playground, reports, support_settings, tools, usage, verification, whatsapp, widget, widgets, written_answers
+from routes import answers, api_keys, assistants, assistant_tools, auth, base, chat, companies, conversations, credentials, data, documents, health, history, inbox, invitations, knowledge_bases, nlp, playground, reports, support_settings, tools, usage, verification, whatsapp, widget, widgets, written_answers
 from services.mongo_catalog import MongoCatalog
 from services.staging_index import StagingIndex
 from services.postgres_catalog import LEGACY_ORG_ID, PostgresCatalog
@@ -42,6 +42,10 @@ async def lifespan(app: FastAPI):
         cleanup.callback(delattr, app.state, "migration_legacy_routes")
         app.state.migration_read_only = settings.MIGRATION_READ_ONLY
         cleanup.callback(delattr, app.state, "migration_read_only")
+        app.state.registration_open = settings.REGISTRATION_OPEN
+        cleanup.callback(delattr, app.state, "registration_open")
+        app.state.platform_company = settings.PLATFORM_COMPANY
+        cleanup.callback(delattr, app.state, "platform_company")
         app.state.usage_settings=settings
         cleanup.callback(delattr,app.state,"usage_settings")
         app.state.embedding_cache = CacheService(
@@ -89,6 +93,7 @@ app.include_router(nlp.nlp_router)
 
 app.include_router(auth.router)
 app.include_router(invitations.router)
+app.include_router(companies.router)
 app.include_router(assistants.router)
 app.include_router(assistant_tools.router)
 app.include_router(tools.router)

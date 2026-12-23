@@ -31,9 +31,11 @@ npm run dev
 Open **http://127.0.0.1:5173** and sign in using an existing account. The only
 organization of the account opens at once; with more than one, choose one from the
 list (`/api/v1/me`). If none appear, ask the owner for an invitation link, which
-their **Team** page makes. The first owner's account and an organization are still made
-through the API; do not add a public sign-up page or put admin credentials in build
-configuration to work around missing membership.
+their **Team** page makes. A new organization starts with a link too, from the
+**Companies** page of the platform's owner ([EXT-03.H](../docs/EXT-03H-company-invite.md)).
+Only the first account of a new server is made through the API
+([docker/RUNTIME.md](../docker/RUNTIME.md)); do not add a public sign-up page or put admin
+credentials in build configuration to work around missing membership.
 
 If your API uses another address, create `frontend/.env.local`:
 
@@ -57,10 +59,10 @@ link return to the same place:
 |---|---|
 | `/` | sign-in, then the only organization or the list to choose from |
 | `/app/<slug>` | the organization's home page |
-| `/app/<slug>/<page>` | `inbox`, `conversations`, `questions`, `knowledge`, `assistants`, `playground`, `integrations`, `usage` or `team` |
+| `/app/<slug>/<page>` | `inbox`, `conversations`, `questions`, `knowledge`, `assistants`, `playground`, `integrations`, `usage`, `team`, or `companies` for the platform's owner |
 | `/app/<slug>/<page>/<id>` | one conversation, knowledge base or assistant |
 | `/app/<slug>/integrations/<section>` | `widget`, `whatsapp`, `api`, `tools` or `verification` |
-| `/invite#<ar\|en>.<token>` | an invitation: the person joins the team and is signed in ([EXT-03.G](../docs/EXT-03G-invite-link.md)) |
+| `/invite#<ar\|en>.<token>` | an invitation: the person joins the team ([EXT-03.G](../docs/EXT-03G-invite-link.md)) or opens their own company ([EXT-03.H](../docs/EXT-03H-company-invite.md)), and is signed in |
 
 `src/routes.ts` knows the addresses, and `src/router.tsx` is a small router on the
 browser's History API (no dependency). Addresses never hold filters, typed text or

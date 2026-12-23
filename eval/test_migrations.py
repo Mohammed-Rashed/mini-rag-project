@@ -114,6 +114,30 @@ class MigrationTests(PostgresFixture, SchemaCases, unittest.IsolatedAsyncioTestC
                 DELETE FROM knowledge_bases WHERE public_id='QueueGuard';
             """)
 
+    def test_company_links_go_with_their_migration_and_everything_else_stays(self):
+        user, org = "repeat('a', 32)::uuid", "repeat('b', 32)::uuid"
+        kept = "SELECT string_agg(role, ',') || '/' || (SELECT count(*) FROM organizations WHERE slug = 'started') FROM member_invitations"
+        required = "SELECT is_nullable FROM information_schema.columns WHERE table_name = 'member_invitations' AND column_name = 'org_id'"
+        try:
+            self.sql(f"""
+                INSERT INTO users (id, email, password_hash) VALUES ({user}, 'platform@example.test', 'fixture');
+                INSERT INTO organizations (id, name, slug) VALUES ({org}, 'Started', 'started');
+                INSERT INTO member_invitations (org_id, email, role, token_digest, created_by, created_at, expires_at,
+                                                accepted_at, accepted_by, company_name, company_slug, limits) VALUES
+                    ({org}, 'ali@example.test', 'EDITOR', repeat('1', 64), {user}, now(), now(), NULL, NULL, NULL, NULL, NULL),
+                    ({org}, 'mona@example.test', 'OWNER', repeat('2', 64), {user}, now(), now(), now(), {user}, 'Started', 'started', '{{}}'),
+                    (NULL, 'mona@example.test', 'OWNER', repeat('3', 64), {user}, now(), now(), NULL, NULL, 'Waiting', 'waiting', '{{}}')
+            """)
+            self.assertEqual((self.sql(kept), self.sql(required)), ("EDITOR,OWNER,OWNER/1", "YES"))
+            self.migrate(command.downgrade, "0038")
+            self.assertEqual((self.sql(kept), self.sql(required)), ("EDITOR/1", "NO"))
+            self.migrate(command.upgrade, "head")
+            self.assertEqual((self.sql(kept), self.sql(required)), ("EDITOR/1", "YES"))
+        finally:
+            self.migrate(command.upgrade, "head")
+            self.sql("""DELETE FROM member_invitations; DELETE FROM organizations WHERE slug = 'started';
+                        DELETE FROM users WHERE email = 'platform@example.test'""")
+
     async def test_legacy_map_source_and_target_identity(self):
         await self.conn.execute("SET LOCAL ROLE mini_rag")
         insert = """

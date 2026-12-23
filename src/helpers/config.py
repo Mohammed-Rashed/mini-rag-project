@@ -28,6 +28,11 @@ class Settings(BaseSettings, QueueOptions, CacheOptions, UsageOptions, WidgetOpt
     # Dashboard refresh cookie. Browsers accept Secure cookies on http://localhost/127.0.0.1;
     # set false only for a plain-HTTP non-loopback development host.
     AUTH_COOKIE_SECURE: bool = True
+    # EXT-03.H. People join and companies start with a link. True also lets anybody who reaches the API register and
+    # create a company: for development, or for the first account of a new server.
+    REGISTRATION_OPEN: bool = False
+    # The slug (name in links) of the company that runs this platform: its owner adds the other companies.
+    PLATFORM_COMPANY: Optional[str] = None
     MIGRATION_EMBEDDING_CONFIG_ID: Optional[UUID] = None
     DB_BACKEND: Literal["MONGODB", "POSTGRES"] = "MONGODB"
     MONGO_URL: Optional[str] = None

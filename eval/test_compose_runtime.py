@@ -179,6 +179,7 @@ class ComposeRuntimeTests(unittest.TestCase):
             target = configuration.configure(Path(folder) / "private", project=project)
             set_key(str(target / "app.env"), "OPENAI_API_URL", "http://embedding-fixture:8080/v1")
             set_key(str(target / "app.env"), "EMBEDDING_MODEL_ID", "fixture")
+            set_key(str(target / "app.env"), "REGISTRATION_OPEN", "true")  # the first account of a new server
             set_key(str(target / "queue.env"), "OUTBOX_POLL_SECONDS", "0.2")
             set_key(str(target / "queue.env"), "OUTBOX_REPLAY_SECONDS", "5")
             override = Path(folder) / "fixture.json"

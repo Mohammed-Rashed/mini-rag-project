@@ -585,15 +585,23 @@ class Membership(Base):
 
 
 class MemberInvitation(Entity):
-    """EXT-03.G: a one-time link to join a team. Like memberships, it is read before a tenant is known."""
+    """EXT-03.G: a one-time link to join a team. EXT-03.H: or to start a company and own it, which is made on joining.
+    Like memberships, it is read before a tenant is known."""
     __tablename__ = "member_invitations"
     __table_args__ = (
-        sa.CheckConstraint("role IN ('ADMIN', 'EDITOR', 'VIEWER', 'AGENT')", name="ck_member_invitations_role"),
+        sa.CheckConstraint("role IN ('OWNER', 'ADMIN', 'EDITOR', 'VIEWER', 'AGENT')", name="ck_member_invitations_role"),
+        sa.CheckConstraint("(role <> 'OWNER' AND org_id IS NOT NULL AND company_name IS NULL AND company_slug IS NULL AND limits IS NULL)"
+            " OR (role = 'OWNER' AND (org_id IS NULL) = (accepted_at IS NULL) AND company_name IS NOT NULL"
+            " AND company_slug IS NOT NULL AND limits IS NOT NULL)", name="ck_member_invitations_kind"),
         sa.CheckConstraint("email = lower(email) AND email = btrim(email)", name="ck_member_invitations_normalized_email"),
         sa.CheckConstraint("(accepted_at IS NULL) = (accepted_by IS NULL)", name="ck_member_invitations_accepted"),
         sa.Index("uq_member_invitations_open", "org_id", "email", unique=True, postgresql_where=sa.text("accepted_at IS NULL")),
+        sa.Index("uq_member_invitations_company", "company_slug", unique=True, postgresql_where=sa.text("accepted_at IS NULL")),
     )
-    org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"))
+    org_id: Mapped[Optional[UUID]] = mapped_column(sa.ForeignKey("organizations.id"))
+    company_name: Mapped[Optional[str]] = mapped_column(sa.String(100))
+    company_slug: Mapped[Optional[str]] = mapped_column(sa.String(63))
+    limits: Mapped[Optional[dict]] = mapped_column(JSONB)
     email: Mapped[str] = mapped_column(sa.String(254))
     role: Mapped[str] = mapped_column(sa.String(16))
     token_digest: Mapped[str] = mapped_column(sa.String(64), unique=True)

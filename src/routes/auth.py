@@ -141,6 +141,12 @@ def cookie_unauthorized(settings):
     return error
 
 
+def require_open_registration(request: Request) -> None:
+    """EXT-03.H: people join and companies start with a link. The operator may open the rest, e.g. for development."""
+    if not getattr(request.app.state, "registration_open", False):
+        raise HTTPException(status_code=403, detail="Registration is closed; ask for an invitation")
+
+
 async def current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer),
                        session: AsyncSession = Depends(get_session)):
     if credentials is None or not TOKEN.fullmatch(credentials.credentials):
@@ -167,7 +173,7 @@ async def staff_context(org_id: UUID, user=Depends(current_user), session: Async
     return tenant.require(auth.Role.OWNER, auth.Role.ADMIN, auth.Role.AGENT)
 
 
-@router.post("/auth/register", status_code=201, dependencies=[Depends(require_writable)])
+@router.post("/auth/register", status_code=201, dependencies=[Depends(require_writable), Depends(require_open_registration)])
 async def register(body: Credentials, response: Response, session: AsyncSession = Depends(get_session)):
     no_cache(response)
     return identity(await auth.register(session, *body.normalized(registered=True)))
@@ -219,9 +225,10 @@ async def logout(request: Request, body: Optional[RefreshRequest] = None,
 
 
 @router.get("/me")
-async def me(user=Depends(current_user), session: AsyncSession = Depends(get_session)):
-    rows = await MembershipRepository(session).organizations(user.id)
-    return {**identity(user), "memberships": [organization(org, role) for org, role in rows]}
+async def me(request: Request, user=Depends(current_user), session: AsyncSession = Depends(get_session)):
+    rows, platform = await MembershipRepository(session).organizations(user.id), getattr(request.app.state, "platform_company", None)
+    return {**identity(user), "memberships": [
+        {**organization(org, role), **({"platform": True} if org.slug == platform else {})} for org, role in rows]}
 
 
 @router.get("/organizations")
@@ -229,9 +236,11 @@ async def organizations(user=Depends(current_user), session: AsyncSession = Depe
     return [organization(org, role) for org, role in await MembershipRepository(session).organizations(user.id)]
 
 
-@router.post("/organizations", status_code=201, dependencies=[Depends(require_writable)])
-async def create_organization(body: OrganizationCreate, user=Depends(current_user),
+@router.post("/organizations", status_code=201, dependencies=[Depends(require_writable), Depends(require_open_registration)])
+async def create_organization(body: OrganizationCreate, request: Request, user=Depends(current_user),
                               session: AsyncSession = Depends(get_session)):
+    if body.slug == getattr(request.app.state, "platform_company", None):  # not made yet: its owner would add companies
+        raise HTTPException(status_code=409, detail="Organization slug already exists")
     org = await MembershipRepository(session).create(user.id, body.name, body.slug)
     if org is None:
         raise HTTPException(status_code=409, detail="Organization slug already exists")

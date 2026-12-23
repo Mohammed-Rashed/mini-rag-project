@@ -131,7 +131,7 @@ class EmbeddingCacheTests(unittest.IsolatedAsyncioTestCase):
         import main
         settings = SimpleNamespace(MIGRATION_READ_ONLY=False, DB_BACKEND="MONGODB", DATABASE_URL=None,
             MIGRATION_LEGACY_ROUTES=False, MONGO_URL="mongodb://localhost", MONGO_DB_NAME="test",
-            VECTOR_DB_BACKEND="QDRANT")
+            VECTOR_DB_BACKEND="QDRANT", REGISTRATION_OPEN=False, PLATFORM_COMPANY=None)
         for failure in (False, True):
             app, backend = FastAPI(), NoOpCacheProvider()
             backend.close = AsyncMock()

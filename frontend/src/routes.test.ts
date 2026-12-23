@@ -7,7 +7,7 @@ describe('page addresses', () => {
   it('gives every page and item one address that leads back to it', () => {
     const pages: [PageId, string?][] = [['home'], ['inbox'], ['inbox', id], ['conversations'], ['conversations', id], ['questions'], ['questions', id],
       ['knowledge'], ['knowledge', id], ['assistants'], ['assistants', id], ['playground'], ['playground', id],
-      ['integrations'], ['integrations', 'widget'], ['integrations', 'verification'], ['usage'], ['team']]
+      ['integrations'], ['integrations', 'widget'], ['integrations', 'verification'], ['usage'], ['team'], ['companies']]
     const paths = pages.map(([page, item]) => routePath('nour-store', page, item))
     expect(new Set(paths).size).toBe(pages.length)
     expect(paths.slice(0, 3)).toEqual(['/app/nour-store', '/app/nour-store/inbox', `/app/nour-store/inbox/${id}`])
@@ -31,7 +31,7 @@ describe('page addresses', () => {
   })
   it('knows no other address', () => {
     for (const path of ['/index.html', '/login', '/invite/me', '/apps/acme', '/x/app/acme', '/app/Acme', '/app/acme-', '/app/a%20b', '/app/acme/nothing',
-      '/app/acme/constructor', '/app/acme/toString', '/app/acme//', '/app//inbox', '//app/acme', '/app/acme/inbox/1', `/app/acme/usage/${id}`,
+      '/app/acme/constructor', '/app/acme/toString', '/app/acme//', '/app//inbox', '//app/acme', '/app/acme/inbox/1', `/app/acme/usage/${id}`, `/app/acme/companies/${id}`,
       `/app/acme/inbox/${id}/more`, '/app/acme/integrations/other', `/app/acme/integrations/${id}`])
       expect(parseRoute(path), path).toBeNull()
   })

@@ -502,7 +502,7 @@ Arabic answers, citations and missing-answer behavior between temporary
 Qdrant and the backfilled PostgreSQL fixture. Only test setup publishes the
 disposable versions for retrieval.
 
-## Authentication and organization membership (MR-11, EXT-03.G)
+## Authentication and organization membership (MR-11, EXT-03.G, EXT-03.H)
 
 Apply Alembic revision `0007` with the migration role and configure
 `DATABASE_URL` for the restricted application role. Account and organization
@@ -511,18 +511,20 @@ compatibility routes to an explicitly enabled, private read-only migration rehea
 
 | Method | Path (under /api/v1) | Purpose |
 | --- | --- | --- |
-| POST | /auth/register | Create an account with email and password |
+| POST | /auth/register | Create an account with email and password. Closed unless `REGISTRATION_OPEN=true` |
 | POST | /auth/login | Return a short-lived access token and rotating refresh token |
 | POST | /auth/refresh | Exchange the current refresh token for a replacement pair |
 | POST | /auth/logout | Revoke the session using its current refresh token |
 | GET | /me | Current identity and active organization memberships |
-| GET / POST | /organizations | List own organizations or create one |
+| GET / POST | /organizations | List own organizations, or create one. Creating is closed unless `REGISTRATION_OPEN=true` |
 | GET | /organizations/{org_id}/members | Owner or admin member list |
 | PUT / DELETE | /organizations/{org_id}/members/{user_id} | Owner assigns or removes a registered member |
 | GET / POST | /organizations/{org_id}/invitations | Owner lists open invitations, or makes a one-time link for an email and a role |
 | DELETE | /organizations/{org_id}/invitations/{invitation_id} | Owner cancels an open invitation |
 | POST | /auth/invitations/preview | What a link offers, without using it: organization, email, role, and whether the email has an account |
 | POST | /auth/invitations/accept | Join with the link's token and a password, and sign in like `/auth/login` |
+| GET / POST | /organizations/{org_id}/companies | Platform owner lists the companies and open links, or makes a one-time link that starts a company |
+| DELETE | /organizations/{org_id}/companies/invitations/{invitation_id} | Platform owner cancels such a link before it is used |
 
 Register and log in using JSON with `email` and `password` fields. Passwords
 must have at least 12 characters and at most 1024 UTF-8 bytes. The server
@@ -553,9 +555,21 @@ returned once and only its digest is stored. `preview` and `accept` answer `404`
 link that is unknown, expired, cancelled or replaced, and `410` for one that was used.
 Requires migration `0038`. See [EXT-03.G report](../docs/EXT-03G-invite-link.md).
 
+A new company starts the same way. `PLATFORM_COMPANY` names the company that runs the
+platform by its slug, and only its owner can use `/companies`; everywhere else these
+routes answer `404`. The owner posts `{"name":"Nour Store","slug":"nour","email":"mona@example.com"}`
+and sends Mona the link, which `preview` and `accept` handle like a team link with the
+role OWNER. The organization, Mona's membership and a copy of the platform company's
+usage limits are made together when she joins, so an unused link leaves nothing behind.
+`409` means that the slug is taken or promised to another email, or, with the detail
+`limits_not_set`, that the platform company has no enabled limits to copy.
+Registering and creating an organization directly answer `403` unless
+`REGISTRATION_OPEN=true`: for the first account of a new server, or for development.
+Requires migration `0039`. See [EXT-03.H report](../docs/EXT-03H-company-invite.md).
+
 Migration read-only mode pauses account/session mutation and membership changes.
-For public deployment, place authentication behind TLS, and put rate limits on login,
-register and `/auth/invitations/`. Dashboard secure token storage and the
+For public deployment, place authentication behind TLS, and put rate limits on login
+and `/auth/invitations/`. Dashboard secure token storage and the
 authenticated KB lifecycle are subsequent tasks in the implementation plan.
 
 Test with a disposable PostgreSQL container from `src/`.
@@ -563,6 +577,7 @@ Test with a disposable PostgreSQL container from `src/`.
 ```bash
 MR11_INTEGRATION=1 python -m unittest discover -s ../eval -p test_auth.py -v
 MR11_INTEGRATION=1 python -m unittest discover -s ../eval -p test_invitations.py -v
+MR11_INTEGRATION=1 python -m unittest discover -s ../eval -p test_companies.py -v
 ```
 
 ## Knowledge-base management and tenant isolation (MR-12)
