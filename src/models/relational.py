@@ -432,6 +432,7 @@ class WidgetSession(Entity):
         sa.CheckConstraint("expires_at <= renew_until", name="ck_widget_sessions_expiry"),
         sa.Index("ix_widget_sessions_widget", "org_id", "widget_id", "expires_at"),
         sa.UniqueConstraint("proof_digest", name="uq_widget_sessions_proof"),
+        sa.UniqueConstraint("resume_digest", name="uq_widget_sessions_resume"),
     )
     org_id: Mapped[UUID]
     widget_id: Mapped[UUID]
@@ -440,6 +441,7 @@ class WidgetSession(Entity):
     parent_origin: Mapped[str] = mapped_column(sa.String(300))
     token_digest: Mapped[str] = mapped_column(sa.String(64), unique=True)
     proof_digest: Mapped[Optional[str]] = mapped_column(sa.String(64))  # EXT-09.B single-use bot proof
+    resume_digest: Mapped[Optional[str]] = mapped_column(sa.String(64))  # EXT-09.D: reopens this chat on the next page
     expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
     renew_until: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
     revoked_at: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))
@@ -684,6 +686,22 @@ class DocumentVersion(Entity):
     chunk_overlap: Mapped[int] = mapped_column(server_default="100")
     source_name: Mapped[Optional[str]]
 
+
+
+class WrittenAnswer(Base):
+    """EXT-07.D: text that staff wrote for a question without an answer; the document holds it as knowledge."""
+    __tablename__ = "written_answers"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(["org_id", "kb_id", "document_id"],
+                                ["documents.org_id", "documents.kb_id", "documents.id"], ondelete="CASCADE"),
+        sa.UniqueConstraint("org_id", "kb_id", "question_digest", name="uq_written_answers_question"),
+    )
+    document_id: Mapped[UUID] = mapped_column(primary_key=True)
+    org_id: Mapped[UUID]
+    kb_id: Mapped[UUID]
+    question_digest: Mapped[str] = mapped_column(sa.String(64))  # of the customer's own words
+    question: Mapped[str] = mapped_column(sa.String(500))
+    answer: Mapped[str] = mapped_column(sa.String(2000))
 
 
 class Chunk(Entity):

@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import jwt
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from models.relational import Conversation, CustomerVerification, VerificationIssuer
@@ -170,8 +170,12 @@ async def decode(session, settings, org_id, assertion, binding, issuer_id=None):
     return row, claims, operations_of(claims)
 
 
-async def exchange(session, settings, scope, conversation_id, assertion, *, binding=None, issuer_id=None):
-    """Mint (or, for an identical retry, return) the proof for one conversation. Session is conversation-bound."""
+async def exchange(session, settings, scope, conversation_id, assertion, *, binding=None, issuer_id=None,
+                   single_customer=False):
+    """Mint (or, for an identical retry, return) the proof for one conversation. Session is conversation-bound.
+
+    single_customer (EXT-09.D): the bubble's conversation outlives a page, so it never passes from one signed-in
+    customer to another; a different one is refused before anything is stored and starts a new conversation."""
     conversation = await session.scalar(select(Conversation.id).where(Conversation.org_id == scope.org_id,
         Conversation.id == conversation_id, Conversation.actor_kind == scope.actor_kind, Conversation.actor_id == scope.actor_id,
         Conversation.integration_id == scope.integration_id, Conversation.channel == scope.channel))
@@ -179,6 +183,10 @@ async def exchange(session, settings, scope, conversation_id, assertion, *, bind
         raise failed()
     binding = {"external_user_id": scope.actor_id} if binding is None else binding
     row, claims, operations = await decode(session, settings, scope.org_id, assertion, binding, issuer_id)
+    if single_customer and await session.scalar(select(CustomerVerification.id).where(
+            CustomerVerification.org_id == scope.org_id, CustomerVerification.conversation_id == conversation_id,
+            or_(CustomerVerification.issuer_id != row.id, CustomerVerification.subject != claims["sub"])).limit(1)):
+        raise QuotaError(409, "customer_changed")
     digest = hashlib.sha256(f"{row.id}|{claims['jti']}".encode()).hexdigest()
     now = await database_now(session)
     existing = await session.scalar(select(CustomerVerification).where(CustomerVerification.org_id == scope.org_id,
@@ -210,9 +218,12 @@ class VerifiedCustomer:
 
 
 async def active_proof(session, scope, conversation_id, operation):
-    """The verified customer for one operation in this conversation, or None. Checked on every use (EXT-02.B)."""
+    """The verified customer for one operation in this conversation, or None. Checked on every use (EXT-02.B).
+
+    The customer proven last counts, through the oldest of their proofs that is still valid: the bubble proves the same
+    customer again on every page (EXT-09.D), and that must not throw away the answer the previous page asked for."""
     now = await database_now(session)
-    proof = await session.scalar(select(CustomerVerification).join(VerificationIssuer,
+    valid = (select(CustomerVerification).join(VerificationIssuer,
             (VerificationIssuer.org_id == CustomerVerification.org_id) & (VerificationIssuer.id == CustomerVerification.issuer_id))
         .join(Conversation, (Conversation.org_id == CustomerVerification.org_id) & (Conversation.id == CustomerVerification.conversation_id))
         .where(CustomerVerification.org_id == scope.org_id, CustomerVerification.conversation_id == conversation_id,
@@ -220,9 +231,19 @@ async def active_proof(session, scope, conversation_id, operation):
                Conversation.actor_kind == scope.actor_kind, Conversation.actor_id == scope.actor_id,
                CustomerVerification.revoked_at.is_(None), CustomerVerification.expires_at > now,
                VerificationIssuer.revoked_at.is_(None), VerificationIssuer.version == CustomerVerification.issuer_version,
-               CustomerVerification.operations.contains([operation]))
-        .order_by(CustomerVerification.created_at.desc()).limit(1))
+               CustomerVerification.operations.contains([operation])))
+    last = await session.scalar(valid.order_by(CustomerVerification.created_at.desc()).limit(1))
+    if last is None:
+        return None
+    proof = await session.scalar(valid.where(CustomerVerification.issuer_id == last.issuer_id,
+        CustomerVerification.subject == last.subject).order_by(CustomerVerification.created_at).limit(1))
     return None if proof is None else VerifiedCustomer(proof.id, proof.subject, proof.expires_at)
+
+
+async def was_verified(session, scope, conversation_id):
+    """EXT-09.D: a customer was signed in at some point in this conversation (even if that proof ended)."""
+    return await session.scalar(select(CustomerVerification.id).where(CustomerVerification.org_id == scope.org_id,
+        CustomerVerification.conversation_id == conversation_id).limit(1)) is not None
 
 
 async def revoke_conversation(session, scope, conversation_id):

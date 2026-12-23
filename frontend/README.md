@@ -162,7 +162,10 @@ loader) draws a launcher in a shadow root and lazily opens `embed.html`, a
 cross-origin iframe from this host. The iframe learns the host page's origin only
 from the browser-verified `MessageEvent.origin` of `SANAD_INIT`; the API then
 checks it against the widget's allowlist. The guest token lives only in the
-iframe's memory. See [MR-30 report](../docs/MR-30-widget-embed.md).
+iframe's memory. A separate resume key in the iframe's own `sessionStorage` continues
+the chat on the next page of the same tab, for a day at most. See the
+[MR-30](../docs/MR-30-widget-embed.md) and
+[EXT-09.D](../docs/EXT-09D-widget-continuity.md) reports.
 
 ## Conversations and usage — MR-31
 
@@ -222,7 +225,8 @@ unprivileged, read-only nginx image. Its config is in `deploy/nginx.conf` and
 `/api/` proxy. Missing assets return 404, deep links fall back to `index.html`,
 and logs contain no query strings or bodies. Run `npm run build` before
 `docker compose ... up --build`; see `docker/RUNTIME.md`. Persistent login uses the HttpOnly refresh cookie
-described above; do not add localStorage/sessionStorage tokens.
+described above; do not add localStorage/sessionStorage tokens (the bubble's resume key,
+EXT-09.D, is the one approved exception).
 
 ## Focused tests
 

@@ -1,30 +1,35 @@
 /* EXT-07.B: what customers asked and how it went (owners and admins). Every share shows what it is a share of. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent, ReactNode } from 'react'
-import { ApiError } from './session'
+import { ApiError, StaleSession } from './session'
 import type { DashboardSession, Organization } from './session'
+import { AnswerForm } from './AnswerForm'
 import { AssistantApi } from './assistant-api'
 import { InsightsApi } from './insights-api'
 import { actorLabel, ConversationView, number, useLoad, when } from './InsightsWorkspace'
 import { insightsCopy } from './insights-copy'
 import { inboxCopy } from './inbox-copy'
+import { KnowledgeApi } from './knowledge-api'
+import type { AnswerText } from './knowledge-api'
 import { knowledgeCopy } from './knowledge-copy'
-import { errorText, Pager } from './KnowledgeWorkspace'
+import { errorText, Pager, useMutation } from './KnowledgeWorkspace'
 import { feedbackReasons } from './message-feedback'
 import { percent, QuestionsReportApi, reportPeriod } from './questions-report-api'
-import type { QuestionsSummary, ReportPeriod } from './questions-report-api'
+import type { QuestionsSummary, ReportPeriod, UnansweredQuestion } from './questions-report-api'
 import { questionsReportCopy } from './questions-report-copy'
+import { writtenAnswerCopy } from './written-answer-copy'
 
 type Locale = 'en' | 'ar'
 type Failure = (error: unknown) => void
 type Open = (id: string, event: MouseEvent<HTMLElement>) => void
-type ListProps = { api: QuestionsReportApi; period: ReportPeriod; locale: Locale; onFailure: Failure; open: Open }
+type ListProps = { api: QuestionsReportApi; knowledge: KnowledgeApi; period: ReportPeriod; locale: Locale; onFailure: Failure; open: Open }
 const language = (locale: Locale) => locale === 'ar' ? 'ar-EG' : 'en-US'
 
 export function QuestionsReport({ session, organization, locale, onFailure, openKnowledge }: {
   session: DashboardSession; organization: Organization; locale: Locale; onFailure: Failure; openKnowledge: () => void }) {
   const t = questionsReportCopy[locale], k = knowledgeCopy[locale], i = insightsCopy[locale]
   const api = useMemo(() => new QuestionsReportApi(session, organization.id), [session, organization.id])
+  const knowledge = useMemo(() => new KnowledgeApi(session, organization.id), [session, organization.id])
   const history = useMemo(() => new InsightsApi(session, organization.id), [session, organization.id])
   const assistantsApi = useMemo(() => new AssistantApi(session, organization.id), [session, organization.id])
   const [filter, setFilter] = useState({ assistantId: '', days: 30, revision: 0 })
@@ -32,7 +37,10 @@ export function QuestionsReport({ session, organization, locale, onFailure, open
   const opener = useRef<HTMLElement | null>(null), panel = useRef<HTMLDivElement | null>(null)
   const assistants = useLoad(useCallback((signal: AbortSignal) => assistantsApi.list(1, signal), [assistantsApi]), onFailure)
   const period = useMemo(() => reportPeriod(filter.days, filter.assistantId || undefined), [filter])
-  const summary = useLoad(useCallback((signal: AbortSignal) => api.summary(period, signal), [api, period]), onFailure)
+  const summary = useLoad(useCallback(async (signal: AbortSignal) => {
+    const data = await api.summary(period, signal)
+    return { data, period: { ...period, since: data.since, until: data.until } }  // one period for every section and page
+  }, [api, period]), onFailure)
   // The report stays mounted behind an open conversation, so closing it returns to the same page and place.
   useEffect(() => { (openId ? panel : opener).current?.focus() }, [openId])
   const open: Open = (id, event) => { opener.current = event.currentTarget; setOpenId(id) }
@@ -50,8 +58,8 @@ export function QuestionsReport({ session, organization, locale, onFailure, open
       </div>
       {summary.loading && <p role="status">{k.loading}</p>}
       {summary.error != null && <Problem error={summary.error} locale={locale} />}
-      {summary.data && (summary.data.questions.total === 0 ? <p className="card empty-line">{t.noQuestions}</p> :
-        <Report key={period.until.getTime()} data={summary.data} api={api} period={period} locale={locale}
+      {summary.data && (summary.data.data.questions.total === 0 ? <p className="card empty-line">{t.noQuestions}</p> :
+        <Report key={summary.data.period.until} data={summary.data.data} api={api} knowledge={knowledge} period={summary.data.period} locale={locale}
           onFailure={onFailure} open={open} openKnowledge={openKnowledge} />)}
     </section>
     {openId && <section className="insights" aria-label={i.conversations}>
@@ -129,22 +137,59 @@ function Breakdown({ label, rows, total, locale }: { label: string; rows: { key:
   </li>)}</ul>
 }
 
-function Unanswered({ api, period, locale, onFailure, open }: ListProps) {
+function Unanswered({ api, knowledge, period, locale, onFailure, open }: ListProps) {
   const t = questionsReportCopy[locale], k = knowledgeCopy[locale], i = insightsCopy[locale]
   const [page, setPage] = useState(1)
   const list = useLoad(useCallback((signal: AbortSignal) => api.unanswered(period, page, signal), [api, period, page]), onFailure)
   if (list.loading) return <p role="status">{k.loading}</p>
   if (!list.data) return <Problem error={list.error} locale={locale} />
   return <>
-    <ol className="report-list">{list.data.items.map(item => <li key={item.question}>
+    <ol className="report-list">{list.data.items.map(item => <li key={item.message_id}>
       <p className="report-question" dir="auto">{item.question}</p>
       <span className="row-meta"><strong>{t.times(item.times, number(item.times, locale))}</strong>
         <span className={`channel channel-${item.channel}`}>{i[item.channel]}</span><span dir="auto">{item.assistant_name}</span>
         <time dateTime={item.last_asked_at}>{when(item.last_asked_at, locale)}</time>
-        <button className="link-button" onClick={event => open(item.conversation_id, event)}>{t.open}</button></span></li>)}</ol>
+        <button className="link-button" onClick={event => open(item.conversation_id, event)}>{t.open}</button></span>
+      <QuestionAnswer item={item} api={knowledge} locale={locale} onFailure={onFailure} /></li>)}</ol>
     {list.data.limited && <p className="muted small">{t.limited(number(list.data.questions, locale))}</p>}
     {list.data.total_pages > 1 && <Pager page={page} pages={list.data.total_pages} change={setPage} t={k} disabled={list.loading} />}
   </>
+}
+
+/** The answer staff wrote for one question. The list keeps its order while they work; a new load sorts it again. */
+function QuestionAnswer({ item, api, locale, onFailure }: { item: UnansweredQuestion; api: KnowledgeApi; locale: Locale; onFailure: Failure }) {
+  const t = writtenAnswerCopy[locale]
+  const [current, setCurrent] = useState({ answer: item.answer, again: item.asked_again })
+  const [editing, setEditing] = useState(false)
+  const saving = useMutation(onFailure)
+  const box = useRef<HTMLDivElement | null>(null), failure = useRef(onFailure)
+  failure.current = onFailure
+  const { answer, again } = current
+  useEffect(() => {
+    if (answer?.state !== 'preparing') return
+    const controller = new AbortController()
+    const timer = setTimeout(() => api.answer(answer.document_id, controller.signal)
+      .then(next => { if (!controller.signal.aborted) setCurrent({ answer: next, again: false }) })
+      .catch(error => {
+        if (controller.signal.aborted || error instanceof StaleSession) return
+        failure.current(error)
+        setCurrent({ answer: { ...answer }, again: false })  // one failed look is not the last one
+      }), 3000)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [api, answer])
+  function close() { setEditing(false); box.current?.focus() }
+  function save(text: AnswerText) {
+    void saving.run(signal => answer ? api.editAnswer(answer, text, signal) : api.answerQuestion(item.message_id, text, signal),
+      saved => { setCurrent({ answer: saved, again: false }); close() }, '')
+  }
+  const state = !answer ? '' : again ? 'again' : answer.state
+  return <div className="question-answer" ref={box} tabIndex={-1}>
+    {answer && !editing && <div className="report-answer"><span className="visually-hidden">{t.answer}</span><p dir="auto">{answer.answer}</p></div>}
+    <div className="answer-state"><span role="status" className={state && `answer-${state}`}>{state && t[state]}</span>
+      {!editing && answer?.state !== 'preparing' && <button onClick={() => { saving.reset(); setEditing(true) }}>{answer ? t.edit : t.write}</button>}</div>
+    {editing && <AnswerForm label={answer ? t.edit : t.write} initial={answer ?? { question: item.question, answer: '' }} locale={locale}
+      busy={saving.busy} error={saving.error} save={save} cancel={close} />}
+  </div>
 }
 
 function Negative({ api, period, locale, onFailure, open }: ListProps) {

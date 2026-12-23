@@ -1,11 +1,13 @@
 /* EXT-07.B: questions report client. A rate is null when there is nothing to measure; that is "no data", not zero. */
 import { ApiError } from './session'
 import type { DashboardSession } from './session'
-import { uuid } from './knowledge-api'
+import { uuid, writtenAnswer } from './knowledge-api'
+import type { WrittenAnswer } from './knowledge-api'
 import { readFeedback } from './message-feedback'
 import type { Feedback } from './message-feedback'
 
-export type ReportPeriod = { since: Date; until: Date; assistantId?: string }
+/** Without `until` the server ends the period now. The lists repeat the times that came with the summary. */
+export type ReportPeriod = { since: string; until?: string; assistantId?: string }
 export type QuestionsSummary = {
   since: string; until: string
   questions: { total: number; recorded: number; unknown: number; answered: number; tool: number; not_found: number; handoff: number;
@@ -13,8 +15,9 @@ export type QuestionsSummary = {
   feedback: { answers: number; up: number; down: number; rate: number | null; reasons: { reason: Feedback['reason']; count: number }[] }
   handoffs: { total: number; reasons: { reason: string; count: number }[] }
 }
-export type UnansweredQuestion = { question: string; times: number; last_asked_at: string; conversation_id: string;
-  channel: 'api' | 'widget' | 'whatsapp'; assistant_name: string }
+/** `asked_again`: customers asked it after the written answer was in use, and the assistant still found none. */
+export type UnansweredQuestion = { message_id: string; question: string; times: number; last_asked_at: string; conversation_id: string;
+  channel: 'api' | 'widget' | 'whatsapp'; assistant_name: string; answer: WrittenAnswer | null; asked_again: boolean }
 export type NegativeAnswer = { message_id: string; answered_at: string; conversation_id: string; question: string; answer: string;
   answer_cut: boolean; reason: Feedback['reason']; comment: string | null; assistant_name: string }
 /** `limited`: only the newest `questions` were grouped, and older ones exist. */
@@ -39,8 +42,9 @@ function summary(value: unknown): QuestionsSummary {
 
 function unanswered(value: unknown): UnansweredQuestion {
   const i = value as UnansweredQuestion
-  if (!i || !text(i.question, 1000) || !count(i.times) || !time(i.last_asked_at) || !uuid(i.conversation_id) ||
-      !['api', 'widget', 'whatsapp'].includes(i.channel) || !text(i.assistant_name, 200)) throw new ApiError(502)
+  if (!i || !uuid(i.message_id) || !text(i.question, 1000) || !count(i.times) || !time(i.last_asked_at) || !uuid(i.conversation_id) ||
+      !['api', 'widget', 'whatsapp'].includes(i.channel) || !text(i.assistant_name, 200) || typeof i.asked_again !== 'boolean') throw new ApiError(502)
+  if (i.answer !== null) writtenAnswer(i.answer)
   return i
 }
 
@@ -60,7 +64,8 @@ export class QuestionsReportApi {
   }
 
   #query(period: ReportPeriod) {
-    const query = new URLSearchParams({ since: period.since.toISOString(), until: period.until.toISOString() })
+    const query = new URLSearchParams({ since: period.since })
+    if (period.until) query.set('until', period.until)
     if (period.assistantId) { if (!uuid(period.assistantId)) throw new ApiError(400); query.set('assistant_id', period.assistantId) }
     return query
   }
@@ -83,9 +88,9 @@ export class QuestionsReportApi {
   negative(period: ReportPeriod, page: number, signal: AbortSignal) { return this.#page('negative', negative, period, page, signal) }
 }
 
-/** The last `days` days up to now, fixed once so every section and page describes the same period. */
+/** The last `days` days. The server decides when "now" is, so a slow clock here cannot hide the newest questions. */
 export function reportPeriod(days: number, assistantId?: string, now = new Date()): ReportPeriod {
-  return { since: new Date(now.getTime() - days * 86400000), until: now, assistantId }
+  return { since: new Date(now.getTime() - days * 86400000).toISOString(), assistantId }
 }
 
 /** A share for display, or null when there is none. A few in thousands never reads as "0%", nor almost all as "100%". */

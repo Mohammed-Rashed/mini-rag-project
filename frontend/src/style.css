@@ -540,6 +540,21 @@ label.check span:first-of-type { flex: 1; overflow-wrap: anywhere; }
 .report-question { font-weight: 600; }
 .report-answer { font-size: .88rem; color: var(--ink-2); }
 .report-list .row-meta { align-items: center; }
+.question-answer { display: grid; gap: .35rem; }
+.question-answer:focus { outline: none; }
+.answer-state { display: flex; align-items: center; gap: .4rem .8rem; flex-wrap: wrap; font-size: .82rem; }
+.answer-state button { font-size: .82rem; padding: .35rem .8rem; }
+.answer-preparing { color: var(--muted); }
+.answer-ready { color: var(--accent-strong); }
+.answer-ready::before { content: '✓ '; }
+.answer-failed, .answer-again { color: #92400e; }
+.answer-form { margin-block-start: .35rem; }
+.answer-form label { margin-block: .6rem .3rem; }
+.answer-form textarea { inline-size: 100%; }
+.answer-form .primary { inline-size: auto; margin: 0; }
+.document-card .answer-form { margin-block-end: 1.2rem; }
+.written-answer { white-space: pre-wrap; overflow-wrap: anywhere; margin-block: 0 1rem; }
+.badges { display: flex; gap: .4rem; flex-wrap: wrap; }
 .report-list .row-meta .link-button { margin-inline-start: auto; }
 .report-conversation .back { display: inline; }
 .report-conversation .conversation-detail header { flex-wrap: wrap; justify-content: flex-start; gap: .2rem 1.2rem; }

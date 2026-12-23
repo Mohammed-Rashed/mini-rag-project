@@ -37,6 +37,15 @@ class AssistantSchemaTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             CreateAssistant(kb_id=uuid4(), public_id="bad/id", name="test")
 
+    def test_update_accepts_every_setting_a_read_returns(self):
+        # The dashboard sends all of an assistant's settings back when it saves.
+        full = AssistantSettings(handoff=True, handoff_topics=["refund"], handoff_phrases=["cancel plan"]).model_dump()
+        self.assertEqual(UpdateAssistant(expected_revision=1, settings=full).settings.model_dump(exclude_unset=True), full)
+        for settings in ({"handoff": None}, {"handoff": "yes"}, {"handoff_topics": ["billing"]}, {"handoff_phrases": ["x"]},
+                         {"answer_cache": None}, {"system_prompt": "unexpected"}):
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                UpdateAssistant(expected_revision=1, settings=settings)
+
 
 @unittest.skipUnless(os.getenv("MR20_INTEGRATION") == "1", "requires disposable PostgreSQL")
 class AssistantApiTests(DocumentFixture, unittest.TestCase):
@@ -56,6 +65,17 @@ class AssistantApiTests(DocumentFixture, unittest.TestCase):
     def patch(self, value, **changes):
         return self.client.patch(self.path + "/" + value["id"], headers=self.headers,
             json={"expected_revision": value["revision"], **changes})
+
+    def test_saving_all_settings_and_turning_on_handoff_later(self):
+        value = self.create()
+        same = self.patch(value, settings=value["settings"])
+        self.assertEqual((same.status_code, same.json().get("revision")), (200, value["revision"]), same.text)
+        wanted = {**value["settings"], "handoff": True, "handoff_topics": ["complaint"], "handoff_phrases": [" cancel  plan "]}
+        saved = self.patch(value, settings=wanted)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["settings"], {**wanted, "handoff_phrases": ["cancel plan"]})
+        partial = self.patch(saved.json(), settings={"tone": "friendly"}).json()["settings"]
+        self.assertEqual(partial, {**saved.json()["settings"], "tone": "friendly"})
 
     def test_crud_publish_revision_partial_settings_and_archive(self):
         value = self.create(settings={"language": "ar", "top_k": 7, "score_threshold": .5})

@@ -3,8 +3,10 @@ import type { FormEvent } from 'react'
 import { ApiError, StaleSession } from './session'
 import type { DashboardSession, Organization } from './session'
 import { KnowledgeApi, canRetry, pending } from './knowledge-api'
-import type { DocumentRecord, KnowledgeBase, Page } from './knowledge-api'
+import type { DocumentRecord, KnowledgeBase, Page, WrittenAnswer } from './knowledge-api'
+import { AnswerForm } from './AnswerForm'
 import { knowledgeCopy } from './knowledge-copy'
+import { writtenAnswerCopy } from './written-answer-copy'
 
 type Locale = 'en' | 'ar'
 type Labels = typeof knowledgeCopy.en
@@ -50,7 +52,9 @@ export function useCollection<T>(read: (signal: AbortSignal) => Promise<Page<T>>
     void load()
     return () => { controller.abort(); clearTimeout(timer) }
   }, [read, shouldPoll, revision])
-  return { data, error, loading, refresh: () => setRevision(v => v + 1) }
+  // Clears the list in the same step: the old rows must not come back for a moment after a change was saved.
+  function refresh() { setData(null); setLoading(true); setError(null); setRevision(v => v + 1) }
+  return { data, error, loading, refresh }
 }
 
 export function useMutation(onFailure: Failure) {
@@ -101,7 +105,7 @@ export function KnowledgeWorkspace({ session, organization, locale, onFailure }:
   const t = knowledgeCopy[locale]
   const read = useCallback((signal: AbortSignal) => api.knowledgeBases(page, signal), [api, page])
   // The list component is replaced while viewing documents; no background KB requests.
-  if (selected) return <Documents key={selected.id} api={api} kb={selected} role={organization.role} t={t}
+  if (selected) return <Documents key={selected.id} api={api} kb={selected} role={organization.role} t={t} locale={locale}
     onBack={() => setSelected(null)} onFailure={onFailure} />
   return <KnowledgeList key="list" read={read} api={api} t={t} organization={organization} onFailure={onFailure}
     page={page} setPage={setPage} name={name} setName={setName} publicId={publicId} setPublicId={setPublicId} onSelect={setSelected} />
@@ -143,20 +147,27 @@ function KnowledgeList({ read, api, t, organization, onFailure, page, setPage, n
   </section>
 }
 
-function Documents({ api, kb, role, t, onBack, onFailure }: {
-  api: KnowledgeApi; kb: KnowledgeBase; role: string; t: Labels; onBack: () => void; onFailure: Failure;
+/** A written answer is stored under the neutral name that visitors see; staff recognise it by its question. */
+const title = (doc: DocumentRecord) => doc.written_answer?.question ?? doc.name
+
+function Documents({ api, kb, role, t, locale, onBack, onFailure }: {
+  api: KnowledgeApi; kb: KnowledgeBase; role: string; t: Labels; locale: Locale; onBack: () => void; onFailure: Failure;
 }) {
+  const w = writtenAnswerCopy[locale]
   const [page, setPage] = useState(1)
   const [file, setFile] = useState<File | null>(null)
   const [fileError, setFileError] = useState(false)
   const [inputKey, setInputKey] = useState(0)
   const [confirm, setConfirm] = useState<string | null>(null)
+  // The answer as it was when its form opened: the list may change under the form, and saving must notice that.
+  const [opened, setOpened] = useState<WrittenAnswer | null>(null)
   const read = useCallback((signal: AbortSignal) => api.documents(kb.id, page, signal), [api, kb.id, page])
   const collection = useCollection(read, pollDocuments, onFailure)
+  const editing = opened && collection.data?.items.some(item => item.document_id === opened.document_id && item.written_answer) ? opened : null
   const mutation = useMutation(onFailure)
   const editable = role !== 'VIEWER'
   const deletable = ['OWNER', 'ADMIN'].includes(role)
-  const blocked = mutation.busy || collection.loading || !collection.data
+  const blocked = mutation.busy || collection.loading || !collection.data || editing !== null
   const target = collection.data?.items.find(item => item.document_id === confirm)
   function choose(files: FileList | null) {
     const candidate = files?.length === 1 ? files[0] : null
@@ -173,16 +184,21 @@ function Documents({ api, kb, role, t, onBack, onFailure }: {
   return <section className="knowledge-section" aria-label={t.documents}>
     <button className="back-button" onClick={onBack}>{t.back}</button>
     <div className="section-heading"><div><p className="eyebrow">{t.documents}</p><h2>{kb.name}</h2></div>
-      <button disabled={mutation.busy || collection.loading} onClick={collection.refresh}>{t.refresh}</button></div>
+      <button disabled={mutation.busy || collection.loading} onClick={() => { mutation.reset(); setOpened(null); collection.refresh() }}>{t.refresh}</button></div>
     {collection.loading && <p role="status">{t.loading}</p>}
     {collection.error != null && <div className="alert" role="alert">{errorText(collection.error, t)} <button onClick={collection.refresh}>{t.tryAgain}</button></div>}
-    {mutation.error != null && <p className="alert" role="alert">{errorText(mutation.error, t, true)}</p>}
+    {mutation.error != null && !editing && <p className="alert" role="alert">{errorText(mutation.error, t, true)}</p>}
     {mutation.notice && <p className="notice" role="status">{mutation.notice}</p>}
     {collection.data && <>
       <p className="muted poll-status">{pollDocuments(collection.data.items) ? t.polling : t.terminal}</p>
       {collection.data.items.length === 0 ? <div className="card empty"><h3>{t.noDocuments}</h3><p>{t.noDocumentsHint}</p></div> :
         <ul className="document-list">{collection.data.items.map(doc => <li key={doc.document_id} className="card document-card">
-          <div className="section-heading"><h3>{doc.name}</h3><span className="badge">{doc.status}</span></div>
+          <div className="section-heading"><h3 dir="auto">{title(doc)}</h3>
+            <span className="badges">{doc.written_answer && <span className="badge">{w.badge}</span>}<span className="badge">{doc.status}</span></span></div>
+          {doc.written_answer && (editing?.document_id === doc.document_id ? <AnswerForm label={w.edit} initial={editing} locale={locale}
+            busy={mutation.busy} error={mutation.error} cancel={() => { mutation.reset(); setOpened(null) }}
+            save={text => void mutation.run(signal => api.editAnswer(editing, text, signal), () => { setOpened(null); collection.refresh() }, w.saved)} /> :
+            <p className="written-answer" dir="auto">{doc.written_answer.answer}</p>)}
           <dl><div><dt>{t.versionStatus}</dt><dd>{doc.version_status} · {t.version} {doc.version_no}</dd></div>
             <div><dt>{t.job}</dt><dd>{doc.job_status || t.none}</dd></div><div><dt>{t.attempts}</dt><dd>{doc.job_attempts}</dd></div></dl>
           {doc.active_version_id && doc.active_version_id !== doc.version_id && <p className="notice">{t.servingOld}</p>}
@@ -192,14 +208,16 @@ function Documents({ api, kb, role, t, onBack, onFailure }: {
             <div><dt>{t.active}</dt><dd>{doc.active_version_id || t.none}</dd></div><div><dt>{t.job} ID</dt><dd>{doc.job_id || t.none}</dd></div>
             <div><dt>{t.checksum}</dt><dd>{doc.checksum}</dd></div></dl></details>
           <div className="row-actions">
+            {doc.written_answer && editable && editing?.document_id !== doc.document_id && <button disabled={blocked || pending(doc)}
+              onClick={() => { mutation.reset(); setConfirm(null); setOpened(doc.written_answer!) }}>{w.edit}</button>}
             {canRetry(doc, role) && <button disabled={blocked} onClick={() => void mutation.run(signal => api.retry(doc.document_id, signal), collection.refresh, t.retried)}>{t.retry}</button>}
             {deletable && !['DELETED', 'DELETING'].includes(doc.status) && <button className="danger" disabled={blocked} onClick={() => setConfirm(doc.document_id)}>{t.remove}</button>}
           </div>
         </li>)}</ul>}
-      <Pager page={page} pages={collection.data.total_pages} change={value => { setConfirm(null); setPage(value) }} t={t} disabled={mutation.busy || collection.loading} />
+      <Pager page={page} pages={collection.data.total_pages} change={value => { setConfirm(null); setPage(value) }} t={t} disabled={blocked} />
     </>}
     {target && <section className="card delete-confirm" role="group" aria-label={t.confirmTitle}>
-      <h3>{t.confirmTitle}</h3><p>{target.name}</p><p>{t.confirmHint}</p><div className="row-actions">
+      <h3>{t.confirmTitle}</h3><p dir="auto">{title(target)}</p><p>{t.confirmHint}</p><div className="row-actions">
         <button className="danger" disabled={blocked} onClick={() => void mutation.run(signal => api.remove(target.document_id, signal), () => {
           setConfirm(null); collection.refresh()
         }, t.deleted)}>{t.confirm}</button><button disabled={mutation.busy} onClick={() => setConfirm(null)}>{t.cancel}</button>

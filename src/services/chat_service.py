@@ -103,7 +103,7 @@ class WidgetAccess(AssistantAccess):
     """Revalidates the guest session around retrieval and again under lock before persisting."""
     async def tool_scope(self, session):
         """EXT-09.C: only identified widgets run (private) catalog tools, bound to this visitor's conversation."""
-        principal, assistant = await resolve_session(session, self.token)
+        principal, assistant = await resolve_session(session, self.token, admitted=self.principal.session_id)
         if principal.verification_issuer_id is None:
             raise QuotaError(403, "tool_call_denied")  # anonymous widgets never run catalog tools
         if (principal.session_id, principal.widget_revision) != (self.principal.session_id, self.principal.widget_revision):
@@ -116,7 +116,8 @@ class WidgetAccess(AssistantAccess):
         self.principal, self.assistant, self.scope, self.stamp, self.knowledge = principal, assistant, principal.scope, stamp, None
 
     async def check(self, session, *, lock=False):
-        principal, assistant = await resolve_session(session, self.token, lock=lock)
+        # EXT-09.D: the visitor may already be on the next page, which replaced the token this request came with.
+        principal, assistant = await resolve_session(session, self.token, lock=lock, admitted=self.principal.session_id)
         if (principal.session_id, principal.widget_revision, principal.citations, principal.verification_issuer_id) != (
                 self.principal.session_id, self.principal.widget_revision, self.principal.citations,
                 self.principal.verification_issuer_id) or assistant != self.assistant:
@@ -227,9 +228,9 @@ class ChatService:
         access=DashboardAssistantAccess(self.sessions,tenant,assistant,token,scope,stamp,self.settings)
         return await self._answer(tenant,assistant,scope,access,body,usage_ticket,playground=True)
 
-    async def answer_widget(self,token,message,*,usage_ticket):
+    async def answer_widget(self,token,message,*,usage_ticket,session_id=None):
         async with self.sessions() as session:
-            principal,assistant=await resolve_session(session,token)
+            principal,assistant=await resolve_session(session,token,admitted=session_id)
         stamp=usage_ticket.context["stamp"]
         if (stamp["assistant_revision"]!=assistant.revision or stamp["kb_id"]!=str(assistant.kb_id)
                 or stamp.get("widget_revision")!=principal.widget_revision):

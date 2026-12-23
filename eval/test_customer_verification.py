@@ -107,6 +107,20 @@ class VerificationTests(ChatTests):
         self.assertIsNone(self.proof(conversation=other))
         self.factory.create.reset_mock()
 
+    def test_proving_the_same_customer_again_keeps_the_first_valid_proof(self):
+        # The bubble does this on every page (EXT-09.D), while an earlier answer may still be bound to the first proof.
+        first, second = (self.exchange(self.assertion()).json()["verification_id"] for _ in range(2))
+        self.assertNotEqual(first, second)
+        self.assertEqual(str(self.proof().proof_id), first)
+        self.sql(f"UPDATE customer_verifications SET expires_at = now() - interval '1 second' WHERE id = '{first}'")
+        self.assertEqual(str(self.proof().proof_id), second)
+        # On the Chat API another customer may sign in within the same conversation: the last one counts.
+        other = self.exchange(self.assertion(sub="cust-2002")).json()["verification_id"]
+        verified = self.proof()
+        self.assertEqual((str(verified.proof_id), verified.subject), (other, "cust-2002"))
+        self.sql("UPDATE customer_verifications SET revoked_at = now()")
+        self.assertIsNone(self.proof())
+
     def test_every_bad_assertion_gets_the_same_neutral_denial(self):
         now = int(time.time())
         org_b = self.account("verification-b")

@@ -3,6 +3,7 @@
 import os
 import unittest
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
@@ -11,7 +12,8 @@ from fastapi import HTTPException
 from postgres_fixture import PostgresFixture
 from services import questions_report
 from services.auth import Role, TenantContext
-from services.questions_report import MAX_DAYS, group_questions, question_key, rate, report_filter
+from services.questions_report import (MAX_DAYS, group_questions, question_digest, question_key, rate, report_filter,
+                                       with_answers)
 
 INTEGRATION = os.getenv("MR29_INTEGRATION") == "1"
 if INTEGRATION:
@@ -20,6 +22,12 @@ if INTEGRATION:
     Base = inbox_fixture.StaffInboxTests
 else:
     Base = unittest.TestCase
+
+
+def asked(*questions):
+    """Unanswered questions as the report reads them: newest first, the last one asked at 1."""
+    return [SimpleNamespace(id=f"m{at}", question=question, created_at=at, conversation_id=f"c{at}", channel="api",
+                            assistant_name="A", kb_id="kb") for at, question in zip(range(len(questions), 0, -1), questions)]
 
 
 class ReportRuleTests(unittest.TestCase):
@@ -35,9 +43,23 @@ class ReportRuleTests(unittest.TestCase):
         self.assertEqual(question_key(" ؟؟ "), "؟؟")  # nothing but punctuation is still one question
 
     def test_groups_show_the_newest_wording_and_the_most_repeated_first(self):
-        rows = [("Q b?", 4, "c4", "api", "A"), ("q A", 3, "c3", "widget", "A"), ("q c", 2, "c2", "api", "A"), ("Q a?", 1, "c1", "api", "A")]
-        self.assertEqual([(g["question"], g["times"], g["last_asked_at"], g["conversation_id"]) for g in group_questions(rows)],
-                         [("q A", 2, 3, "c3"), ("Q b?", 1, 4, "c4"), ("q c", 1, 2, "c2")])
+        groups = with_answers(group_questions(asked("Q b?", "q A", "q c", "Q a?")), {})
+        self.assertEqual([(g["question"], g["times"], g["last_asked_at"], g["conversation_id"], g["message_id"]) for g in groups],
+                         [("q A", 2, 3, "c3", "m3"), ("Q b?", 1, 4, "c4", "m4"), ("q c", 1, 2, "c2", "m2")])
+        self.assertEqual({(g["answer"], g["asked_again"]) for g in groups}, {(None, False)})
+
+    def test_questions_that_still_need_somebody_come_before_answered_ones(self):
+        rows = asked("again", "again", "ready", "ready", "ready", "preparing", "preparing", "failed", "new", "new")
+        answers = {"again": ("ready", 9), "ready": ("ready", 8), "preparing": ("preparing", None), "failed": ("failed", 1)}
+        groups = with_answers(group_questions(rows), {("kb", question_digest(question)): ({"state": state}, since)
+                                                      for question, (state, since) in answers.items()})
+        self.assertEqual([(g["question"], g["asked_again"]) for g in groups],
+                         [("again", True), ("new", False), ("failed", False), ("ready", False), ("preparing", False)])
+
+    def test_each_knowledge_base_needs_its_own_answer(self):
+        rows = asked("q", "q", "q")
+        rows[1].kb_id = "other"
+        self.assertEqual([(g["times"], g["message_id"]) for g in with_answers(group_questions(rows), {})], [(2, "m3"), (1, "m2")])
 
     def test_period_is_bounded_and_read_in_utc(self):
         noon = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
@@ -109,8 +131,8 @@ class OutcomeTests(Base):
         self.sql("UPDATE messages SET outcome = NULL")  # an older answer: allowed, and never guessed
 
 
-@unittest.skipUnless(INTEGRATION, "requires disposable PostgreSQL and Redis")
-class ReportTests(Base):
+class ReportFixture:
+    """Stored customer conversations and the report over them."""
     def setUp(self):
         super().setUp()
         from routes import reports
@@ -146,6 +168,9 @@ class ReportTests(Base):
         self.assertEqual(response.status_code, status, response.text)
         return response.json()
 
+
+@unittest.skipUnless(INTEGRATION, "requires disposable PostgreSQL and Redis")
+class ReportTests(ReportFixture, Base):
     def test_counts_show_their_denominators_and_leave_out_playground_and_older_answers(self):
         widget = self.chat()
         for _ in range(2):

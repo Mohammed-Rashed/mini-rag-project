@@ -6,8 +6,9 @@ import type { FeedbackReason, Rating } from './widget-client'
 
 const REASONS: FeedbackReason[] = ['wrong', 'not_answered', 'unclear', 'other']
 
-export function AnswerFeedback({ t, save }: { t: EmbedLabels; save: (value: Rating) => Promise<void> }) {
-  const [rating, setRating] = useState<Rating['rating'] | null>(null)
+export function AnswerFeedback({ t, save, initial = null }: {
+  t: EmbedLabels; save: (value: Rating) => Promise<void>; initial?: Rating['rating'] | null }) {
+  const [rating, setRating] = useState<Rating['rating'] | null>(initial)
   const [asking, setAsking] = useState(false)
   const [reason, setReason] = useState<FeedbackReason | null>(null)
   const [comment, setComment] = useState('')

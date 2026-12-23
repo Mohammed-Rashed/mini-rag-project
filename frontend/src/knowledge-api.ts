@@ -1,10 +1,14 @@
 import { ApiError, DashboardSession } from './session'
 
 export type KnowledgeBase = { id: string; public_id: string; name: string; status: string; content_epoch: number }
+/** EXT-07.D: what staff wrote for a question without an answer. It is a document like any other. */
+export type AnswerText = { question: string; answer: string }
+export type WrittenAnswer = AnswerText & { document_id: string; version_no: number; state: 'preparing' | 'ready' | 'failed' }
 export type DocumentRecord = {
   document_id: string; kb_id: string; name: string; mime: string; checksum: string; status: string;
   active_version_id: string | null; version_id: string; version_no: number; version_status: string;
   job_id: string | null; job_status: string | null; job_attempts: number; error_code: string | null;
+  written_answer?: WrittenAnswer | null;
 }
 export type Page<T> = { items: T[]; page: number; page_size: number; total_pages: number }
 export const uuid = (value: unknown): value is string => typeof value === 'string' && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(value)
@@ -15,6 +19,12 @@ function kb(value: unknown): KnowledgeBase {
       !Number.isSafeInteger(item.content_epoch) || item.content_epoch < 0) throw new ApiError(502)
   return item
 }
+export function writtenAnswer(value: unknown): WrittenAnswer {
+  const item = value as WrittenAnswer
+  if (!item || !uuid(item.document_id) || !Number.isSafeInteger(item.version_no) || item.version_no < 1 || !text(item.question) ||
+      !text(item.answer) || !['preparing', 'ready', 'failed'].includes(item.state)) throw new ApiError(502)
+  return item
+}
 function document(value: unknown, kbId: string): DocumentRecord {
   const item = value as DocumentRecord
   if (!item || !uuid(item.document_id) || item.kb_id !== kbId || !uuid(item.version_id) ||
@@ -22,6 +32,7 @@ function document(value: unknown, kbId: string): DocumentRecord {
       !Number.isSafeInteger(item.version_no) || item.version_no < 1 || !Number.isSafeInteger(item.job_attempts) || item.job_attempts < 0 ||
       !(item.active_version_id === null || uuid(item.active_version_id)) || !(item.job_id === null || uuid(item.job_id)) ||
       !(item.job_status === null || text(item.job_status)) || !(item.error_code === null || text(item.error_code))) throw new ApiError(502)
+  if (item.written_answer) writtenAnswer(item.written_answer)
   return item
 }
 function page<T>(value: unknown, decode: (item: unknown) => T, id: (item: T) => string, expectedPage: number): Page<T> {
@@ -60,6 +71,19 @@ export class KnowledgeApi {
   }
   async remove(documentId: string, signal: AbortSignal) {
     await this.session.request(`${this.prefix}/documents/${part(documentId)}`, 'DELETE', undefined, signal)
+  }
+  /** Answers the question behind an unanswered reply of the assistant, from the questions report. */
+  async answerQuestion(messageId: string, body: AnswerText, signal: AbortSignal) {
+    return writtenAnswer(await this.session.request(`${this.prefix}/reports/questions/unanswered/${part(messageId)}/answer`, 'POST', body, signal))
+  }
+  async editAnswer(current: WrittenAnswer, body: AnswerText, signal: AbortSignal) {
+    return writtenAnswer(await this.session.request(`${this.prefix}/documents/${part(current.document_id)}/answer`, 'PUT',
+      { ...body, version_no: current.version_no }, signal))
+  }
+  /** The answer as it is now, or null after its document was deleted. */
+  async answer(documentId: string, signal: AbortSignal) {
+    const record = await this.session.request(`${this.prefix}/documents/${part(documentId)}`, 'GET', undefined, signal) as DocumentRecord | null
+    return record?.written_answer ? writtenAnswer(record.written_answer) : null
   }
 }
 

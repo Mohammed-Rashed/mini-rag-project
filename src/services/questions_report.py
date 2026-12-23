@@ -3,7 +3,8 @@
 Read-only over the existing history: there is no second ledger and no stored copy, so a deleted conversation leaves
 the report too. Reads use the same history_reader transaction as the conversation history. Playground tests are not
 customer questions and are left out. Questions, answers and comments are returned to the caller only; they are never
-logged or metered."""
+logged or metered. EXT-07.D adds the answer that staff wrote for a question (see written_answers.py)."""
+import hashlib
 import re
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -15,11 +16,12 @@ from sqlalchemy import and_, func, or_, select, text as sql
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import aliased
 
-from models.relational import Assistant, Conversation, ConversationHandoffEvent, Message, MessageFeedback
+from models.relational import Assistant, Conversation, ConversationHandoffEvent, Message, MessageFeedback, WrittenAnswer
 from services.conversation_service import GREETING, OUTCOMES
 from services.handoff import normalize
 from services.history_service import CHANNELS, bind_reader, utc
 from services.message_feedback import is_notice
+from services.written_answers import written_answers
 
 CUSTOMER_CHANNELS = tuple(channel for channel in CHANNELS if channel != "dashboard")
 DEFAULT_DAYS = 30
@@ -34,6 +36,9 @@ class ReportFilter:
     since: datetime
     until: datetime
     assistant_id: UUID | None = None
+
+
+ANY_TIME = ReportFilter(datetime(2000, 1, 1, tzinfo=timezone.utc), datetime(9999, 1, 1, tzinfo=timezone.utc))
 
 
 def report_filter(since=None, until=None, assistant_id=None):
@@ -61,14 +66,32 @@ def question_key(text):
     return " ".join(re.findall(r"\w+", text)) or text
 
 
+def question_digest(text):
+    return hashlib.sha256(question_key(text).encode()).hexdigest()
+
+
 def group_questions(rows):
-    """Newest-first (text, asked_at, conversation_id, channel, assistant) rows to groups, most repeated first."""
+    """Newest-first rows to groups by (knowledge base, question digest). Assistants with the same knowledge base
+    share a group, because one written answer serves them all."""
     groups = {}
-    for text, asked_at, conversation_id, channel, assistant in rows:
-        group = groups.setdefault(question_key(text), {"question": text, "times": 0, "last_asked_at": asked_at,
-            "conversation_id": conversation_id, "channel": channel, "assistant_name": assistant})
+    for row in rows:
+        group = groups.setdefault((row.kb_id, question_digest(row.question)), {"message_id": row.id, "question": row.question,
+            "times": 0, "last_asked_at": row.created_at, "conversation_id": row.conversation_id, "channel": row.channel,
+            "assistant_name": row.assistant_name})
         group["times"] += 1
-    return sorted(groups.values(), key=lambda group: -group["times"])  # stable: equal counts stay newest first
+    return groups
+
+
+def with_answers(groups, answers):
+    """Add the written answers, {group key: (public answer, searchable since)}. Questions that still need somebody
+    come first, then the most repeated; equal ones stay newest first."""
+    for key, group in groups.items():
+        answer, since = answers.get(key, (None, None))
+        ready = answer is not None and answer["state"] == "ready"
+        # Asked again although the answer was already searchable, and still not found.
+        group.update(answer=answer, asked_again=ready and group["last_asked_at"] > since)
+    return sorted(groups.values(), key=lambda group: (group["answer"] is not None and group["answer"]["state"] != "failed"
+                                                      and not group["asked_again"], -group["times"]))
 
 
 class QuestionsReport:
@@ -106,7 +129,7 @@ class QuestionsReport:
     def _with_context(query):
         """Add the customer's question (the message just before the answer) and the assistant."""
         question = aliased(Message)
-        return (query.add_columns(question.text.label("question"), Assistant.name.label("assistant_name"))
+        return (query.add_columns(question.text.label("question"), Assistant.name.label("assistant_name"), Assistant.kb_id)
             .join(question, and_(question.org_id == Message.org_id, question.role == "user",
                   question.conversation_id == Message.conversation_id, question.sequence == Message.sequence - 1))
             .join(Assistant, and_(Assistant.org_id == Conversation.org_id, Assistant.id == Conversation.assistant_id)))
@@ -148,13 +171,25 @@ class QuestionsReport:
         """Questions with no answer, grouped by wording. Returns the page, the number of groups, how many questions
         were grouped, and whether older ones were left out of the grouping."""
         async with self._reading():
-            query = self._with_context(self._answers(chosen, Message.created_at, Message.conversation_id, Conversation.channel))
+            query = self._with_context(self._answers(chosen, Message.id, Message.created_at, Message.conversation_id,
+                                                     Conversation.channel))
             rows = (await self.session.execute(query.where(Message.outcome == "not_found")
                 .order_by(Message.created_at.desc(), Message.id.desc()).limit(MAX_GROUPED + 1))).all()
             kept = rows[:MAX_GROUPED]
-            groups = group_questions((row.question, row.created_at, row.conversation_id, row.channel, row.assistant_name)
-                                     for row in kept)
-            return groups[(page - 1) * size:page * size], len(groups), len(kept), len(rows) > len(kept)
+            groups = group_questions(kept)
+            answers = await written_answers(self.session, self.tenant.org_id,
+                                            WrittenAnswer.question_digest.in_({digest for _, digest in groups}))
+            items = with_answers(groups, {(row.kb_id, row.question_digest): (public, since) for row, public, since in answers})
+            return items[(page - 1) * size:page * size], len(items), len(kept), len(rows) > len(kept)
+
+    async def asked(self, message_id):
+        """The knowledge base that needs an answer to this unanswered question, and the digest that finds it again."""
+        async with self._reading():
+            row = (await self.session.execute(self._with_context(self._answers(ANY_TIME, Message.id))
+                .where(Message.id == message_id, Message.outcome == "not_found"))).one_or_none()
+        if row is None:
+            raise HTTPException(404, "Question not found")
+        return row.kb_id, question_digest(row.question)
 
     async def negative(self, chosen, page, size):
         """Answers a website visitor marked 👎, newest first, with the question they reply to."""

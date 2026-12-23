@@ -2,9 +2,9 @@
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
-from models.relational import Document, IngestionJob, OutboxEvent
+from models.relational import Document, IngestionJob, OutboxEvent, WrittenAnswer
 from repositories.document_repository import DocumentRepository
 from repositories.project_repository import ProjectRepository
 from repositories.ingestion_repository import create_ingestion
@@ -46,6 +46,9 @@ class DocumentLifecycle:
                 return self.response(doc,version,job)
         doc.status,doc.active_version_id = "DELETING",None
         kb.content_epoch += 1
+        # EXT-07.D: a written answer keeps its text here too. Without it the question needs an answer again.
+        await self.session.execute(delete(WrittenAnswer).where(
+            WrittenAnswer.org_id==self.tenant.org_id,WrittenAnswer.document_id==document_id))
         job = await create_ingestion(self.session,doc,version,job_type="DELETE")
         return self.response(doc,version,job)
 

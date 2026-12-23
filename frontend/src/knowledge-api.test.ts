@@ -80,6 +80,26 @@ describe('tenant KB/documents API', () => {
     expect(transport).toHaveBeenCalledTimes(2)
   })
 
+  it('answers a question, edits the version that was read and notices a deleted answer', async () => {
+    const { api, transport, signal } = await fixture()
+    const answer = { document_id: doc.document_id, version_no: 3, question: 'q', answer: 'a', state: 'ready' as const }
+    const sent = () => { const [url, init] = transport.mock.lastCall!; return [init?.method, url, JSON.parse(String(init?.body))] }
+    transport.mockResolvedValueOnce(json({ ...answer, version_no: 1, state: 'preparing' }, 202))
+    expect(await api.answerQuestion(kb.id, { question: 'q', answer: 'a' }, signal)).toMatchObject({ version_no: 1, state: 'preparing' })
+    expect(sent()).toEqual(['POST', `/api/v1/organizations/${org}/reports/questions/unanswered/${kb.id}/answer`, { question: 'q', answer: 'a' }])
+    transport.mockResolvedValueOnce(json({ ...answer, version_no: 4 }, 202))
+    await api.editAnswer(answer, { question: 'q2', answer: 'b' }, signal)
+    expect(sent()).toEqual(['PUT', `/api/v1/organizations/${org}/documents/${doc.document_id}/answer`, { question: 'q2', answer: 'b', version_no: 3 }])
+    transport.mockResolvedValueOnce(json({ ...doc, written_answer: answer }))
+    expect(await api.answer(doc.document_id, signal)).toEqual(answer)
+    transport.mockResolvedValueOnce(json({ ...doc, status: 'DELETED', written_answer: null }))
+    expect(await api.answer(doc.document_id, signal)).toBeNull()
+    for (const bad of [{ ...answer, state: 'lost' }, { ...answer, version_no: 0 }, { ...answer, answer: '' }, { ...answer, document_id: 'x' }]) {
+      transport.mockResolvedValueOnce(json({ items: [{ ...doc, written_answer: bad }], page: 1, page_size: 20, total_pages: 1 }))
+      await expect(api.documents(kb.id, 1, signal)).rejects.toMatchObject({ status: 502 })
+    }
+  })
+
   it('retains only allowlisted public validation codes', async () => {
     const { api, transport, signal } = await fixture()
     transport.mockResolvedValueOnce(json({ detail: 'ocr_required' }, 422))

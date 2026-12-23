@@ -1,4 +1,4 @@
-"""Public guest widget API: session bootstrap, renewal and bounded chat (MR-29)."""
+"""Public guest widget API: session bootstrap, renewal, continuation and bounded chat (MR-29, EXT-09.D)."""
 import asyncio
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
@@ -12,7 +12,8 @@ from routes.projects import require_writable
 from services.chat_service import ChatService
 from services.message_feedback import FeedbackBody, rate_message
 from services.quota_service import QuotaError, QuotaService
-from services.widget_service import (TOKEN, WidgetError, authorize_chat, digest, open_session,
+from services.widget_resume import end_session, resume_session
+from services.widget_service import (RESUME_KEY, TOKEN, WidgetError, authorize_chat, digest, open_session,
                                      refresh_session, sign_out_visitor, verify_visitor)
 
 router = APIRouter(prefix="/api/v1/widget", tags=["widget"], route_class=ChatRoute)
@@ -25,6 +26,15 @@ class SessionRequest(BaseModel):
     parent_origin: str = Field(min_length=1, max_length=300)
     # EXT-09.B: Turnstile proof, required only when the widget enables the bot check.
     bot_token: str | None = Field(default=None, min_length=1, max_length=2048)
+
+
+class ResumeRequest(BaseModel):
+    # EXT-09.D: the resume key travels in the Authorization header; the page and widget must match its session.
+    model_config = ConfigDict(extra="forbid")
+    widget_id: str = Field(pattern=r"^w_[A-Za-z0-9_-]{2,80}$")
+    parent_origin: str = Field(min_length=1, max_length=300)
+    # Needed only when a customer was signed in during this conversation (EXT-09.C).
+    assertion: SecretStr | None = Field(default=None, min_length=1, max_length=4096)
 
 
 class WidgetChatRequest(BaseModel):
@@ -59,6 +69,12 @@ def require_enforcement(settings):
 
 async def guest_token(credentials=Depends(bearer)):
     if credentials is None or not TOKEN.fullmatch(credentials.credentials):
+        raise WidgetError(401, "invalid_session")
+    return SecretStr(credentials.credentials)
+
+
+async def resume_key(credentials=Depends(bearer)):
+    if credentials is None or not RESUME_KEY.fullmatch(credentials.credentials):
         raise WidgetError(401, "invalid_session")
     return SecretStr(credentials.credentials)
 
@@ -111,6 +127,32 @@ async def renew_session(request: Request, token=Depends(guest_token), settings=D
     return no_store(200, result)
 
 
+async def resume_throttle(request, settings):
+    require_enforcement(settings)
+    quota = QuotaService(request.app.state.postgres_sessions, settings)
+    try:
+        # Its own bucket: people browsing from one shared address do not use up its new-session budget.
+        await throttle(quota, (("resume", client_address(request, settings), settings.WIDGET_RESUME_RATE_PER_IP),))
+    finally:
+        await quota.close()
+
+
+@router.post("/session/resume", dependencies=GUARDS)
+async def resume(body: ResumeRequest, request: Request, key=Depends(resume_key), settings=Depends(get_settings)):
+    """EXT-09.D: the same browser tab opened another page; continue its conversation."""
+    await resume_throttle(request, settings)
+    return no_store(200, await resume_session(request.app.state.postgres_sessions, settings, body.widget_id,
+        normalize_origin(body.parent_origin), key,
+        assertion=body.assertion.get_secret_value() if body.assertion else None))
+
+
+@router.post("/session/end", dependencies=GUARDS)
+async def end(request: Request, key=Depends(resume_key), settings=Depends(get_settings)):
+    """EXT-09.D: the visitor chose a new conversation; this one can no longer be reopened."""
+    await resume_throttle(request, settings)
+    return no_store(200, await end_session(request.app.state.postgres_sessions, key))
+
+
 @router.post("/verification", dependencies=GUARDS)
 async def verify(body: VisitorAssertion, request: Request, token=Depends(guest_token), settings=Depends(get_settings)):
     require_enforcement(settings)
@@ -142,6 +184,7 @@ async def admission(body: WidgetChatRequest, request: Request, token=Depends(gue
                                      body.model_dump(mode="json"), stamp, rate_scope=actor, widget_id=principal.widget_id)
         request.state.request_id = str(ticket.id)
         request.state.usage_ticket = ticket
+        request.state.widget_session = principal.session_id
         yield ticket
     finally:
         await quota.close()
@@ -174,6 +217,7 @@ async def chat(body: WidgetChatRequest, request: Request, ticket=Depends(admissi
     if ticket.replay:
         return JSONResponse(status_code=ticket.replay["status"], headers=ticket.replay["headers"], content=ticket.replay["body"])
     reply = await asyncio.wait_for(ChatService(settings, request.app.state.postgres_sessions,
-        cache=getattr(request.app.state, "embedding_cache", None)).answer_widget(token, body.message, usage_ticket=ticket),
+        cache=getattr(request.app.state, "embedding_cache", None)).answer_widget(token, body.message, usage_ticket=ticket,
+                                                                       session_id=request.state.widget_session),
         settings.RAG_TIMEOUT_SECONDS)
     return JSONResponse(status_code=reply["status"], headers=reply["headers"], content=reply["body"])

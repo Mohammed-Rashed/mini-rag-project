@@ -129,6 +129,82 @@ for (const role of ['VIEWER', 'EDITOR', 'ADMIN']) {
   })
 }
 
+for (const role of ['EDITOR', 'VIEWER']) {
+  test(`${role} finds a written answer by its question${role === 'EDITOR' ? ' and edits it in place' : ''}`, async ({ page }) => {
+    await setup(page, role)
+    const answer = { document_id: record.document_id, version_no: 2, question: 'بتوصلوا المنصورة؟', answer: 'أيوه، خلال 48 ساعة.', state: 'ready' }
+    let item: object = { ...record, name: 'إجابات الفريق', version_no: 2, written_answer: answer }
+    await page.route(`**/knowledge-bases/${kb.id}/documents*`, route => route.fulfill({ json: pageOf([item, { ...record, document_id: id(11), name: 'policy.txt', written_answer: null }]) }))
+    const edits: object[] = []
+    await page.route(`**/documents/${record.document_id}/answer`, route => {
+      edits.push(route.request().postDataJSON())
+      if (edits.length === 1) return route.fulfill({ status: 409, json: {} })
+      const saved = { ...answer, answer: 'خلال يومين.', version_no: 3, state: 'preparing' }
+      item = { ...item, version_no: 3, job_status: 'QUEUED', written_answer: saved }
+      return route.fulfill({ status: 202, json: saved })
+    })
+    await open(page)
+    const card = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'بتوصلوا المنصورة؟' }) })
+    await expect(card.getByText('Written answer', { exact: true })).toBeVisible()
+    await expect(card.getByText('أيوه، خلال 48 ساعة.')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Edit the answer' })).toHaveCount(role === 'EDITOR' ? 1 : 0)
+    if (role === 'VIEWER') return
+    await card.getByRole('button', { name: 'Edit the answer' }).click()
+    await card.getByLabel('Answer', { exact: true }).fill('خلال يومين.')
+    await card.getByRole('button', { name: 'Save the answer' }).click()
+    await expect(page.getByRole('alert')).toHaveText('Somebody else has just answered this or changed the answer. Copy your text, then refresh to see theirs.')
+    await page.evaluate(() => {
+      const shown: (string | null)[] = []
+      new MutationObserver(() => document.querySelectorAll('.written-answer').forEach(p => shown.push(p.textContent)))
+        .observe(document.body, { subtree: true, childList: true })
+      Object.assign(window, { shown })
+    })
+    await card.getByRole('button', { name: 'Save the answer' }).click()
+    await expect(page.getByText('Answer saved. The assistant will use it in a moment.')).toBeVisible()
+    await expect(card.getByText('خلال يومين.')).toBeVisible()
+    await expect(card.getByRole('button', { name: 'Edit the answer' })).toBeDisabled()  // until this version is ready
+    // The old answer did not come back for a moment while the list was reloading.
+    expect(await page.evaluate(() => [...new Set((window as unknown as { shown: string[] }).shown)])).toEqual(['خلال يومين.'])
+    expect(edits).toEqual(Array(2).fill({ question: 'بتوصلوا المنصورة؟', answer: 'خلال يومين.', version_no: 2 }))
+  })
+}
+
+test('an answer that a colleague changed meanwhile is not overwritten', async ({ page }) => {
+  await page.clock.install()
+  await setup(page, 'EDITOR')
+  const first = { document_id: record.document_id, version_no: 2, question: 'Do you ship abroad?', answer: 'No.', state: 'ready' }
+  let answer: typeof first | null = first, reads = 0
+  await page.route(`**/knowledge-bases/${kb.id}/documents*`, route => { reads++
+    return route.fulfill({ json: pageOf([{ ...record, version_no: answer?.version_no ?? 3, status: answer ? 'READY' : 'DELETING', written_answer: answer },
+      { ...record, document_id: id(11), name: 'new.txt', job_status: 'PROCESSING' }]) }) })
+  const versions: number[] = []
+  await page.route(`**/documents/${record.document_id}/answer`, route => { versions.push(route.request().postDataJSON().version_no); return route.fulfill({ status: 409, json: {} }) })
+  await open(page)
+  await page.getByRole('button', { name: 'Edit the answer' }).click()
+  const text = page.getByLabel('Answer', { exact: true })
+  await text.fill('Yes, to Europe.')
+  await expect(page.getByLabel('Choose a document')).toBeDisabled()  // an upload would reload the list and drop this text
+  answer = { ...first, version_no: 3, answer: 'Only to Egypt.' }
+  const before = reads
+  await page.clock.runFor(3000)  // the page follows new.txt, and gets the colleague's version with it
+  await expect.poll(() => reads).toBe(before + 1)
+  await expect(page.getByText('Version 3')).toBeVisible()
+  await page.getByRole('button', { name: 'Save the answer' }).click()
+  await expect(page.getByRole('alert')).toContainText('Somebody else has just answered this or changed the answer.')
+  await expect(text).toHaveValue('Yes, to Europe.')
+  expect(versions).toEqual([2])
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(page.getByText('Only to Egypt.')).toBeVisible()
+  const form = page.getByRole('form', { name: 'Edit the answer' })
+  await expect(form).toHaveCount(0)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Edit the answer' }).click()
+  answer = null  // now the colleague deletes it: there is nothing left to edit, and the page works again
+  await page.clock.runFor(3000)
+  await expect(form).toHaveCount(0)
+  await expect(page.getByLabel('Choose a document')).toBeEnabled()
+})
+
 test('switching org discards late documents and cancels their poll owner', async ({ page }) => {
   await setup(page)
   let release!: () => void
