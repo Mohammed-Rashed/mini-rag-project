@@ -2,13 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { ApiError } from './session'
 import type { DashboardSession, Organization } from './session'
-import { Pager, useCollection, useMutation } from './KnowledgeWorkspace'
+import { Pager, useCollection, useMutation } from './data'
 import type { Assistant } from './assistant-api'
 import { DraftError, emptyField, emptyParameter, fromDraft, previewArguments, toDraft, ToolsApi } from './tools-api'
 import type { FieldDraft, ParameterDraft, PreviewResult, Tool, ToolDraft } from './tools-api'
 import { toolsCopy } from './tools-copy'
 import { CredentialsApi } from './credentials-api'
 import type { ToolsLabels } from './tools-copy'
+import { Empty, Icon, Loading } from './ui'
 
 type Failure = (error: unknown) => void
 const noPolling = () => false
@@ -53,17 +54,16 @@ export function ToolsPanel({ session, organization, assistants, locale, onFailur
   }, [session, organization.id, credentialRevision])
   const replace = (tool: Tool) => { setOpen(o => o && o.tool?.id === tool.id ? { ...o, tool } : o); list.refresh() }
 
-  return <section className="card tools-panel" aria-label={t.title}>
+  return <section aria-label={t.title}>
     <div className="section-heading">
-      <h3>{t.title}</h3>
+      <p className="muted">{t.intro}</p>
       <div className="row-actions">
-        <button disabled={busy} onClick={() => { mutation.reset(); list.refresh() }}>{t.refresh}</button>
-        <button className="accent" disabled={busy} onClick={() => { mutation.reset(); setOpen(open?.mode === 'edit' && !open.tool ? null : { mode: 'edit', tool: null }) }}>
+        <button disabled={busy} onClick={() => { mutation.reset(); list.refresh() }}><Icon name="refresh" size={16} />{t.refresh}</button>
+        <button className={open?.mode === 'edit' && !open.tool ? '' : 'primary'} disabled={busy} onClick={() => { mutation.reset(); setOpen(open?.mode === 'edit' && !open.tool ? null : { mode: 'edit', tool: null }) }}>
           {open?.mode === 'edit' && !open.tool ? t.cancel : t.newTool}</button>
       </div>
     </div>
-    <p className="muted">{t.intro}</p>
-    {list.loading && <p role="status">{t.loading}</p>}
+    {list.loading && <Loading text={t.loading} />}
     {list.error != null && <p role="alert" className="alert">{toolErrorText(list.error, t)}</p>}
     {mutation.error != null && <p role="alert" className="alert">{toolErrorText(mutation.error, t, true)}</p>}
     {mutation.notice && <p role="status" className="notice">{mutation.notice}</p>}
@@ -71,7 +71,7 @@ export function ToolsPanel({ session, organization, assistants, locale, onFailur
       onSubmit={body => void mutation.run(signal => api.create(body, signal), () => { setOpen(null); setPage(1); list.refresh() }, t.created)} />}
     {list.data && (list.data.items.length ? <ul className="tool-list">{list.data.items.map(tool => <li key={tool.id} className="card tool-card">
       <div className="key-main">
-        <div><h4 dir="ltr">{tool.name}</h4><p className="muted small" dir="auto">{tool.description}</p></div>
+        <div><h3 dir="ltr">{tool.name}</h3><p className="muted small" dir="auto">{tool.description}</p></div>
         <span className="row-actions">
           {tool.definition.customer && <span className="badge">{t.privateBadge}</span>}
           <span className={`badge ${tool.enabled ? 'badge-on' : 'badge-off'}`}>{tool.enabled ? t.enabled : t.disabled}</span>
@@ -95,7 +95,7 @@ export function ToolsPanel({ session, organization, assistants, locale, onFailur
       {open?.tool?.id === tool.id && open.mode === 'edit' && <ToolEditor key={`${tool.id}:${tool.revision}`} tool={tool} t={t} credentials={credentialNames} busy={mutation.busy}
         onCancel={() => setOpen(null)} onSubmit={body => void mutation.run(signal => api.update(tool.id, tool.revision, body, signal), next => { setOpen(null); replace(next) }, t.saved)} />}
       {open?.tool?.id === tool.id && open.mode === 'test' && <ToolPreview key={`${tool.id}:${tool.revision}`} api={api} tool={tool} assistants={assistants} t={t} onFailure={onFailure} />}
-    </li>)}</ul> : <section className="card empty"><h3>{t.empty}</h3><p className="muted">{t.emptyHint}</p></section>)}
+    </li>)}</ul> : <Empty icon="tool" title={t.empty}><p>{t.emptyHint}</p></Empty>)}
     {list.data && <Pager page={page} pages={list.data.total_pages} change={setPage} t={t} disabled={busy} />}
   </section>
 }
@@ -114,15 +114,13 @@ function ToolEditor({ tool, t, credentials, busy, onSubmit, onCancel }: {
   }
   return <form className="card tool-editor" onSubmit={submit} aria-label={tool ? `${t.edit} ${tool.name}` : t.newTool} noValidate>
     <fieldset disabled={busy}>
-      <div className="settings-grid">
-        <div><label htmlFor={`tool-name-${id}`}>{t.name}</label>
-          <input id={`tool-name-${id}`} dir="ltr" maxLength={64} value={draft.name} onChange={e => set('name', e.target.value)} />
-          <small className="muted">{t.nameHint}</small></div>
-        <div><label className="check"><input type="checkbox" checked={draft.enabled} onChange={e => set('enabled', e.target.checked)} />{t.enabled}</label></div>
-      </div>
+      <label htmlFor={`tool-name-${id}`}>{t.name}</label>
+      <input id={`tool-name-${id}`} dir="ltr" maxLength={64} value={draft.name} onChange={e => set('name', e.target.value)} />
+      <small className="muted">{t.nameHint}</small>
       <label htmlFor={`tool-description-${id}`}>{t.description}</label>
       <textarea id={`tool-description-${id}`} dir="auto" rows={2} maxLength={500} value={draft.description} onChange={e => set('description', e.target.value)} />
       <small className="muted">{t.descriptionHint}</small>
+      <label className="check"><input type="checkbox" checked={draft.enabled} onChange={e => set('enabled', e.target.checked)} /><span>{t.enabled}</span></label>
 
       <h4>{t.endpoint}</h4>
       <label htmlFor={`tool-url-${id}`}>{t.url}</label>
@@ -298,8 +296,8 @@ export function ToolGrants({ session, organization, assistantId, locale, onFailu
   const error = tools.error ?? grants.error
 
   return <section className="card tool-grants" aria-label={t.grantsTitle}>
-    <h3>{t.grantsTitle}</h3><p className="muted small">{t.grantsHint}</p>
-    {(tools.loading || grants.loading) && <p role="status">{t.loading}</p>}
+    <h2>{t.grantsTitle}</h2><p className="muted small">{t.grantsHint}</p>
+    {(tools.loading || grants.loading) && <Loading text={t.loading} />}
     {error != null && <p role="alert" className="alert">{toolErrorText(error, t)}</p>}
     {mutation.error != null && <p role="alert" className="alert">{toolErrorText(mutation.error, t, true)}</p>}
     {mutation.notice && <p role="status" className="notice">{mutation.notice}</p>}

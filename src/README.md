@@ -502,7 +502,7 @@ Arabic answers, citations and missing-answer behavior between temporary
 Qdrant and the backfilled PostgreSQL fixture. Only test setup publishes the
 disposable versions for retrieval.
 
-## Authentication and organization membership (MR-11)
+## Authentication and organization membership (MR-11, EXT-03.G)
 
 Apply Alembic revision `0007` with the migration role and configure
 `DATABASE_URL` for the restricted application role. Account and organization
@@ -519,6 +519,10 @@ compatibility routes to an explicitly enabled, private read-only migration rehea
 | GET / POST | /organizations | List own organizations or create one |
 | GET | /organizations/{org_id}/members | Owner or admin member list |
 | PUT / DELETE | /organizations/{org_id}/members/{user_id} | Owner assigns or removes a registered member |
+| GET / POST | /organizations/{org_id}/invitations | Owner lists open invitations, or makes a one-time link for an email and a role |
+| DELETE | /organizations/{org_id}/invitations/{invitation_id} | Owner cancels an open invitation |
+| POST | /auth/invitations/preview | What a link offers, without using it: organization, email, role, and whether the email has an account |
+| POST | /auth/invitations/accept | Join with the link's token and a password, and sign in like `/auth/login` |
 
 Register and log in using JSON with `email` and `password` fields. Passwords
 must have at least 12 characters and at most 1024 UTF-8 bytes. The server
@@ -531,7 +535,7 @@ stores SHA-256 digests of random tokens. A revoked or expired session is rejecte
 
 Creating an organization takes `{"name":"Example","slug":"example"}` and
 atomically gives the caller the OWNER role. Only the owner may grant ADMIN,
-EDITOR or VIEWER to another registered user via a JSON role field. The original
+EDITOR, VIEWER or AGENT to another registered user via a JSON role field. The original
 owner cannot be removed or reassigned by these endpoints. Member management
 takes a user UUID from a registered account. Access outside an active
 membership returns 404, and insufficient role permissions return 403.
@@ -539,15 +543,26 @@ The reusable `tenant_context` dependency derives the organization and role
 from the authenticated user's current membership, using the path UUID as a
 selection. There is no automatic membership in the migration's legacy organization.
 
+To add somebody to a team, the owner posts `{"email":"mona@example.com","role":"AGENT"}`
+to `/invitations` and sends that person the link `<dashboard>/invite#<ar|en>.<token>`.
+The Team page does both. The link works once, for seven days, and a new one for the
+same email replaces it. A new person chooses a password; somebody with an account
+proves it is theirs with its password. Registration does not verify who owns an
+address, so an email alone never gives access to an organization. The token is
+returned once and only its digest is stored. `preview` and `accept` answer `404` for a
+link that is unknown, expired, cancelled or replaced, and `410` for one that was used.
+Requires migration `0038`. See [EXT-03.G report](../docs/EXT-03G-invite-link.md).
+
 Migration read-only mode pauses account/session mutation and membership changes.
-For public deployment, place authentication behind TLS and login/register rate
-limits. Dashboard secure token storage and the authenticated KB lifecycle are
-subsequent tasks in the implementation plan.
+For public deployment, place authentication behind TLS, and put rate limits on login,
+register and `/auth/invitations/`. Dashboard secure token storage and the
+authenticated KB lifecycle are subsequent tasks in the implementation plan.
 
 Test with a disposable PostgreSQL container from `src/`.
 
 ```bash
 MR11_INTEGRATION=1 python -m unittest discover -s ../eval -p test_auth.py -v
+MR11_INTEGRATION=1 python -m unittest discover -s ../eval -p test_invitations.py -v
 ```
 
 ## Knowledge-base management and tenant isolation (MR-12)

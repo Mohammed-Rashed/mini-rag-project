@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { DashboardSession } from './session'
-import { KnowledgeApi, canRetry, pending } from './knowledge-api'
+import { KnowledgeApi, canRetry, newPublicId, pending } from './knowledge-api'
 
 const org = '00000000-0000-4000-8000-000000000001'
 const kb = { id: '00000000-0000-4000-8000-000000000002', name: 'Support', public_id: 'Support', status: 'ACTIVE', content_epoch: 0 }
@@ -64,20 +64,29 @@ describe('tenant KB/documents API', () => {
     expect(transport).toHaveBeenCalledTimes(1)
   })
 
-  it('never automatically repeats create/upload/retry/delete on 401 or uncertain failure', async () => {
+  it('never repeats create/upload/retry/delete without a renewed sign-in, or after an uncertain failure', async () => {
     for (const action of ['create', 'upload', 'retry', 'remove']) {
       const { api, transport, signal } = await fixture()
-      transport.mockResolvedValueOnce(json({}, 401))
+      transport.mockResolvedValueOnce(json({}, 401)).mockResolvedValueOnce(json({}, 401))  // the write, then the renewal
       const operation = action === 'create' ? api.create('Name', 'Id', signal) :
         action === 'upload' ? api.upload(kb.id, new File(['x'], 'policy.txt'), signal) :
         action === 'retry' ? api.retry(doc.document_id, signal) : api.remove(doc.document_id, signal)
       await expect(operation).rejects.toMatchObject({ status: 401 })
-      expect(transport).toHaveBeenCalledTimes(2)
+      expect(transport.mock.calls.filter(([url]) => !String(url).includes('/auth/'))).toHaveLength(1)
     }
     const { api, transport, signal } = await fixture()
     transport.mockRejectedValueOnce(new Error('private storage diagnostic'))
     await expect(api.retry(doc.document_id, signal)).rejects.toMatchObject({ status: 0 })
     expect(transport).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives every knowledge base and assistant an internal ID the server accepts, whatever its name', () => {
+    for (const name of ['سياسة الشحن', 'Shipping policy 2', '  -- ', 'x'.repeat(100)]) {
+      const id = newPublicId(name)
+      expect(id).toMatch(/^[A-Za-z0-9]{6,64}$/)
+      expect(newPublicId(name)).not.toBe(id)
+    }
+    expect(newPublicId('Shipping policy 2')).toMatch(/^Shippingpolicy2[0-9a-f]{6}$/)
   })
 
   it('answers a question, edits the version that was read and notices a deleted answer', async () => {

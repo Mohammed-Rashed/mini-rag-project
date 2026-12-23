@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { signIn } from './sign-in'
 // EXT-02.A: owner manages customer verification issuers against a mocked API.
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const org = { id: id(1), name: 'Nour', slug: 'nour', role: 'OWNER' }
@@ -30,13 +31,7 @@ test('owner creates an issuer, sees its secret once, replaces and revokes it', a
     }
     return route.fulfill({ status: 404, json: {} })
   })
-  await page.goto('/')
-  await page.getByLabel('Email address').fill('owner@example.test')
-  await page.getByLabel('Password', { exact: true }).fill('synthetic-password')
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await page.getByLabel('Organization', { exact: true }).selectOption(org.id)
-  await page.getByRole('button', { name: 'Integration', exact: true }).click()
-  await page.getByRole('button', { name: 'Customer verification', exact: true }).click()
+  await signIn(page, '/app/nour/integrations/verification')
   const panel = page.getByRole('region', { name: 'Customer verification' })
   await expect(panel.getByText('No issuers yet')).toBeVisible()
   await panel.getByRole('button', { name: 'New issuer' }).click()

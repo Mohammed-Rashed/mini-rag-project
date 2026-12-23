@@ -1,5 +1,6 @@
 import { expect,test } from '@playwright/test'
 import type { Page } from '@playwright/test'
+import { signIn } from './sign-in'
 const id=(n:number)=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`
 const org={id:id(1),name:'Nour',slug:'nour',role:'OWNER'}
 const other={...org,id:id(2),name:'Cedar',slug:'cedar'}
@@ -10,8 +11,8 @@ const reply={request_id:id(5),conversation_id:id(6),message_id:id(7),status:'ans
   sources:[{chunk_id:id(8),document_name:'policy.txt',page:2,text:'The office opens Friday. <img src=x onerror=alert(1)>'}],
   usage:{input_tokens:10,output_tokens:3,total_tokens:13},timing:{retrieval_ms:12,generation_ms:30}}
 const pageOf=(items:unknown[])=>({items,page:1,page_size:20,total_pages:items.length?1:0})
-async function setup(page:Page,role='OWNER'){
-  let assistant={...initial,settings:{...initial.settings}}
+async function setup(page:Page,role='OWNER',status='DRAFT'){
+  let assistant={...initial,status,settings:{...initial.settings}}
   const writes:{method:string;body:any}[]=[]
   await page.route('**/api/v1/**',async route=>{
     const req=route.request();const path=new URL(req.url()).pathname
@@ -37,23 +38,21 @@ async function setup(page:Page,role='OWNER'){
     if(path.endsWith('/tool-grants'))return route.fulfill({json:{assistant_id:initial.id,items:[]}})
     return route.fulfill({status:404,json:{}})
   })
-  await page.goto('/')
-  await page.getByLabel('Email address').fill('owner@example.test')
-  await page.getByLabel('Password',{exact:true}).fill('synthetic-password')
-  await page.getByRole('button',{name:'Sign in',exact:true}).click()
-  await page.getByLabel('Organization',{exact:true}).selectOption(org.id)
-  await page.getByRole('button',{name:'Assistants',exact:true}).click()
+  await signIn(page,'/app/nour/assistants')
   await expect(page.getByRole('heading',{name:'Support',exact:true})).toBeVisible()
   return writes
 }
 async function configure(page:Page){
-  await page.getByRole('button',{name:'Configure',exact:true}).click()
+  await page.getByRole('link',{name:'Support'}).click()
   await expect(page.getByLabel('Assistant name',{exact:true})).toHaveValue('Support')
   await expect(page.getByLabel('Knowledge base',{exact:true})).toBeEnabled()
 }
+/** The two tabs of an assistant: its settings, and the Playground. */
+const tabs=(page:Page)=>page.getByRole('navigation',{name:'Support'})
 async function playground(page:Page){
   await configure(page)
-  await page.getByRole('region',{name:'Configuration',exact:true}).getByRole('button',{name:'Playground',exact:true}).click()
+  await tabs(page).getByRole('link',{name:'Playground'}).click()
+  await expect(page).toHaveURL(`/app/nour/playground/${initial.id}`)
   await expect(page.getByLabel('Your message',{exact:true})).toBeVisible()
 }
 async function send(page:Page,text='When do you open?'){
@@ -63,16 +62,17 @@ async function send(page:Page,text='When do you open?'){
 
 test('create, edit complete settings and explicitly publish/unpublish saved revisions',async({page})=>{
   const writes=await setup(page)
-  await page.getByRole('button',{name:'Create assistant',exact:true}).click()
+  await page.getByRole('button',{name:'New assistant',exact:true}).click()
   const form=page.getByRole('form',{name:'Create assistant',exact:true})
   await form.getByLabel('Assistant name').fill('New support')
-  await form.getByLabel('Public ID',{exact:true}).fill('NewSupport')
-  await form.getByLabel('Knowledge base',{exact:true}).selectOption(kb.id)
+  await expect(form.getByLabel('Knowledge base',{exact:true})).toHaveValue(kb.id)  // the only one there is
   await form.getByRole('button',{name:'Create assistant',exact:true}).click()
   await expect(page.getByRole('heading',{name:'New support',exact:true})).toBeVisible()
+  await expect(page).toHaveURL(`/app/nour/assistants/${initial.id}`)
   await page.getByLabel('Answer language').selectOption('ar')
   await page.getByLabel('Tone',{exact:true}).selectOption('friendly')
   await page.getByLabel('Fallback answer').fill('لا توجد إجابة مدعومة.')
+  await page.getByText('Advanced settings',{exact:true}).click()
   await page.getByLabel('Retrieved chunks').fill('5')
   await page.getByLabel('Minimum score (optional)').fill('0.3')
   await expect(page.getByLabel('Reuse identical answers for a few minutes')).not.toBeChecked()
@@ -84,9 +84,35 @@ test('create, edit complete settings and explicitly publish/unpublish saved revi
   await expect(page.getByRole('button',{name:'Unpublish assistant',exact:true})).toBeVisible()
   await page.getByRole('button',{name:'Unpublish assistant',exact:true}).click()
   await expect(page.getByRole('button',{name:'Publish assistant',exact:true})).toBeVisible()
+  expect(writes[0].body).toMatchObject({name:'New support',public_id:expect.stringMatching(/^Newsupport[\da-f]{6}$/),kb_id:kb.id})
   expect(writes[0].body).not.toHaveProperty('status')
   expect(writes[1].body).toMatchObject({expected_revision:1,settings:{language:'ar',tone:'friendly',top_k:5,score_threshold:.3,answer_cache:true}})
   expect(writes[2].body).toEqual({expected_revision:2,status:'PUBLISHED'})
+})
+
+test('a published assistant stays online when its changes are saved, unless a draft is asked for',async({page})=>{
+  const writes=await setup(page,'OWNER','PUBLISHED')
+  await configure(page)
+  await expect(page.getByRole('button',{name:'Save and publish',exact:true})).toBeDisabled()  // nothing to save
+  await page.getByLabel('Tone',{exact:true}).selectOption('friendly')
+  await expect(tabs(page).getByRole('button',{name:'Playground'})).toBeDisabled()  // it answers from the saved settings
+  await page.getByRole('button',{name:'Save and publish',exact:true}).click()
+  await expect(page.getByRole('status')).toHaveText('Assistant saved.')
+  await expect(page.getByRole('button',{name:'Unpublish assistant',exact:true})).toBeEnabled()
+  await page.getByLabel('Tone',{exact:true}).selectOption('concise')
+  await page.getByRole('button',{name:'Save as a draft',exact:true}).click()
+  await expect(page.getByRole('button',{name:'Publish assistant',exact:true})).toBeEnabled()
+  expect(writes.map(w=>[w.body.expected_revision,w.body.settings.tone,w.body.status])).toEqual([[1,'friendly','PUBLISHED'],[2,'concise',undefined]])
+})
+
+test('with one assistant the Playground opens it at once, and back leaves it again',async({page})=>{
+  await setup(page)
+  await page.getByRole('navigation',{name:'Menu'}).getByRole('link',{name:'Playground',exact:true}).click()
+  await expect(page).toHaveURL(`/app/nour/playground/${initial.id}`)
+  await expect(page.getByLabel('Your message',{exact:true})).toBeVisible()
+  await page.goBack()
+  await expect(page).toHaveURL('/app/nour/assistants')
+  await expect(page.getByRole('link',{name:'Support'})).toBeVisible()
 })
 
 test('draft chat shares owned conversation and renders citations, excerpts, tokens and latency safely',async({page})=>{
@@ -145,20 +171,23 @@ test('revision conflict keeps edits and requires explicit reload without patch r
   await expect(page.getByRole('alert')).toBeVisible()
   await expect(page.getByLabel('Assistant name')).toHaveValue('My edit')
   expect(patches).toBe(1)
-  await page.getByRole('region',{name:'Configuration',exact:true}).getByRole('button',{name:'Refresh',exact:true}).click()
+  await page.getByRole('button',{name:'Refresh',exact:true}).click()
   await expect(page.getByLabel('Assistant name')).toHaveValue('Changed elsewhere')
 })
 
 for(const role of ['VIEWER','EDITOR'])test(`${role} sees appropriate configuration and publishing permissions`,async({page})=>{
   await setup(page,role)
-  await expect(page.getByRole('button',{name:'Create assistant',exact:true})).toHaveCount(role==='VIEWER'?0:1)
-  await page.getByRole('button',{name:'Configure',exact:true}).click()
+  await expect(page.getByRole('button',{name:'New assistant',exact:true})).toHaveCount(role==='VIEWER'?0:1)
+  await page.getByRole('link',{name:'Support'}).click()
   await expect(page.getByLabel('Assistant name')).toHaveValue('Support')
   await expect(page.getByRole('button',{name:'Publish assistant',exact:true})).toHaveCount(0)
   if(role==='VIEWER'){
     await expect(page.getByLabel('Assistant name')).toBeDisabled()
-    await expect(page.getByRole('button',{name:'Playground',exact:true})).toBeDisabled()
-  }else await expect(page.getByRole('button',{name:'Save changes',exact:true})).toBeEnabled()
+    await expect(page.getByRole('link',{name:'Playground'})).toHaveCount(0)
+  }else{
+    await page.getByLabel('Assistant name').fill('Sales')
+    await expect(page.getByRole('button',{name:'Save changes',exact:true})).toBeEnabled()
+  }
 })
 
 test('changing org while chat is pending cancels and hides the previous conversation',async({page})=>{
@@ -167,7 +196,9 @@ test('changing org while chat is pending cancels and hides the previous conversa
   let release!:()=>void;const gate=new Promise<void>(r=>{release=r})
   await page.route('**/playground/chat',async route=>{entered();await gate;await route.fulfill({json:reply}).catch(()=>{})})
   await playground(page);await send(page,'Private old-org question');await started
-  await page.route(`**/organizations/${other.id}/assistants*`,route=>route.fulfill({json:pageOf([{...initial,org_id:other.id,name:'Other assistant'}])}))
+  const theirs={...initial,org_id:other.id,name:'Other assistant'}
+  await page.route(`**/organizations/${other.id}/assistants*`,route=>route.fulfill({json:pageOf([theirs])}))
+  await page.route(`**/organizations/${other.id}/assistants/*`,route=>route.fulfill({json:theirs}))
   await page.getByLabel('Organization',{exact:true}).selectOption(other.id);release()
   await expect(page.getByRole('heading',{name:'Other assistant',exact:true})).toBeVisible()
   await expect(page.getByText('Private old-org question',{exact:true})).toHaveCount(0)
@@ -184,7 +215,7 @@ test('usage admission error is explicit and Arabic mobile chat remains usable',a
   await page.route('**/playground/chat',route=>route.fulfill({json:{...reply,answer:'المكتب مفتوح يوم الجمعة.'}}))
   await page.getByRole('button',{name:'العربية'}).click()
   await page.getByLabel('رسالتك',{exact:true}).fill('إمتى المكتب بيفتح؟')
-  await page.getByRole('button',{name:'إرسال الرسالة',exact:true}).click()
+  await page.getByRole('button',{name:'ابعت الرسالة',exact:true}).click()
   await expect(page.getByText('المكتب مفتوح يوم الجمعة.',{exact:true})).toBeVisible()
   await expect(page.locator('html')).toHaveAttribute('dir','rtl')
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)

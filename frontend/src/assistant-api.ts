@@ -12,7 +12,8 @@ export type Source = { chunk_id:string; text:string; document_name:string; page:
 export type Reply = { request_id:string; conversation_id:string; message_id:string; status:'answered'|'answer_not_found'; answer:string; sources:Source[];tool_results?:ToolEvidence[];
   usage:{ input_tokens:number|null; output_tokens:number|null; total_tokens:number|null }; timing:{retrieval_ms:number; generation_ms:number} }
 export type Turn = { assistant_id:string; message:string; conversation_id?:string }
-export const defaults:AssistantSettings={language:'en',tone:'professional',fallback:"I couldn't find an answer in the available documents.",top_k:3,score_threshold:null,answer_cache:false,handoff:false}
+export const fallbacks={en:"I couldn't find an answer in the available documents.",ar:'معنديش إجابة مؤكدة على سؤالك.'}
+export const defaults:AssistantSettings={language:'en',tone:'professional',fallback:fallbacks.en,top_k:3,score_threshold:null,answer_cache:false,handoff:false}
 const count=(v:unknown)=>typeof v==='number' && Number.isSafeInteger(v) && v>=0
 const text=(v:unknown)=>typeof v==='string' && v.trim().length>0
 function decode(value:unknown,orgId:string):Assistant {

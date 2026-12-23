@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
+import { signIn } from './sign-in'
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const org = { id: id(1), name: 'Nour', slug: 'nour' }
@@ -7,7 +8,7 @@ const me = id(9)
 const message = (sequence: number, role: string, text: string) => ({ id: id(100 + sequence), sequence, role, text, status: 'COMPLETED',
   created_at: '2026-12-21T10:00:00Z', sources: [], tool_results: [], author_user_id: role === 'staff' ? me : null })
 
-async function setup(page: Page, role: 'AGENT' | 'OWNER', overdue = false) {
+async function setup(page: Page, role: 'AGENT' | 'OWNER', { overdue = false, at = '/app/nour/inbox' } = {}) {
   const state = { handoff: { state: 'waiting_for_staff', revision: 2, reason: 'customer_request', at: '2026-12-21T10:00:00Z',
     assigned_user_id: null as string | null, assigned_to_me: false, overdue },
     support: { revision: 0, hours_enabled: false, timezone: 'UTC', weekly: {} as Record<string, unknown>, away_message_ar: null,
@@ -58,23 +59,21 @@ async function setup(page: Page, role: 'AGENT' | 'OWNER', overdue = false) {
     }
     return route.fulfill({ status: 404, json: {} })
   })
-  await page.goto('/')
-  await page.getByLabel('Email address').fill('mona@example.test')
-  await page.getByLabel('Password', { exact: true }).fill('synthetic-password')
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await page.getByLabel('Organization', { exact: true }).selectOption(org.id)
+  await signIn(page, at, 'mona@example.test')
   return { state, writes }
 }
+const row = (page: Page) => page.getByRole('link', { name: /Website visitor/ })
 
 test('a support agent sees only the inbox, takes over, replies and returns the chat to the assistant', async ({ page }) => {
-  const { writes } = await setup(page, 'AGENT')
-  for (const name of ['Knowledge bases', 'Assistants', 'Playground', 'Integration', 'Conversations', 'Usage'])
-    await expect(page.getByRole('button', { name, exact: true })).toBeDisabled()
-  const inbox = page.getByRole('button', { name: /Inbox/ })
+  const { writes } = await setup(page, 'AGENT', { at: '/app/nour' })
+  const menu = page.getByRole('navigation', { name: 'Menu' })
+  await expect(menu.getByRole('link')).toHaveText(['Home', /^Inbox/])
+  const inbox = menu.getByRole('link', { name: /Inbox/ })
   await expect(inbox).toContainText('1')  // new-handoff badge
   await inbox.click()
-  await page.getByRole('button', { name: /Website visitor/ }).click()
-  await expect(page.getByText('عايز أكلم موظف').last()).toBeVisible()
+  await row(page).click()
+  await expect(page).toHaveURL(`/app/nour/inbox/${id(7)}`)
+  await expect(page.locator('.transcript').getByText('عايز أكلم موظف')).toBeVisible()
   await expect(page.getByLabel('Assigned to')).toHaveCount(0)  // assignment is for owners and admins
   await page.getByRole('button', { name: 'Take over' }).click()
   await page.getByLabel('Your reply to the customer').fill('  أهلاً، أنا منى من فريق الدعم  ')
@@ -83,29 +82,43 @@ test('a support agent sees only the inbox, takes over, replies and returns the c
   await expect(page.getByLabel('Your reply to the customer')).toHaveValue('')
   await page.getByRole('button', { name: 'Return to assistant' }).click()
   await expect(page.getByRole('button', { name: 'Send reply' })).toHaveCount(0)
+  await expect(page).toHaveURL('/app/nour/inbox')  // on to the next customer
   expect(writes.map(w => [w.path, w.body.expected_revision])).toEqual([['claim', 2], ['reply', 3], ['state', 4]])
   expect(writes[1].body.text).toBe('أهلاً، أنا منى من فريق الدعم')
 })
 
 test('owner assigns to staff members only and a stale revision reloads with a clear message', async ({ page }) => {
   const { state } = await setup(page, 'OWNER')
-  await page.getByRole('button', { name: /Inbox/ }).click()
-  await page.getByRole('button', { name: /Website visitor/ }).click()
+  await row(page).click()
   const assign = page.getByLabel('Assigned to')
   await expect(assign.locator('option')).toHaveText(['Nobody', 'mona@example.test', 'ali@example.test'])
   state.handoff.revision = 5  // someone else acted meanwhile
   await page.getByRole('button', { name: 'Take over' }).click()
   await expect(page.getByRole('alert')).toContainText('This conversation changed')
   await page.getByRole('button', { name: 'Take over' }).click()
-  await expect(page.getByRole('button', { name: 'Close conversation' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Back to the queue' })).toBeVisible()
+  await expect(assign).toHaveValue(me)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
+test('on a phone the open conversation takes the page, and back returns to the list', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await setup(page, 'AGENT')
+  await row(page).click()
+  await expect(page.getByRole('button', { name: 'Take over' })).toBeInViewport()
+  await expect(page.getByLabel('Your reply to the customer')).toBeInViewport({ ratio: 1 })
+  await expect(row(page)).toBeHidden()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.getByRole('link', { name: 'Back', exact: true }).click()
+  await expect(row(page)).toBeVisible()
+  await expect(page.getByText('Choose a conversation.')).toBeHidden()  // no empty half under the list
+  await expect(page.getByRole('button', { name: 'Take over' })).toHaveCount(0)
 })
 
 test('overdue conversations are marked and the owner sets working hours and the away message (EXT-03.D)', async ({ page }) => {
-  const { writes, state } = await setup(page, 'OWNER', true)
-  await page.getByRole('button', { name: /Inbox/ }).click()
-  const row = page.getByRole('button', { name: /Website visitor/ })
-  await expect(row.locator('.overdue-tag')).toHaveText('Overdue')
-  await expect(row).toContainText(/waiting \d+ h/)
+  const { writes, state } = await setup(page, 'OWNER', { overdue: true })
+  await expect(row(page).locator('.overdue-tag')).toHaveText('Overdue')
+  await expect(row(page)).toContainText(/waiting \d+ h/)
   await page.getByRole('button', { name: 'Working hours & away message' }).click()
   const panel = page.getByRole('form', { name: 'Working hours' })
   await expect(panel.getByRole('status').first()).toHaveText('Open now')
@@ -132,8 +145,7 @@ test('overdue conversations are marked and the owner sets working hours and the 
 
 test('support agents do not see the working hours settings', async ({ page }) => {
   await setup(page, 'AGENT')
-  await page.getByRole('button', { name: /Inbox/ }).click()
-  await expect(page.getByRole('button', { name: /Website visitor/ })).toBeVisible()
+  await expect(row(page)).toBeVisible()
   await expect(page.getByRole('button', { name: 'Working hours & away message' })).toHaveCount(0)
 })
 
@@ -156,8 +168,7 @@ async function fakeNotifications(page: Page, answer: 'granted' | 'denied') {
 test('staff turn on browser alerts: one per event, no customer text, and a click opens the conversation (EXT-03.F)', async ({ page }) => {
   await fakeNotifications(page, 'granted')
   const { state, writes } = await setup(page, 'AGENT')
-  await expect(page).toHaveTitle(/^\(1\) Sanad Connect/)
-  await page.getByRole('button', { name: /Inbox/ }).click()
+  await expect(page).toHaveTitle('(1) Inbox · Nour · Sanad Connect')
   await page.getByLabel('Browser notifications').click()
   await expect(page.getByLabel('Browser notifications')).toBeChecked()
   expect(writes).toEqual([{ path: 'preferences', body: { browser: true, sound: false } }])
@@ -171,16 +182,17 @@ test('staff turn on browser alerts: one per event, no customer text, and a click
   await expect.poll(titles).toEqual(['New conversation waiting for staff | Open the inbox to see it.'])
   await poll(); await poll()
   expect(await titles()).toHaveLength(1)
-  await page.getByRole('button', { name: 'Workspace', exact: true }).click()
+  await page.getByRole('link', { name: 'Home', exact: true }).click()
+  await expect(page).toHaveURL('/app/nour')
   await page.evaluate(() => (window as any).shown[0].onclick())
   await expect(page.getByRole('button', { name: 'Take over' })).toBeVisible()
+  await expect(page).toHaveURL(`/app/nour/inbox/${id(7)}`)
   expect(await page.evaluate(() => Object.keys(localStorage).filter(k => k !== 'sanad.locale'))).toEqual([])
 })
 
 test('a refused notification permission saves nothing and explains what to do', async ({ page }) => {
   await fakeNotifications(page, 'denied')
   const { writes } = await setup(page, 'AGENT')
-  await page.getByRole('button', { name: /Inbox/ }).click()
   await page.getByLabel('Browser notifications').click()
   await expect(page.getByText('Notifications are blocked for this site.', { exact: false })).toBeVisible()
   await expect(page.getByLabel('Browser notifications')).not.toBeChecked()

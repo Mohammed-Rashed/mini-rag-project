@@ -228,7 +228,7 @@ test('a support team reply is waiting for the visitor on the next page', async (
   await openAndAsk(page, HELP, 'حوّلت محادثتك لفريق الدعم.')
   for (let n = 0; n < 9; n += 1) server.add(server.chats[0], 'user', `رسالة ${n}`)
   await button(page, 'إغلاق المحادثة').click()
-  expect(await flags(page)).toEqual({ waiting: 1 })
+  await expect.poll(() => flags(page)).toEqual({ waiting: 1 })  // the page hears it from the frame, a moment later
   await page.goto(PRODUCT)
   await expect.poll(() => server.count('session/resume')).toBe(1)  // loaded quietly, only because a person may answer
   await expect(frame(page)).toBeHidden()

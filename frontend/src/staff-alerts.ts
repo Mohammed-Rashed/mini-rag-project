@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DashboardSession } from './session'
 import { InboxApi } from './inbox-api'
-import type { AlertPreferences, InboxAlert } from './inbox-api'
+import type { AlertPreferences, InboxAlert, InboxSummary } from './inbox-api'
 import { inboxCopy } from './inbox-copy'
 
 export const POLL_MS = 20000
@@ -63,7 +63,7 @@ function announce(alerts: InboxAlert[], locale: 'en' | 'ar', open: (id: string |
 }
 
 export type StaffAlerts = {
-  waiting: number; preferences: AlertPreferences | null; permission: Permission
+  waiting: number; /** Null until it is known. */ summary: InboxSummary | null; preferences: AlertPreferences | null; permission: Permission
   /** With `ask`, first requests browser permission (needs a click) and saves nothing when it is not granted. */
   save: (value: AlertPreferences, ask: boolean) => Promise<void>
 }
@@ -71,20 +71,20 @@ export type StaffAlerts = {
 export function useStaffAlerts(session: DashboardSession, orgId: string | null, locale: 'en' | 'ar',
   open: (conversationId: string | null) => void): StaffAlerts {
   const api = useMemo(() => orgId ? new InboxApi(session, orgId) : null, [session, orgId])
-  const [waiting, setWaiting] = useState(0)
+  const [summary, setSummary] = useState<InboxSummary | null>(null)
   const [preferences, setPreferences] = useState<AlertPreferences | null>(null)
   const [allowed, setAllowed] = useState<Permission>(permission)
   const live = useRef({ preferences: OFF, locale, open, api })
   live.current = { preferences: preferences ?? OFF, locale, open, api }
 
   useEffect(() => {
-    setWaiting(0); setPreferences(null)
+    setSummary(null); setPreferences(null)
     if (!api) return
     const controller = new AbortController()
     const tracker = new AlertTracker()
     const read = () => api.summary(controller.signal).then(summary => {
       if (controller.signal.aborted) return
-      setWaiting(summary.waiting)
+      setSummary(summary)
       const fresh = tracker.next(summary.alerts)
       if (!fresh.length) return
       const now = live.current
@@ -108,5 +108,5 @@ export function useStaffAlerts(session: DashboardSession, orgId: string | null, 
     const saved = await api.savePreferences(value)
     if (live.current.api === api) setPreferences(saved)
   }
-  return { waiting, preferences, permission: allowed, save }
+  return { waiting: summary?.waiting ?? 0, summary, preferences, permission: allowed, save }
 }

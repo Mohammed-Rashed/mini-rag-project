@@ -20,8 +20,7 @@ export function AlertSettings({ alerts, t }: { alerts: StaffAlerts; t: InboxLabe
     finally { setBusy(false) }
   }
   const blocked = alerts.permission === 'denied', unsupported = alerts.permission === 'unsupported'
-  return <fieldset className="alert-settings" disabled={busy}>
-    <legend>{t.alertsTitle}</legend>
+  return <fieldset className="alert-settings" disabled={busy} aria-label={t.alertsTitle}>
     <label className="check"><input type="checkbox" checked={value.browser} disabled={!value.browser && (blocked || unsupported)}
       onChange={e => void change({ ...value, browser: e.target.checked })} /><span>{t.alertsBrowser}</span></label>
     <label className="check"><input type="checkbox" checked={value.sound}
@@ -29,6 +28,6 @@ export function AlertSettings({ alerts, t }: { alerts: StaffAlerts; t: InboxLabe
     {value.browser && alerts.permission === 'default' && <button type="button" onClick={() => void change(value, true)}>{t.alertsAllow}</button>}
     {(blocked || unsupported) && <p className="muted small">{blocked ? t.alertsBlocked : t.alertsUnsupported}</p>}
     {failed && <p className="alert" role="alert">{t.failed}</p>}
-    <p className="muted small">{t.alertsHint}</p>
+    {!value.browser && !value.sound && <p className="muted small">{t.alertsHint}</p>}
   </fieldset>
 }

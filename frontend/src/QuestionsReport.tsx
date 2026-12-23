@@ -1,39 +1,43 @@
-/* EXT-07.B: what customers asked and how it went (owners and admins). Every share shows what it is a share of. */
+/* EXT-07.B: what customers asked and how it went (owners and admins). Every share shows what it is a share of.
+ * A conversation opens over the report, at its own address. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent, ReactNode } from 'react'
 import { ApiError, StaleSession } from './session'
 import type { DashboardSession, Organization } from './session'
 import { AnswerForm } from './AnswerForm'
 import { AssistantApi } from './assistant-api'
+import { number, numberLang, when } from './format'
+import type { Locale } from './format'
 import { InsightsApi } from './insights-api'
-import { actorLabel, ConversationView, number, useLoad, when } from './InsightsWorkspace'
+import { actorLabel, ConversationView } from './InsightsWorkspace'
 import { insightsCopy } from './insights-copy'
 import { inboxCopy } from './inbox-copy'
 import { KnowledgeApi } from './knowledge-api'
 import type { AnswerText } from './knowledge-api'
 import { knowledgeCopy } from './knowledge-copy'
-import { errorText, Pager, useMutation } from './KnowledgeWorkspace'
+import { errorText, Pager, useLoad, useMutation } from './data'
 import { feedbackReasons } from './message-feedback'
 import { percent, QuestionsReportApi, reportPeriod } from './questions-report-api'
 import type { QuestionsSummary, ReportPeriod, UnansweredQuestion } from './questions-report-api'
 import { questionsReportCopy } from './questions-report-copy'
+import { Link } from './router'
+import { routePath } from './routes'
+import { BackLink, Empty, Icon, Loading, PageHead } from './ui'
 import { writtenAnswerCopy } from './written-answer-copy'
 
-type Locale = 'en' | 'ar'
 type Failure = (error: unknown) => void
-type Open = (id: string, event: MouseEvent<HTMLElement>) => void
+/** The link to a conversation, which remembers where in the report it was. */
+type Open = (id: string) => { to: string; onClick: (event: MouseEvent<HTMLElement>) => void }
 type ListProps = { api: QuestionsReportApi; knowledge: KnowledgeApi; period: ReportPeriod; locale: Locale; onFailure: Failure; open: Open }
-const language = (locale: Locale) => locale === 'ar' ? 'ar-EG' : 'en-US'
 
-export function QuestionsReport({ session, organization, locale, onFailure, openKnowledge }: {
-  session: DashboardSession; organization: Organization; locale: Locale; onFailure: Failure; openKnowledge: () => void }) {
+export function QuestionsReport({ session, organization, openId, locale, onFailure }: {
+  session: DashboardSession; organization: Organization; openId?: string; locale: Locale; onFailure: Failure }) {
   const t = questionsReportCopy[locale], k = knowledgeCopy[locale], i = insightsCopy[locale]
   const api = useMemo(() => new QuestionsReportApi(session, organization.id), [session, organization.id])
   const knowledge = useMemo(() => new KnowledgeApi(session, organization.id), [session, organization.id])
   const history = useMemo(() => new InsightsApi(session, organization.id), [session, organization.id])
   const assistantsApi = useMemo(() => new AssistantApi(session, organization.id), [session, organization.id])
   const [filter, setFilter] = useState({ assistantId: '', days: 30, revision: 0 })
-  const [openId, setOpenId] = useState<string | null>(null)
   const opener = useRef<HTMLElement | null>(null), panel = useRef<HTMLDivElement | null>(null)
   const assistants = useLoad(useCallback((signal: AbortSignal) => assistantsApi.list(1, signal), [assistantsApi]), onFailure)
   const period = useMemo(() => reportPeriod(filter.days, filter.assistantId || undefined), [filter])
@@ -43,29 +47,30 @@ export function QuestionsReport({ session, organization, locale, onFailure, open
   }, [api, period]), onFailure)
   // The report stays mounted behind an open conversation, so closing it returns to the same page and place.
   useEffect(() => { (openId ? panel : opener).current?.focus() }, [openId])
-  const open: Open = (id, event) => { opener.current = event.currentTarget; setOpenId(id) }
+  const open: Open = id => ({ to: routePath(organization.slug, 'questions', id), onClick: event => { opener.current = event.currentTarget } })
 
   return <>
-    <section className="insights" aria-label={t.title} hidden={openId !== null}>
-      <div className="section-heading"><div><h2>{t.title}</h2><p className="muted">{t.intro}</p></div></div>
+    <section className="insights" aria-label={t.title} hidden={!!openId}>
+      <PageHead icon="question" title={t.title} intro={t.intro}>
+        <button disabled={summary.loading} onClick={() => setFilter({ ...filter, revision: filter.revision + 1 })}><Icon name="refresh" size={16} />{k.refresh}</button>
+      </PageHead>
       <div className="filters" role="group" aria-label={t.title}>
         <label>{i.assistant}<select value={filter.assistantId} onChange={e => setFilter({ ...filter, assistantId: e.target.value })}>
           <option value="">{i.allAssistants}</option>
           {(assistants.data?.items ?? []).map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
         <label>{i.period}<select value={filter.days} onChange={e => setFilter({ ...filter, days: Number(e.target.value) })}>
           <option value={7}>{i.days7}</option><option value={30}>{i.days30}</option><option value={90}>{i.days90}</option></select></label>
-        <button disabled={summary.loading} onClick={() => setFilter({ ...filter, revision: filter.revision + 1 })}>{k.refresh}</button>
       </div>
-      {summary.loading && <p role="status">{k.loading}</p>}
+      {summary.loading && <Loading text={k.loading} />}
       {summary.error != null && <Problem error={summary.error} locale={locale} />}
-      {summary.data && (summary.data.data.questions.total === 0 ? <p className="card empty-line">{t.noQuestions}</p> :
+      {summary.data && (summary.data.data.questions.total === 0 ? <Empty icon="question" title={t.noData}><p>{t.noQuestions}</p></Empty> :
         <Report key={summary.data.period.until} data={summary.data.data} api={api} knowledge={knowledge} period={summary.data.period} locale={locale}
-          onFailure={onFailure} open={open} openKnowledge={openKnowledge} />)}
+          onFailure={onFailure} open={open} toKnowledge={routePath(organization.slug, 'knowledge')} />)}
     </section>
     {openId && <section className="insights" aria-label={i.conversations}>
       <div className="history-detail report-conversation" ref={panel} tabIndex={-1}>
-        <ConversationView key={openId} api={history} id={openId} locale={locale} t={{ ...i, back: t.back }} onFailure={onFailure}
-          actor={item => actorLabel(item, new Map(), undefined, i)} close={() => setOpenId(null)} /></div>
+        <ConversationView key={openId} api={history} id={openId} locale={locale} t={i} onFailure={onFailure} actor={item => actorLabel(item, new Map(), undefined, i)}
+          back={<BackLink to={routePath(organization.slug, 'questions')}>{t.back}</BackLink>} /></div>
     </section>}
   </>
 }
@@ -75,11 +80,11 @@ function Problem({ error, locale }: { error: unknown; locale: Locale }) {
   return <p role="alert" className="alert">{slow ? questionsReportCopy[locale].slow : errorText(error, knowledgeCopy[locale])}</p>
 }
 
-function Report({ data, openKnowledge, ...list }: ListProps & { data: QuestionsSummary; openKnowledge: () => void }) {
+function Report({ data, toKnowledge, ...list }: ListProps & { data: QuestionsSummary; toKnowledge: string }) {
   const { locale } = list
   const t = questionsReportCopy[locale]
   const { questions: q, feedback: f, handoffs: h } = data
-  const n = (value: number) => number(value, locale), p = (value: number | null) => percent(value, language(locale))
+  const n = (value: number) => number(value, locale), p = (value: number | null) => percent(value, numberLang[locale])
   const rated = f.up + f.down
   const ofQuestions = (part: number) => q.recorded > 0 && t.ofQuestions(n(part), n(q.recorded), q.recorded)
   return <>
@@ -96,7 +101,7 @@ function Report({ data, openKnowledge, ...list }: ListProps & { data: QuestionsS
     </dl>
 
     <section className="card" aria-label={t.unanswered}>
-      <div className="section-heading"><h3>{t.unanswered}</h3><button onClick={openKnowledge}>{t.openKnowledge}</button></div>
+      <div className="section-heading"><h2>{t.unanswered}</h2><Link className="button" to={toKnowledge}><Icon name="book" size={16} />{t.openKnowledge}</Link></div>
       {q.recorded === 0 ? <p className="muted">{t.noData}</p> : q.not_found === 0 ? <p className="muted">{t.noUnanswered}</p> : <>
         <p className="muted small">{ofQuestions(q.not_found)} ({p(q.not_found_rate)})</p>
         <p className="notice">{t.hint}</p>
@@ -104,7 +109,7 @@ function Report({ data, openKnowledge, ...list }: ListProps & { data: QuestionsS
     </section>
 
     <section className="card" aria-label={t.negative}>
-      <h3>{t.negative}</h3>
+      <h2>{t.negative}</h2>
       {rated === 0 ? <p className="muted">{f.answers === 0 ? t.noData : t.noRatings}</p> : f.down === 0 ? <p className="muted">{t.noNegative}</p> : <>
         <p className="muted small">{t.ofRatings(n(f.down), n(rated), rated)} ({p(f.down / rated)})</p>
         <Breakdown label={t.reasons} total={f.down} locale={locale} rows={f.reasons.map(r => ({ key: r.reason ?? 'none', count: r.count,
@@ -113,7 +118,7 @@ function Report({ data, openKnowledge, ...list }: ListProps & { data: QuestionsS
     </section>
 
     <section className="card" aria-label={t.handoffs}>
-      <h3>{t.handoffs}</h3>
+      <h2>{t.handoffs}</h2>
       {h.total === 0 ? <p className="muted">{t.noHandoffs}</p> : <>
         <p className="muted small">{t.moved(h.total, n(h.total), n(q.total), q.total)}</p>
         <Breakdown label={t.handoffs} total={h.total} locale={locale} rows={h.reasons.map(r => ({ key: r.reason, count: r.count,
@@ -133,7 +138,7 @@ function Breakdown({ label, rows, total, locale }: { label: string; rows: { key:
   return <ul className="breakdown" aria-label={label}>{rows.map(row => <li key={row.key}>
     <span>{row.name}</span>
     <div className="meter-track" aria-hidden="true"><div className="meter-fill" style={{ inlineSize: `${row.count / total * 100}%` }} /></div>
-    <span className="breakdown-value"><strong>{number(row.count, locale)}</strong> <span className="muted small">{percent(row.count / total, language(locale))}</span></span>
+    <span className="breakdown-value"><strong>{number(row.count, locale)}</strong> <span className="muted small">{percent(row.count / total, numberLang[locale])}</span></span>
   </li>)}</ul>
 }
 
@@ -141,7 +146,7 @@ function Unanswered({ api, knowledge, period, locale, onFailure, open }: ListPro
   const t = questionsReportCopy[locale], k = knowledgeCopy[locale], i = insightsCopy[locale]
   const [page, setPage] = useState(1)
   const list = useLoad(useCallback((signal: AbortSignal) => api.unanswered(period, page, signal), [api, period, page]), onFailure)
-  if (list.loading) return <p role="status">{k.loading}</p>
+  if (list.loading) return <Loading text={k.loading} />
   if (!list.data) return <Problem error={list.error} locale={locale} />
   return <>
     <ol className="report-list">{list.data.items.map(item => <li key={item.message_id}>
@@ -149,10 +154,10 @@ function Unanswered({ api, knowledge, period, locale, onFailure, open }: ListPro
       <span className="row-meta"><strong>{t.times(item.times, number(item.times, locale))}</strong>
         <span className={`channel channel-${item.channel}`}>{i[item.channel]}</span><span dir="auto">{item.assistant_name}</span>
         <time dateTime={item.last_asked_at}>{when(item.last_asked_at, locale)}</time>
-        <button className="link-button" onClick={event => open(item.conversation_id, event)}>{t.open}</button></span>
+        <Link {...open(item.conversation_id)}>{t.open}</Link></span>
       <QuestionAnswer item={item} api={knowledge} locale={locale} onFailure={onFailure} /></li>)}</ol>
     {list.data.limited && <p className="muted small">{t.limited(number(list.data.questions, locale))}</p>}
-    {list.data.total_pages > 1 && <Pager page={page} pages={list.data.total_pages} change={setPage} t={k} disabled={list.loading} />}
+    <Pager page={page} pages={list.data.total_pages} change={setPage} t={k} disabled={list.loading} />
   </>
 }
 
@@ -196,7 +201,7 @@ function Negative({ api, period, locale, onFailure, open }: ListProps) {
   const t = questionsReportCopy[locale], k = knowledgeCopy[locale]
   const [page, setPage] = useState(1)
   const list = useLoad(useCallback((signal: AbortSignal) => api.negative(period, page, signal), [api, period, page]), onFailure)
-  if (list.loading) return <p role="status">{k.loading}</p>
+  if (list.loading) return <Loading text={k.loading} />
   if (!list.data) return <Problem error={list.error} locale={locale} />
   return <>
     <ol className="report-list">{list.data.items.map(item => <li key={item.message_id}>
@@ -205,7 +210,7 @@ function Negative({ api, period, locale, onFailure, open }: ListProps) {
       {item.comment && <q dir="auto">{item.comment}</q>}
       <span className="row-meta"><span className="reason-chip">{item.reason ? feedbackReasons[locale][item.reason] : t.reasonNone}</span>
         <span dir="auto">{item.assistant_name}</span><time dateTime={item.answered_at}>{when(item.answered_at, locale)}</time>
-        <button className="link-button" onClick={event => open(item.conversation_id, event)}>{t.open}</button></span></li>)}</ol>
-    {list.data.total_pages > 1 && <Pager page={page} pages={list.data.total_pages} change={setPage} t={k} disabled={list.loading} />}
+        <Link {...open(item.conversation_id)}>{t.open}</Link></span></li>)}</ol>
+    <Pager page={page} pages={list.data.total_pages} change={setPage} t={k} disabled={list.loading} />
   </>
 }

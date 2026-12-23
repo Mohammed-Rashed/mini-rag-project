@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { signIn } from './sign-in'
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const org = { id: id(1), name: 'Nour', slug: 'nour', role: 'OWNER' }
@@ -40,13 +41,7 @@ test('owner connects a number with consent, sees QR, pauses and deletes it', asy
     }
     return route.fulfill({ status: 404, json: {} })
   })
-  await page.goto('/')
-  await page.getByLabel('Email address').fill('owner@example.test')
-  await page.getByLabel('Password', { exact: true }).fill('synthetic-password')
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await page.getByLabel('Organization', { exact: true }).selectOption(org.id)
-  await page.getByRole('button', { name: 'Integration', exact: true }).click()
-  await page.getByRole('button', { name: 'WhatsApp', exact: true }).click()
+  await signIn(page, '/app/nour/integrations/whatsapp')
   const panel = page.getByRole('region', { name: 'WhatsApp numbers' })
   await panel.getByLabel('Number label').fill('Test line')
   await panel.getByLabel('WhatsApp assistant').selectOption(assistant.id)
@@ -65,4 +60,19 @@ test('owner connects a number with consent, sees QR, pauses and deletes it', asy
   expect(writes[0].accept_unofficial_risk).toBe(true)
   expect(writes.slice(1).map(v => v.expected_revision)).toEqual([1, 2, 3])
   expect(await page.evaluate(() => Object.keys(localStorage))).not.toContain('qr')
+})
+
+test('a server without WhatsApp says so, and offers nothing that cannot work', async ({ page }) => {
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/auth/login')) return route.fulfill({ json: { access_token: 'a'.repeat(43), token_type: 'bearer', expires_in: 900 } })
+    if (path.endsWith('/me')) return route.fulfill({ json: { id: id(9), email: 'owner@example.test', memberships: [org] } })
+    if (path.endsWith('/assistants')) return route.fulfill({ json: pageOf([assistant]) })
+    if (path.endsWith('/whatsapp-numbers')) return route.fulfill({ status: 503, json: { error: { code: 'whatsapp_disabled' } } })
+    return route.fulfill({ status: path.endsWith('/auth/refresh') ? 401 : 404, json: {} })
+  })
+  await signIn(page, '/app/nour/integrations/whatsapp')
+  await expect(page.getByRole('heading', { name: 'WhatsApp is not set up yet' })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Add number' })).toHaveCount(0)
 })

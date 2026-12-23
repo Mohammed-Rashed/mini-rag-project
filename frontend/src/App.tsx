@@ -1,125 +1,110 @@
-import { useEffect, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, DashboardSession, StaleSession } from './session'
-import type { Identity } from './session'
-import { KnowledgeWorkspace } from './KnowledgeWorkspace'
+import type { Identity, Organization } from './session'
+import { appCopy, roleNames } from './app-copy'
 import { AssistantWorkspace } from './AssistantWorkspace'
-import { IntegrationWorkspace, integrationPages } from './IntegrationWorkspace'
-import type { IntegrationPage } from './IntegrationWorkspace'
-import { integrationCopy } from './integration-copy'
-import { ConversationsWorkspace, UsageWorkspace } from './InsightsWorkspace'
-import { QuestionsReport } from './QuestionsReport'
-import { questionsReportCopy } from './questions-report-copy'
+import type { Locale } from './format'
+import { HomePage } from './HomePage'
 import { InboxWorkspace } from './InboxWorkspace'
-import { TeamWorkspace } from './TeamWorkspace'
-import { useStaffAlerts } from './staff-alerts'
 import { inboxCopy } from './inbox-copy'
+import { ConversationsWorkspace, UsageWorkspace } from './InsightsWorkspace'
+import { integrationCopy } from './integration-copy'
+import { IntegrationWorkspace } from './IntegrationWorkspace'
+import { JoinPage } from './JoinPage'
+import { KnowledgeWorkspace } from './KnowledgeWorkspace'
+import { QuestionsReport } from './QuestionsReport'
+import { Link, navigate, useHash, usePath } from './router'
+import { integrationPages, parseInvite, parseRoute, routePath } from './routes'
+import type { IntegrationPage, PageId } from './routes'
+import { SignIn } from './SignIn'
+import { useStaffAlerts } from './staff-alerts'
+import type { StaffAlerts } from './staff-alerts'
+import { TeamWorkspace } from './TeamWorkspace'
+import { Empty, Icon, Loading, Logo, Wordmark } from './ui'
+import type { IconName } from './ui'
 
-const copy = {
-  en: {
-    eyebrow: 'KNOWLEDGE · CITATIONS · CLARITY', tagline: 'Answers your team can trust.', intro: 'Sanad Connect turns your documents into an AI assistant that answers in Arabic and English, and shows the source behind every answer.',
-    signIn: 'Sign in', email: 'Email address', password: 'Password', welcome: 'Welcome back',
-    credentials: 'Sign in with your Sanad Connect account.', loading: 'Loading your workspace…', restoring: 'Restoring your session…',
-    invalid: 'Check your email and password.', expired: 'Your session expired. Please sign in again.',
-    unavailable: 'Unable to connect. Please try again.', limited: 'Too many requests. Please wait and try again.',
-    denied: 'Access unavailable. Contact your administrator.', retry: 'Try again',
-    workspace: 'Workspace', organization: 'Organization', refresh: 'Refresh access', logout: 'Sign out',
-    logoutFailed: 'Signed out on this device. Server sign-out could not be confirmed; the session may remain active until expiry.',
-    empty: 'No organizations yet', emptyHint: 'Ask your administrator to add this account to an organization, then refresh access.',
-    ready: 'Your workspace is ready', readyHint: 'You are signed in to the organization below.',
-    role: 'Your role', name: 'Organization name', slug: 'Workspace identifier',
-    next: 'What’s next', nextHint: 'Manage documents, configure an assistant and test its saved answers in the playground.',
-    knowledge: 'Knowledge bases', assistants: 'Assistants', playground: 'Playground', integration: 'Integration', conversations: 'Conversations', usage: 'Usage', team: 'Team', soon: 'Coming soon',
-    session: 'You stay signed in on this browser until you sign out or the session expires (7 days).',
-    footer: 'SANAD CONNECT · GROUNDED AI WORKSPACE', choose: 'Choose your organization', home: 'Overview',
-    pillars: ['Grounded answers', 'Arabic & English', 'Every source cited'],
-    steps: 'Get your assistant live', stepKb: 'Upload PDFs and text files and track processing.',
-    stepAssistant: 'Pick a knowledge base, language, tone and fallback.', stepPlayground: 'Ask real questions and check every cited source.', stepIntegration: 'Create an API key and connect your backend.',
-    chooseHint: 'Pick a workspace above to manage its knowledge and assistants.',
-  },
-  ar: {
-    eyebrow: 'معرفة · مصادر · وضوح', tagline: 'إجابات يثق بها فريقك.', intro: 'سَنَد كونكت يحوّل مستنداتك إلى مساعد ذكي يجيب بالعربية والإنجليزية، ويُظهر مصدر كل إجابة.',
-    signIn: 'تسجيل الدخول', email: 'البريد الإلكتروني', password: 'كلمة المرور', welcome: 'أهلًا بعودتك',
-    credentials: 'سجّل الدخول بحسابك في سَنَد كونكت.', loading: 'جارٍ تحميل مساحة العمل…', restoring: 'جارٍ استعادة جلستك…',
-    invalid: 'راجع البريد الإلكتروني وكلمة المرور.', expired: 'انتهت الجلسة. سجّل الدخول مرة أخرى.',
-    unavailable: 'تعذّر الاتصال. حاول مرة أخرى.', limited: 'طلبات كثيرة. انتظر قليلًا وحاول مرة أخرى.',
-    denied: 'الوصول غير متاح. تواصل مع المسؤول.', retry: 'إعادة المحاولة',
-    workspace: 'مساحة العمل', organization: 'الشركة', refresh: 'تحديث الصلاحيات', logout: 'تسجيل الخروج',
-    logoutFailed: 'تم الخروج على هذا الجهاز. تعذّر تأكيد الخروج من الخادم؛ قد تظل الجلسة نشطة حتى انتهاء صلاحيتها.',
-    empty: 'لا توجد شركات بعد', emptyHint: 'اطلب من المسؤول إضافة حسابك إلى شركة، ثم حدّث الصلاحيات.',
-    ready: 'مساحة عملك جاهزة', readyHint: 'أنت مسجّل الدخول إلى الشركة الموضّحة أدناه.',
-    role: 'دورك', name: 'اسم الشركة', slug: 'معرّف مساحة العمل',
-    next: 'الخطوة القادمة', nextHint: 'أدِر المستندات واضبط مساعدًا واختبر إجاباته المحفوظة في تجربة المحادثة.',
-    knowledge: 'قواعد المعرفة', assistants: 'المساعدون', playground: 'تجربة المحادثة', integration: 'التكاملات', conversations: 'المحادثات', usage: 'الاستهلاك', team: 'الفريق', soon: 'قريبًا',
-    session: 'تظل مسجّل الدخول على هذا المتصفح حتى تسجّل الخروج أو تنتهي الجلسة (7 أيام).',
-    footer: 'سَنَد كونكت · مساحة ذكاء اصطناعي موثّقة', choose: 'اختر شركتك', home: 'نظرة عامة',
-    pillars: ['إجابات من مستنداتك', 'عربي وإنجليزي', 'لكل إجابة مصدر'],
-    steps: 'شغّل مساعدك', stepKb: 'ارفع ملفات PDF والنصوص وتابع معالجتها.',
-    stepAssistant: 'اختر قاعدة المعرفة واللغة والأسلوب والإجابة البديلة.', stepPlayground: 'اسأل أسئلة حقيقية وراجع كل مصدر.', stepIntegration: 'أنشئ مفتاح API واربط نظامك الخلفي.',
-    chooseHint: 'اختر مساحة عمل بالأعلى لإدارة معرفتها ومساعديها.',
-  },
-}
-
+type Role = Organization['role']
 type Message = 'invalid' | 'expired' | 'unavailable' | 'limited' | 'denied' | 'logoutFailed'
-type Locale = 'en' | 'ar'
-const session = new DashboardSession()
+const managers: Role[] = ['OWNER', 'ADMIN'], readers: Role[] = [...managers, 'EDITOR', 'VIEWER']
+/** The pages in the order of the menu, and who may open each. The server checks the same on every request. */
+const pages: Record<PageId, { icon: IconName; roles: Role[] }> = {
+  home: { icon: 'home', roles: [...readers, 'AGENT'] },
+  inbox: { icon: 'inbox', roles: [...managers, 'AGENT'] },  // EXT-03.B: a support agent works the inbox only
+  conversations: { icon: 'chats', roles: managers }, questions: { icon: 'question', roles: managers },
+  knowledge: { icon: 'book', roles: readers }, assistants: { icon: 'bot', roles: readers }, playground: { icon: 'chat', roles: [...managers, 'EDITOR'] },
+  integrations: { icon: 'plug', roles: managers }, usage: { icon: 'chart', roles: managers }, team: { icon: 'team', roles: managers },
+}
+const menuGroups: { name?: 'daily' | 'assistant' | 'manage'; pages: PageId[] }[] = [{ pages: ['home'] },
+  { name: 'daily', pages: ['inbox', 'conversations', 'questions'] }, { name: 'assistant', pages: ['knowledge', 'assistants', 'playground'] },
+  { name: 'manage', pages: ['integrations', 'usage', 'team'] }]
+
+const session = new DashboardSession(undefined, 'BroadcastChannel' in window ? new BroadcastChannel('sanad.session') : undefined,
+  () => window.location.reload())  // somebody signed in or out in another tab: start over as that account
 // Only the language preference is stored on the device (never tokens or account data).
 const LOCALE_KEY = 'sanad.locale'
+/** Without one, an invitation opens in the language of whoever sent it. */
 function savedLocale(): Locale {
-  try { return localStorage.getItem(LOCALE_KEY) === 'ar' ? 'ar' : 'en' } catch { return 'en' }
+  const sent = parseInvite(window.location.hash)?.locale ?? 'en'
+  try { return (localStorage.getItem(LOCALE_KEY) ?? sent) === 'ar' ? 'ar' : 'en' } catch { return sent }
+}
+function saveLocale(locale: Locale) {
+  try { localStorage.setItem(LOCALE_KEY, locale) } catch { /* private mode: language resets on reload */ }
 }
 
 export function App() {
   const [locale, setLocale] = useState<Locale>(savedLocale)
-  const t = copy[locale]
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
+  const t = appCopy[locale]
+  const path = usePath(), hash = useHash(), route = useMemo(() => parseRoute(path), [path])
   const [account, setAccount] = useState<Identity | null>(null)
-  const [orgId, setOrgId] = useState('')
   const [signedIn, setSignedIn] = useState(false)
   const [busy, setBusy] = useState(false)
   // A reload first tries to restore the session from the HttpOnly cookie. Until that
   // settles we show a neutral splash, never the sign-in form (no login flash).
   const [restoring, setRestoring] = useState(true)
   const [message, setMessage] = useState<Message | null>(null)
-  const [view, setView] = useState<'home' | 'knowledge' | 'assistants' | 'playground' | 'integration' | 'conversations' | 'questions' | 'usage' | 'inbox' | 'team'>('home')
-  const [integrationPage, setIntegrationPage] = useState<IntegrationPage>('api')
   const request = useRef(0)
-  const selected = account?.memberships.find(o => o.id === orgId)
-  const staffOrg = selected && ['OWNER', 'ADMIN', 'AGENT'].includes(selected.role) ? selected.id : null
+  const place = typeof route === 'object' ? route : null, page = place?.page ?? 'home'
+  const slug = /^\/app\/([^/]+)/.exec(path)?.[1]  // a mistyped page still belongs to its company
+  const selected = account?.memberships.find(o => o.slug === slug)
 
   // EXT-03.B/F: the waiting badge, the tab counter and staff notifications share one poll.
-  const [target, setTarget] = useState<{ id: string } | null>(null)
-  const alerts = useStaffAlerts(session, staffOrg, locale, id => { setView('inbox'); setTarget(id ? { id } : null) })
-  const waiting = alerts.waiting
-  useEffect(() => setTarget(null), [staffOrg])
+  const staffOrg = selected && pages.inbox.roles.includes(selected.role) ? selected : null
+  const alerts = useStaffAlerts(session, staffOrg?.id ?? null, locale,
+    id => { if (staffOrg) navigate(routePath(staffOrg.slug, 'inbox', id ?? undefined)) })
 
   useEffect(() => {
     document.documentElement.lang = locale
     document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
-    document.title = (waiting ? `(${waiting}) ` : '') + (locale === 'ar' ? 'سَنَد كونكت · مساحة ذكاء اصطناعي موثّقة' : 'Sanad Connect · Grounded AI workspace')
-  }, [locale, waiting])
+  }, [locale])
+  const pageName = page === 'integrations' && place?.id ? integrationCopy[locale].pages[place.id as IntegrationPage] : t.pages[page]
+  useEffect(() => {
+    document.title = (alerts.waiting ? `(${alerts.waiting}) ` : '') +
+      [...(selected ? [...(page === 'home' ? [] : [pageName]), selected.name] : []), t.product].join(' · ')
+  }, [alerts.waiting, page, pageName, selected, t])
 
-  function fail(error: unknown, login: boolean) {
+  // One company opens at once; with more, the address without a company asks which.
+  const only = route === 'start' && account?.memberships.length === 1 ? account.memberships[0] : null
+  useEffect(() => { if (only) navigate(routePath(only.slug), true) }, [only])
+
+  const fail = useCallback((error: unknown, login = false) => {
     if (error instanceof ApiError && (error.status === 401 || (login && error.status === 422))) {
-      setSignedIn(false); setAccount(null); setOrgId('')
+      setSignedIn(false); setAccount(null)
       setMessage(login ? 'invalid' : 'expired')
     } else {
       setMessage(error instanceof ApiError && error.status === 429 ? 'limited' :
         error instanceof ApiError && [403, 404].includes(error.status) ? 'denied' : 'unavailable')
     }
-  }
+  }, [])
+  const onFailure = useCallback((error: unknown) => { if (error instanceof ApiError && error.status === 401) fail(error) }, [fail])
 
   async function loadAccess() {
     const id = ++request.current
     setBusy(true); setMessage(null); setAccount(null)
     try {
       const user = await session.me()
-      if (id !== request.current) return
-      setAccount(user)
-      setOrgId(previous => user.memberships.some(o => o.id === previous) ? previous : '')
+      if (id === request.current) setAccount(user)
     } catch (error) {
-      if (id === request.current && !(error instanceof StaleSession)) fail(error, false)
+      if (id === request.current && !(error instanceof StaleSession)) fail(error)
     } finally { if (id === request.current) setBusy(false) }
   }
 
@@ -130,16 +115,13 @@ export function App() {
       if (restored) { setSignedIn(true); void loadAccess() }
       setRestoring(false)
     })
-  }, [])
+  }, [])  // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function signIn(event: FormEvent) {
-    event.preventDefault()
+  async function signIn(email: string, password: string) {
     const id = ++request.current
     setRestoring(false); setBusy(true); setMessage(null)
-    const submittedPassword = password
-    setPassword('')
     try {
-      await session.signIn(email.trim(), submittedPassword)
+      await session.signIn(email, password)
       if (id !== request.current) return
       setSignedIn(true)
       await loadAccess()
@@ -148,177 +130,131 @@ export function App() {
     } finally { if (id === request.current) setBusy(false) }
   }
 
+  /** EXT-03.G: whoever accepted an invitation is signed in by it. */
+  async function joined(slug: string) {
+    saveLocale(locale); setSignedIn(true)
+    await loadAccess()
+    navigate(routePath(slug), true)  // going back does not return to a used link
+  }
+
   async function signOut() {
     const id = ++request.current
-    setSignedIn(false); setAccount(null); setOrgId(''); setPassword(''); setBusy(false); setMessage(null)
+    setSignedIn(false); setAccount(null); setBusy(false); setMessage(null)
+    navigate('/', true)  // whoever signs in next on this device starts at their own first page
     const confirmed = await session.signOut()
     if (id === request.current && !confirmed) setMessage('logoutFailed')
   }
 
   function switchLocale() {
     const next: Locale = locale === 'en' ? 'ar' : 'en'
-    setLocale(next)
-    try { localStorage.setItem(LOCALE_KEY, next) } catch { /* private mode: language resets on reload */ }
+    setLocale(next); saveLocale(next)
   }
   const language = <button className="language" type="button" lang={locale === 'en' ? 'ar' : 'en'} onClick={switchLocale}>
     <Icon name="globe" />{locale === 'en' ? 'العربية' : 'English'}</button>
   const alert = message && <p className="alert" role="alert">{t[message]}</p>
+
+  // The phone menu belongs to the page it was opened on, so following a link in it closes it.
+  const [menuAt, setMenuAt] = useState<string | null>(null)
+  const menu = menuAt === path
+  const main = useRef<HTMLElement>(null), menuButton = useRef<HTMLButtonElement>(null), sidebar = useRef<HTMLElement>(null)
+  const last = useRef({ path, page, menu })
+  useEffect(() => {
+    const before = last.current
+    last.current = { path, page, menu }
+    const at = document.activeElement
+    // Like a new page in the browser: reading continues at its content. An item opened beside its list keeps the list's place.
+    if (before.path !== path) { if (before.page !== page || before.menu || !at || at === document.body || !at.checkVisibility()) main.current?.focus({ preventScroll: true }) }
+    else if (menu) sidebar.current?.querySelector<HTMLElement>('nav a')?.focus()
+    else if (before.menu) menuButton.current?.focus()
+  }, [path, page, menu])
+  useEffect(() => { [...sidebar.current?.querySelectorAll('nav [aria-current]') ?? []].at(-1)?.scrollIntoView({ block: 'nearest' }) }, [path, selected])
+  useEffect(() => {
+    if (!menu) return
+    const close = () => setMenuAt(null), key = (event: KeyboardEvent) => { if (event.key === 'Escape') close() }
+    const wide = window.matchMedia('(min-width: 901px)')
+    wide.addEventListener('change', close); document.addEventListener('keydown', key)
+    return () => { wide.removeEventListener('change', close); document.removeEventListener('keydown', key) }
+  }, [menu])
 
   if (restoring) return <main className="splash" aria-busy="true">
     <div className="splash-mark"><Logo size={56} /></div>
     <p role="status">{t.restoring}</p>
   </main>
 
-  if (!signedIn) return <main className="login-layout">
-    <section className="brand-panel"><div className="aurora" aria-hidden="true" />
-      <a className="brand" href="/"><Logo /><Wordmark locale={locale} /></a>
-      <div className="brand-copy"><p className="eyebrow">{t.eyebrow}</p><h1>{t.tagline}</h1><p>{t.intro}</p>
-        <ul className="pillars">{t.pillars.map(item => <li key={item}><Icon name="check" />{item}</li>)}</ul>
-        <ChatPreview locale={locale} /></div>
-      <small>{t.footer}</small></section>
-    <section className="login-panel">{language}<div className="login-card">
-      <p className="eyebrow">{locale === 'ar' ? 'سَنَد كونكت' : 'SANAD CONNECT'}</p><h2>{t.welcome}</h2><p className="muted">{t.credentials}</p>
-      {alert}<form onSubmit={signIn}>
-        <label htmlFor="email">{t.email}</label><input id="email" type="email" autoComplete="username" dir="ltr"
-          required maxLength={254} value={email} onChange={e => setEmail(e.target.value)} disabled={busy} />
-        <label htmlFor="password">{t.password}</label><input id="password" type="password" autoComplete="current-password"
-          required maxLength={1024} value={password} onChange={e => setPassword(e.target.value)} disabled={busy} />
-        <button className="primary" disabled={busy}>{busy ? t.loading : t.signIn}</button>
-      </form><p className="privacy"><Icon name="lock" />{t.session}</p></div></section>
-  </main>
+  if (route === 'invite') return <JoinPage key={hash} t={t} locale={locale} session={session} token={parseInvite(hash)?.token} me={account?.email}
+    language={language} joined={joined} />
 
-  const sections = { home: t.home, knowledge: t.knowledge, assistants: t.assistants, playground: t.playground, integration: t.integration, conversations: t.conversations, questions: questionsReportCopy[locale].title, usage: t.usage, inbox: inboxCopy[locale].inbox, team: t.team }
-  // EXT-03.B: a support agent works the inbox only; everything else stays closed to them.
-  const agent = selected?.role === 'AGENT'
-  const inboxBlocked = !selected || !['OWNER', 'ADMIN', 'AGENT'].includes(selected.role)
-  const playgroundBlocked = !selected || !['OWNER', 'ADMIN', 'EDITOR'].includes(selected.role)
-  const integrationBlocked = !selected || !['OWNER', 'ADMIN'].includes(selected.role)
+  if (!signedIn) return <SignIn t={t} locale={locale} hint={place ? t.toOpen : t.credentials} busy={busy} alert={alert} language={language}
+    submit={(email, password) => void signIn(email, password)} />
+
+  const allowed = (id: PageId, org = selected) => !!org && pages[id].roles.includes(org.role)
+  /** The same page in another company. The open item belongs to this one. */
+  const sameIn = (org: Organization) => routePath(org.slug, allowed(page, org) ? page : 'home', page === 'integrations' && allowed(page, org) ? place?.id : undefined)
+  const companies = account?.memberships ?? []
+  const cards = <ul className="link-cards">{companies.map(org => <li key={org.id}><Link className="card link-card" to={routePath(org.slug)}>
+    <span className="company-mark" aria-hidden="true">{[...org.name][0]}</span>
+    <span className="link-card-text"><strong dir="auto">{org.name}</strong><span className="muted">{roleNames[locale][org.role]}</span></span><Icon name="arrow" /></Link></li>)}</ul>
+
   return <div className="dashboard">
-    <aside className="sidebar"><div className="aurora" aria-hidden="true" />
-      <div className="brand"><Logo size={34} /><Wordmark locale={locale} /></div>
-      <p className="eyebrow">{t.workspace}</p><nav aria-label={t.workspace}>
-        <button aria-current={view === 'home' ? 'page' : undefined} onClick={() => setView('home')}><Icon name="home" />{t.workspace}</button>
-        <button disabled={inboxBlocked} aria-current={view==='inbox'?'page':undefined} onClick={()=>{ setTarget(null); setView('inbox') }}><Icon name="inbox" />{inboxCopy[locale].inbox}
-          {waiting > 0 && <span className="nav-badge" aria-label={`${waiting} ${inboxCopy[locale].newWaiting}`}>{waiting}</span>}</button>
-        <button disabled={!selected || agent} aria-current={view === 'knowledge' ? 'page' : undefined} onClick={() => setView('knowledge')}><Icon name="book" />{t.knowledge}</button>
-        <button disabled={!selected || agent} aria-current={view==='assistants'?'page':undefined} onClick={()=>setView('assistants')}><Icon name="bot" />{t.assistants}</button>
-        <button disabled={playgroundBlocked} aria-current={view==='playground'?'page':undefined} onClick={()=>setView('playground')}><Icon name="chat" />{t.playground}</button>
-        <button disabled={integrationBlocked} aria-current={view==='integration'?'page':undefined} aria-expanded={view==='integration'}
-          onClick={()=>setView('integration')}><Icon name="key" />{t.integration}<Icon name="chevron" /></button>
-        {view === 'integration' && !integrationBlocked && <div className="subnav" role="group" aria-label={t.integration}>
-          {integrationPages.map(id => <button key={id} aria-current={integrationPage === id ? 'page' : undefined}
-            onClick={() => setIntegrationPage(id)}>{integrationCopy[locale].pages[id]}</button>)}</div>}
-        <button disabled={integrationBlocked} aria-current={view==='conversations'?'page':undefined} onClick={()=>setView('conversations')}><Icon name="history" />{t.conversations}</button>
-        <button disabled={integrationBlocked} aria-current={view==='questions'?'page':undefined} onClick={()=>setView('questions')}><Icon name="question" />{questionsReportCopy[locale].title}</button>
-        <button disabled={integrationBlocked} aria-current={view==='usage'?'page':undefined} onClick={()=>setView('usage')}><Icon name="chart" />{t.usage}</button>
-        <button disabled={integrationBlocked} aria-current={view==='team'?'page':undefined} onClick={()=>setView('team')}><Icon name="team" />{t.team}</button>
-      </nav>
-      {account && <div className="sidebar-user"><span className="avatar" aria-hidden="true">{account.email.slice(0, 1).toUpperCase()}</span>
-        <span dir="ltr">{account.email}</span></div>}
-      <p className="sidebar-note">{t.session}</p></aside>
-    <div className="main-column"><header><span className="header-label">{selected ? <><b>{selected.name}</b><span aria-hidden="true">/</span></> : null}{sections[view]}
-      {view === 'integration' && <><span aria-hidden="true">/</span>{integrationCopy[locale].pages[integrationPage]}</>}</span>
-      <div className="header-actions">{language}<button type="button" onClick={signOut}><Icon name="logout" />{t.logout}</button></div></header>
-      <main className="workspace-main"><div className="workspace-heading"><div><p className="eyebrow">{t.organization}</p>
-        <h1>{t.workspace}</h1></div><button type="button" disabled={busy} onClick={loadAccess}><Icon name="refresh" />{t.refresh}</button></div>
-        {alert}{busy && <p role="status" className="loading-line">{t.loading}</p>}
-        {!busy && !account && <button onClick={loadAccess}>{t.retry}</button>}
-        {account && <>
-          {account.memberships.length === 0 ? <section className="card empty"><h2>{t.empty}</h2><p>{t.emptyHint}</p></section> :
-            <><div className="org-picker"><label htmlFor="organization">{t.organization}</label><select id="organization" value={orgId}
-              onChange={e => setOrgId(e.target.value)}><option value="">{t.choose}</option>
-              {account.memberships.map(org => <option key={org.id} value={org.id}>{org.name} · {org.role}</option>)}</select></div>
-              {selected ? view === 'inbox' ? inboxBlocked ? <section className="card empty"><p>{t.denied}</p></section> :
-                <InboxWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
-                  locale={locale} alerts={alerts} target={target}
-                  onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
-                agent && view !== 'home' ? <section className="card empty"><p>{t.denied}</p></section> :
-                view === 'team' ? integrationBlocked ? <section className="card empty"><p>{t.denied}</p></section> :
-                <TeamWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected} locale={locale} me={account?.id}
-                  onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
-                view === 'knowledge' ? <KnowledgeWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
-                locale={locale} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
-                view === 'integration' ? <IntegrationWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
-                  locale={locale} page={integrationPage} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
-                (view === 'conversations' || view === 'questions' || view === 'usage') && integrationBlocked ? <section className="card empty"><p>{t.denied}</p></section> :
-                view === 'conversations' ? <ConversationsWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
-                  locale={locale} me={account?.id} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
-                view === 'questions' ? <QuestionsReport key={`${selected.id}:${selected.role}`} session={session} organization={selected}
-                  locale={locale} openKnowledge={() => setView('knowledge')}
-                  onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
-                view === 'usage' ? <UsageWorkspace key={`${selected.id}:${selected.role}`} session={session} organization={selected}
-                  locale={locale} onFailure={error => { if (error instanceof ApiError && error.status === 401) fail(error, false) }} /> :
-                view==='assistants'||view==='playground' ? <AssistantWorkspace key={`${selected.id}:${selected.role}:${view}`} session={session} organization={selected}
-                  locale={locale} initialPlayground={view==='playground'} onFailure={error=>{if(error instanceof ApiError&&error.status===401)fail(error,false)}}/> :
-                <><section className="card hero" key={selected.id}><div className="status-dot">{t.ready}</div>
-                <h2>{selected.name}</h2><p className="muted">{t.readyHint}</p><dl>
-                  <div><dt>{t.name}</dt><dd>{selected.name}</dd></div>
-                  <div><dt>{t.slug}</dt><dd dir="ltr">{selected.slug}</dd></div>
-                  <div><dt>{t.role}</dt><dd><span className="role-pill">{selected.role}</span></dd></div></dl></section>
-                <section className="steps" aria-label={t.steps}><h3>{t.steps}</h3><ol>
-                  <li><button className="step" onClick={() => setView('knowledge')}><span className="step-icon"><Icon name="book" /></span>
-                    <span className="step-index">01</span><strong>{t.knowledge}</strong><span className="step-text">{t.stepKb}</span></button></li>
-                  <li><button className="step" onClick={() => setView('assistants')}><span className="step-icon"><Icon name="bot" /></span>
-                    <span className="step-index">02</span><strong>{t.assistants}</strong><span className="step-text">{t.stepAssistant}</span></button></li>
-                  <li><button className="step" disabled={playgroundBlocked} onClick={() => setView('playground')}><span className="step-icon"><Icon name="chat" /></span>
-                    <span className="step-index">03</span><strong>{t.playground}</strong><span className="step-text">{t.stepPlayground}</span></button></li>
-                  <li><button className="step" disabled={integrationBlocked} onClick={() => setView('integration')}><span className="step-icon"><Icon name="key" /></span>
-                    <span className="step-index">04</span><strong>{t.integration}</strong><span className="step-text">{t.stepIntegration}</span></button></li>
-                </ol></section></> :
-                <section className="card empty choose-card"><span className="empty-icon"><Icon name="spark" /></span><h2>{t.choose}</h2><p className="muted">{t.chooseHint}</p></section>}
-            </>}
-        </>}
-      </main><footer>{t.footer}</footer>
+    <button className="skip" onClick={() => main.current?.focus()}>{t.skip}</button>
+    <aside className={`sidebar${menu ? ' is-open' : ''}`} id="menu" ref={sidebar}><div className="aurora" aria-hidden="true" />
+      <div className="sidebar-top"><Link className="brand" to={selected ? routePath(selected.slug) : '/'}><Logo size={34} /><Wordmark locale={locale} /></Link>
+        <button className="menu-close" type="button" aria-label={t.closeMenu} onClick={() => setMenuAt(null)}><Icon name="close" /></button></div>
+      {companies.length > 0 && <div className="company"><span className="company-mark" aria-hidden="true">{selected ? [...selected.name][0] : <Icon name="company" />}</span>
+        <div>{companies.length > 1 || !selected ? <><label className="visually-hidden" htmlFor="organization">{t.organization}</label>
+          <select id="organization" value={selected?.id ?? ''} onChange={e => { const org = companies.find(o => o.id === e.target.value); if (org) navigate(sameIn(org)) }}>
+            {!selected && <option value="">{t.choose}</option>}
+            {companies.map(org => <option key={org.id} value={org.id}>{org.name}</option>)}</select><Icon name="chevron" size={14} /></> : <strong dir="auto">{selected.name}</strong>}
+          {selected && <small>{roleNames[locale][selected.role]}</small>}</div></div>}
+      <nav aria-label={t.menu}>{selected && menuGroups.map(({ name, pages: ids }) => ids.some(id => allowed(id)) && <div key={name ?? ''} className="nav-group" role="group"
+        aria-label={name && t.groups[name]}>{name && <p aria-hidden="true">{t.groups[name]}</p>}
+        {ids.filter(id => allowed(id)).map(id => <Fragment key={id}>
+          <Link to={routePath(selected.slug, id)} aria-current={page === id && route ? 'page' : undefined}><Icon name={pages[id].icon} /><span>{t.pages[id]}</span>
+            {id === 'inbox' && alerts.waiting > 0 && <span className="nav-badge" aria-label={`${alerts.waiting} ${inboxCopy[locale].newWaiting}`}>{alerts.waiting}</span>}</Link>
+          {id === 'integrations' && page === id && <div className="subnav" role="group" aria-label={t.pages[id]}>{integrationPages.map(sub =>
+            <Link key={sub} to={routePath(selected.slug, id, sub)} aria-current={place?.id === sub ? 'page' : undefined}>{integrationCopy[locale].pages[sub]}</Link>)}</div>}
+        </Fragment>)}</div>)}</nav>
+      <div className="sidebar-user">{account && <div className="account"><span className="avatar" aria-hidden="true">{account.email.slice(0, 1).toUpperCase()}</span>
+        <span dir="ltr" title={account.email}>{account.email}</span></div>}
+        <div className="account-actions"><button type="button" disabled={busy} onClick={() => void loadAccess()}><Icon name="refresh" size={15} />{t.refresh}</button>
+          <button type="button" onClick={() => void signOut()}><Icon name="logout" size={15} />{t.logout}</button></div></div>
+    </aside>
+    {menu && <div className="scrim" onClick={() => setMenuAt(null)} />}
+    <div className="main-column" inert={menu}>
+      <header className="topbar"><button className="menu-button" type="button" ref={menuButton} aria-label={t.menu} aria-expanded={menu} aria-controls="menu"
+        onClick={() => setMenuAt(path)}><Icon name="menu" size={20} />{alerts.waiting > 0 && <span className="menu-dot" />}</button>
+        <nav className="trail" aria-label={t.trail}>{selected ? <ol>
+          <li>{place && page === 'home' ? <b aria-current="page">{selected.name}</b> : <Link to={routePath(selected.slug)}>{selected.name}</Link>}</li>
+          {place && page !== 'home' && <li>{place.id ? <Link to={routePath(selected.slug, page)}>{t.pages[page]}</Link> : <b aria-current="page">{t.pages[page]}</b>}</li>}
+          {page === 'integrations' && place?.id && <li><b aria-current="page">{pageName}</b></li>}</ol> : <b>{t.product}</b>}</nav>
+        {language}</header>
+      <main className="workspace-main" ref={main} tabIndex={-1}>
+        {alert}{(busy || only) && <Loading text={t.loading} />}
+        {!busy && !account && <button onClick={() => void loadAccess()}>{t.retry}</button>}
+        {account && !only && (route === null ? <Empty alone icon="question" title={t.unknown}><p>{t.unknownHint}</p>
+            <Link className="button primary" to={selected ? routePath(selected.slug) : '/'}>{t.toHome}</Link></Empty> :
+          companies.length === 0 ? <Empty alone icon="company" title={t.empty}><p>{t.emptyHint}</p></Empty> :
+          !selected ? <section className="choose"><h1>{place ? t.outside : t.choose}</h1><p className="muted">{place ? t.outsideHint : t.chooseHint}</p>{cards}</section> :
+          !allowed(page) ? <Empty alone icon="lock" title={t.pages[page]}><p>{t.denied}</p></Empty> :
+          <PageView key={`${selected.id}:${selected.role}`} organization={selected} page={page} id={place?.id} locale={locale} me={account.id}
+            alerts={alerts} onFailure={onFailure} />)}
+      </main>
     </div>
   </div>
 }
 
-/** Product name: "Connect" is lighter so "Sanad" stays the familiar part. Code names (SanadWidget, SANAD_API_KEY) stay unchanged. */
-function Wordmark({ locale }: { locale: 'en' | 'ar' }) {
-  return <span className="wordmark">{locale === 'ar' ? <>سَنَد <span className="wordmark-sub">كونكت</span></> : <>Sanad <span className="wordmark-sub">Connect</span></>}</span>
-}
-
-/** Mark: three linked nodes, a chain of sources (isnad) behind every answer. */
-function Logo({ size = 40 }: { size?: number }) {
-  return <svg className="logo" width={size} height={size} viewBox="0 0 40 40" aria-hidden="true" focusable="false">
-    <defs><linearGradient id="sanad-g" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stopColor="#34d399" /><stop offset=".55" stopColor="#22d3ee" /><stop offset="1" stopColor="#818cf8" /></linearGradient></defs>
-    <rect width="40" height="40" rx="12" fill="url(#sanad-g)" />
-    <path d="M11 26 L20 13 L29 26" fill="none" stroke="#06231d" strokeOpacity=".55" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
-    <circle cx="11" cy="26" r="4" fill="#fff" /><circle cx="20" cy="13" r="4" fill="#fff" /><circle cx="29" cy="26" r="4" fill="#fff" />
-  </svg>
-}
-
-function ChatPreview({ locale }: { locale: 'en' | 'ar' }) {
-  const ar = locale === 'ar'
-  return <div className="chat-preview" aria-hidden="true">
-    <p className="bubble-user">{ar ? 'هل يمكنني إرجاع المنتج بعد أسبوع؟' : 'Can I return an item after a week?'}</p>
-    <div className="bubble-bot"><p>{ar ? 'نعم، يمكنك طلب الإرجاع خلال 14 يومًا من الاستلام.' : 'Yes, returns are accepted within 14 days of delivery.'}</p>
-      <span className="source-chip"><Icon name="doc" />refund-policy.pdf · {ar ? 'صفحة' : 'page'} 2</span></div>
-  </div>
-}
-
-const paths: Record<string, string> = {
-  home: 'M3 11.5 12 4l9 7.5M5.5 9.5V20h13V9.5',
-  book: 'M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5zM4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5',
-  bot: 'M12 3v3M6 8h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM9 13h.01M15 13h.01M9.5 16.5h5',
-  chat: 'M4 5h16v11H9l-5 4zM8 9.5h8M8 12.5h5',
-  globe: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c2.5 2.7 3.5 5.7 3.5 9s-1 6.3-3.5 9c-2.5-2.7-3.5-5.7-3.5-9s1-6.3 3.5-9z',
-  logout: 'M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10',
-  refresh: 'M20 11a8 8 0 0 0-14.6-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5L20 16M20 20v-4h-4',
-  check: 'M5 12.5 10 17 19 7',
-  inbox: 'M4 13h4l2 3h4l2-3h4M4 13l2.5-8h11L20 13v6H4z',
-  team: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14a6 6 0 0 1 3.5 6',
-  lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
-  spark: 'M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M18 6l-2.5 2.5M8.5 15.5 6 18',
-  doc: 'M7 3h7l4 4v14H7zM14 3v4h4',
-  history: 'M3 12a9 9 0 1 0 3-6.7M3 4v4h4M12 7.5V12l3 2',
-  question: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.6 9.3a2.5 2.5 0 1 1 3.5 2.6c-.8.4-1.1.9-1.1 1.8M12 16.6h.01',
-  chart: 'M4 20V4M4 20h16M8 16v-4M12 16V8M16 16v-6',
-  chevron: 'M9 6l6 6-6 6',
-  key: 'M14.5 9.5a4.5 4.5 0 1 1-1.3-3.2 4.5 4.5 0 0 1 1.3 3.2zM13.2 12.7 21 20.5M17.5 17l2-2M15 14.5l2-2',
-}
-function Icon({ name }: { name: keyof typeof paths }) {
-  return <svg className="icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-    <path d={paths[name]} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+function PageView({ page, id, alerts, me, ...props }: { page: PageId; id?: string; alerts: StaffAlerts; me: string
+  organization: Organization; locale: Locale; onFailure: (error: unknown) => void }) {
+  const shared = { ...props, session }
+  switch (page) {
+    case 'inbox': return <InboxWorkspace {...shared} openId={id} alerts={alerts} />
+    case 'conversations': return <ConversationsWorkspace {...shared} openId={id} me={me} />
+    case 'questions': return <QuestionsReport {...shared} openId={id} />
+    case 'knowledge': return <KnowledgeWorkspace {...shared} openId={id} />
+    case 'assistants': case 'playground': return <AssistantWorkspace {...shared} openId={id} playground={page === 'playground'} />
+    case 'integrations': return <IntegrationWorkspace {...shared} page={id as IntegrationPage | undefined} />
+    case 'usage': return <UsageWorkspace {...shared} />
+    case 'team': return <TeamWorkspace {...shared} me={me} />
+    default: return <HomePage {...shared} alerts={alerts} />
+  }
 }

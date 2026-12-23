@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
+import { signIn } from './sign-in'
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const org = { id: id(1), name: 'Nour', slug: 'nour', role: 'OWNER' }
 const other = { ...org, id: id(2), name: 'Cedar', slug: 'cedar' }
@@ -38,22 +39,13 @@ async function setup(page: Page, role = 'OWNER', options: { createGate?: Promise
     }
     return route.fulfill({ status: 404, json: {} })
   })
-  await page.goto('/')
-  await page.getByLabel('Email address').fill('owner@example.test')
-  await page.getByLabel('Password', { exact: true }).fill('synthetic-password')
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await page.getByLabel('Organization', { exact: true }).selectOption(org.id)
+  await signIn(page, '/app/nour/integrations/api')
   return { keys, writes }
-}
-async function openIntegration(page: Page) {
-  await page.getByRole('button', { name: 'Integration', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'API keys', exact: true })).toBeVisible()
 }
 
 test('owner creates a key limited to chosen assistants and sees the secret exactly once', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   const { writes } = await setup(page)
-  await openIntegration(page)
   await expect(page.getByRole('heading', { name: 'No API keys yet' })).toBeVisible()
   await page.getByRole('button', { name: 'Create API key', exact: true }).click()
   const form = page.getByRole('form', { name: 'Create API key' })
@@ -78,7 +70,6 @@ test('owner creates a key limited to chosen assistants and sees the secret exact
 
 test('revoke needs confirmation, cancel sends nothing, and a revoked key cannot be revoked again', async ({ page }) => {
   const { writes } = await setup(page)
-  await openIntegration(page)
   await page.getByRole('button', { name: 'Create API key', exact: true }).click()
   const form = page.getByRole('form', { name: 'Create API key' })
   await form.getByLabel('Key name').fill('Old backend')
@@ -99,7 +90,6 @@ test('revoke needs confirmation, cancel sends nothing, and a revoked key cannot 
 
 test('snippets use the chosen assistant and URL, never a secret, and reject unsafe URLs', async ({ page }) => {
   await setup(page)
-  await openIntegration(page)
   const box = page.getByRole('region', { name: 'Connect your server' })
   await expect(box.getByLabel('Assistant')).toHaveValue(published.id)
   await expect(box.locator('pre').first()).toContainText(`"assistant_id":"${published.id}"`)
@@ -120,14 +110,14 @@ test('snippets use the chosen assistant and URL, never a secret, and reject unsa
 
 test('editors and viewers cannot open key management', async ({ page }) => {
   await setup(page, 'EDITOR')
-  await expect(page.getByRole('button', { name: 'Integration', exact: true })).toBeDisabled()
+  await expect(page.getByText('Access unavailable. Contact your administrator.')).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Menu' }).getByRole('link', { name: 'Integrations' })).toHaveCount(0)
 })
 
 test('switching organization while a key is being issued drops the late secret', async ({ page }) => {
   let release!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
   await setup(page, 'OWNER', { createGate: gate })
-  await openIntegration(page)
   await page.getByRole('button', { name: 'Create API key', exact: true }).click()
   const form = page.getByRole('form', { name: 'Create API key' })
   await form.getByLabel('Key name').fill('Racing key')
@@ -143,7 +133,6 @@ test('switching organization while a key is being issued drops the late secret',
 test('Arabic mobile layout keeps code inside its own scroll area', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await setup(page)
-  await openIntegration(page)
   await page.getByRole('button', { name: 'العربية' }).click()
   await expect(page.getByRole('heading', { name: 'مفاتيح API', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Laravel', exact: true }).click()
@@ -153,13 +142,14 @@ test('Arabic mobile layout keeps code inside its own scroll area', async ({ page
 
 test('integration sub-pages show one section at a time and the chosen language survives reload', async ({ page }) => {
   await setup(page)
-  await openIntegration(page)
+  await expect(page.getByRole('heading', { name: 'API keys', exact: true })).toBeVisible()
   await expect(page.getByRole('region', { name: 'Website widget' })).toHaveCount(0)
-  await page.getByRole('button', { name: 'Tools', exact: true }).click()
+  await page.getByRole('link', { name: 'Tools', exact: true }).click()
+  await expect(page).toHaveURL('/app/nour/integrations/tools')
   await expect(page.getByRole('heading', { name: 'API keys', exact: true })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Tools', exact: true })).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByRole('link', { name: 'Tools', exact: true })).toHaveAttribute('aria-current', 'page')
   await page.getByRole('button', { name: 'العربية' }).click()
-  await expect(page.getByRole('button', { name: 'الأدوات', exact: true })).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByRole('link', { name: 'الأدوات', exact: true })).toHaveAttribute('aria-current', 'page')
   await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
   // Only the language preference is stored: no tokens or account data.
   expect(await page.evaluate(() => ({ ...localStorage }))).toEqual({ 'sanad.locale': 'ar' })

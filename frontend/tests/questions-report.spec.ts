@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
+import { signIn } from './sign-in'
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const CHAT = id(7)
@@ -48,19 +49,15 @@ async function mock(page: Page, { role = 'OWNER', summary = full as object, fail
       messages: [{ id: id(601), sequence: 1, role: 'user', text: 'Do you ship abroad?', status: 'COMPLETED', created_at: '2026-12-21T09:00:00Z', sources: [] }] } })
     return route.fulfill({ status: 404, json: {} })
   })
-  await page.goto('/')
-  await page.getByLabel('Email address').fill('owner@example.test')
-  await page.getByLabel('Password', { exact: true }).fill('synthetic-password')
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await page.getByLabel('Organization', { exact: true }).selectOption(id(1))
   return calls
 }
+const openReport = (page: Page) => signIn(page, '/app/nour/questions')
 const report = (page: Page) => page.getByRole('region', { name: 'Questions report' })
 const tile = (page: Page, label: string) => page.locator('.report-tile', { has: page.getByText(label, { exact: true }) })
 
 test('every share shows what it is a share of', async ({ page }) => {
   const calls = await mock(page)
-  await page.getByRole('button', { name: 'Questions report' }).click()
+  await openReport(page)
   await expect(tile(page, 'Customer questions')).toContainText('1205 older, result not recorded')
   await expect(tile(page, 'Answered')).toContainText('78.3%90 of 115 questions10 from your connected systems')
   await expect(tile(page, 'No answer found')).toContainText('17.4%20 of 115 questions')
@@ -91,20 +88,23 @@ test('every share shows what it is a share of', async ({ page }) => {
 
 test('a question opens its conversation and closing it returns to the same page of the report', async ({ page }) => {
   await mock(page)
-  await page.getByRole('button', { name: 'Questions report' }).click()
+  await openReport(page)
   const list = page.getByRole('region', { name: 'Questions without an answer' })
   await expect(list.getByText('Asked 5 times')).toBeVisible()
   await expect(list.getByText('<img src=x onerror=alert(1)>')).toBeVisible()
   await expect(list.getByText('Grouped from the latest 2,000 unanswered questions.', { exact: false })).toBeVisible()
   await list.getByRole('button', { name: 'Next' }).click()
   await expect(list.getByText('Asked once')).toBeVisible()
-  await list.getByRole('button', { name: 'Open conversation' }).click()
-  await expect(page.locator('.transcript').getByText('Do you ship abroad?')).toBeVisible()
-  await expect(report(page)).toBeHidden()
-  await page.getByRole('button', { name: 'Back to the report' }).click()
-  await expect(list.getByText('Page 2 of 2')).toBeVisible()
-  await expect(list.getByRole('button', { name: 'Open conversation' })).toBeFocused()
-  await list.getByRole('button', { name: 'Open knowledge bases' }).click()
+  for (const back of [() => page.getByRole('link', { name: 'Back to the report' }).click(), () => page.goBack()]) {
+    await list.getByRole('link', { name: 'Open conversation' }).click()
+    await expect(page.locator('.transcript').getByText('Do you ship abroad?')).toBeVisible()
+    await expect(page).toHaveURL(`/app/nour/questions/${CHAT}`)
+    await expect(report(page)).toBeHidden()
+    await back()
+    await expect(list.getByText('Page 2 of 2')).toBeVisible()
+    await expect(list.getByRole('link', { name: 'Open conversation' })).toBeFocused()
+  }
+  await list.getByRole('link', { name: 'Open knowledge bases' }).click()
   await expect(page.getByRole('heading', { name: 'Knowledge bases' }).first()).toBeVisible()
 })
 
@@ -135,7 +135,7 @@ test('an answer written in the report is saved once, prepared and then used', as
     return state === 503 ? route.fulfill({ status: 503, json: {} }) :
       route.fulfill({ json: { document_id: written.document_id, written_answer: { ...answer, state } } })
   })
-  await page.getByRole('button', { name: 'Questions report' }).click()
+  await openReport(page)
   const item = question(page, 'بتوصلوا المنصورة؟')
   await item.getByRole('button', { name: 'Write the answer' }).click()
   const form = item.getByRole('form', { name: 'Write the answer' })
@@ -177,7 +177,7 @@ test('typed text survives a failed save, and cancelling saves nothing', async ({
   await mock(page)
   let status = 409, posts = 0
   await page.route('**/reports/questions/unanswered/*/answer', route => { posts++; return route.fulfill({ status, json: { detail: 'private detail' } }) })
-  await page.getByRole('button', { name: 'Questions report' }).click()
+  await openReport(page)
   const item = question(page, '<img src=x')
   await item.getByRole('button', { name: 'Write the answer' }).click()
   await expect(item.getByLabel('Question')).toHaveValue('<img src=x onerror=alert(1)>')
@@ -206,7 +206,7 @@ test('answers that need another look say why, and a deleted one can be written a
   await unanswered(page, [asked(long, 5), asked('Q-again', 4, { answer: written, asked_again: true }), asked('Q-failed', 3, { answer: { ...written, state: 'failed' } }),
     asked('Q-ready', 2, { answer: written }), asked('Q-deleted', 1, { answer: { ...written, state: 'preparing' } })])
   await page.route(`**/documents/${written.document_id}`, route => route.fulfill({ json: { document_id: written.document_id, status: 'DELETING', written_answer: null } }))
-  await page.getByRole('button', { name: 'Questions report' }).click()
+  await openReport(page)
   const status = (text: string) => question(page, text).getByRole('status')
   await expect(status('Q-again')).toContainText('A customer asked this again after your answer')
   await expect(status('Q-failed')).toHaveText('The assistant could not take in this answer. Open it and save it again.')
@@ -223,12 +223,12 @@ test('answers that need another look say why, and a deleted one can be written a
 
 test('nothing asked, or nothing recorded, reads as no data and never as 0%', async ({ page }) => {
   await mock(page, { summary: nothing })
-  await page.getByRole('button', { name: 'Questions report' }).click()
+  await openReport(page)
   await expect(report(page).getByText('No data: customers asked nothing in this period.', { exact: false })).toBeVisible()
   await expect(report(page)).not.toContainText('%')
   await page.unrouteAll()
   const calls = await mock(page, { summary: older })
-  await page.getByRole('button', { name: 'Questions report' }).click()
+  await openReport(page)
   await expect(tile(page, 'Customer questions')).toContainText('33 older, result not recorded')
   await expect(report(page).locator('.no-data')).toHaveCount(4)
   await expect(report(page)).not.toContainText('%')
@@ -237,12 +237,14 @@ test('nothing asked, or nothing recorded, reads as no data and never as 0%', asy
 
 test('a slow report says what to do, and editors and support agents cannot open it', async ({ page }) => {
   await mock(page, { failing: true })
-  await page.getByRole('button', { name: 'Questions report' }).click()
+  await openReport(page)
   await expect(report(page).getByRole('alert')).toHaveText('The report took too long. Choose a shorter period or one assistant.')
   for (const role of ['EDITOR', 'AGENT']) {
     await page.unrouteAll()
     const calls = await mock(page, { role })
-    await expect(page.getByRole('button', { name: 'Questions report' })).toBeDisabled()
+    await openReport(page)
+    await expect(page.getByText('Access unavailable. Contact your administrator.')).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Questions report' })).toHaveCount(0)
     expect(calls.some(c => c.pathname.includes('/reports/'))).toBe(false)
   }
 })
@@ -250,12 +252,12 @@ test('a slow report says what to do, and editors and support agents cannot open 
 test('Arabic report on a phone', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await mock(page)
+  await openReport(page)
   await page.getByRole('button', { name: 'العربية' }).click()
-  await page.getByRole('button', { name: 'تقرير الأسئلة' }).click()
   await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
-  await expect(page.getByText('اتسأل ٥ مرات')).toBeVisible()
+  await expect(page.getByText('اتسأل 5 مرات')).toBeVisible()
   await expect(page.locator('.report-tiles')).not.toContainText('·')  // beside a digit it reads as an Arabic zero
-  await expect(page.getByText('١١ مرة، من ١٢٠ سؤال')).toBeVisible()
+  await expect(page.getByText('11 مرة، من 120 سؤال')).toBeVisible()
   await page.getByRole('button', { name: 'اكتب الإجابة' }).first().click()
   await expect(page.getByRole('form', { name: 'اكتب الإجابة' }).getByLabel('الإجابة')).toBeFocused()
   await expect(page.getByText('أي عميل ممكن توصله الإجابة دي.', { exact: false })).toBeVisible()

@@ -146,6 +146,7 @@ class MigrationTests(PostgresFixture, SchemaCases, unittest.IsolatedAsyncioTestC
             "users": {"SELECT", "INSERT"},
             "memberships": crud,
             "auth_sessions": {"SELECT", "INSERT", "UPDATE"},
+            "member_invitations": crud,
             "ingestion_jobs": {"SELECT", "INSERT", "UPDATE"},
             "outbox_events": {"SELECT", "INSERT", "UPDATE"},
             "embedding_configs": {"SELECT"},
@@ -185,7 +186,7 @@ class MigrationTests(PostgresFixture, SchemaCases, unittest.IsolatedAsyncioTestC
             self.migrate(command.downgrade, "0006")
             expected.discard("chunk_embeddings|DELETE")
             expected -= {entry for entry in expected if entry.split("|")[0] in
-                         {"users", "memberships", "auth_sessions", "ingestion_jobs", "outbox_events", "api_keys", "api_key_assistants", "widget_configs", "widget_sessions",
+                         {"users", "memberships", "member_invitations", "auth_sessions", "ingestion_jobs", "outbox_events", "api_keys", "api_key_assistants", "widget_configs", "widget_sessions",
                           "whatsapp_numbers", "whatsapp_contacts", "whatsapp_turns", "whatsapp_messages"}} | {"organizations|INSERT"}
             self.assertEqual(set(self.sql(grants).splitlines()), expected)
             for revision, table in (("0005", "legacy_id_map"), ("0004", "chunk_embeddings")):

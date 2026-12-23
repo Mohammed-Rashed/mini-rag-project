@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
+import { signIn } from './sign-in'
 
 const id = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, '0')}`
 const org = { id: id(1), name: 'Nour Logistics', slug: 'nour', role: 'OWNER' }
@@ -20,40 +21,30 @@ async function setup(page: Page, role = 'OWNER') {
     if (path.endsWith('/auth/login')) return route.fulfill({ json: { access_token: 'a'.repeat(43), refresh_token: 'b'.repeat(43), token_type: 'bearer', expires_in: 900 } })
     if (path.endsWith('/me')) return route.fulfill({ json: { id: id(8), email: 'owner@example.test', memberships: [{ ...org, role }, other] } })
     if (path.endsWith('/knowledge-bases')) return route.fulfill({ json: pageOf([kb, secondKb]) })
+    const one = [kb, secondKb].find(item => path.endsWith(`/knowledge-bases/${item.id}`))
+    if (one) return route.fulfill({ json: one })
     if (path.endsWith('/documents')) return route.fulfill({ json: pageOf([record]) })
     return route.fulfill({ status: 404, json: {} })
   })
-  await page.goto('/')
-  await page.getByLabel('Email address').fill('owner@example.test')
-  await page.getByLabel('Password', { exact: true }).fill('synthetic-password')
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await page.getByLabel('Organization', { exact: true }).selectOption(org.id)
-  await page.getByRole('button', { name: 'Knowledge bases', exact: true }).click()
+  await signIn(page, '/app/nour/knowledge')
   await expect(page.getByRole('heading', { name: kb.name })).toBeVisible()
   return calls
 }
 
 async function open(page: Page, name = kb.name) {
-  await page.getByRole('listitem').filter({ has: page.getByRole('heading', { name, exact: true }) })
-    .getByRole('button', { name: 'Open documents' }).click()
+  await page.getByRole('link', { name }).click()
   await expect(page.getByRole('region', { name: 'Documents', exact: true })).toBeVisible()
 }
 
 test('create a KB, upload real multipart UTF-8, poll queued work to READY and stop', async ({ page }) => {
   await setup(page)
-  const created = { ...kb, id: id(9), name: 'New policies', public_id: 'NewPolicies' }
-  let exists = false
+  const created = { ...kb, id: id(9), name: 'New policies', public_id: 'NewPolicies1a2b3c' }
   await page.route(`**/organizations/${org.id}/knowledge-bases*`, async route => {
-    if (route.request().method() === 'POST') {
-      expect(route.request().postDataJSON()).toEqual({ name: created.name, public_id: created.public_id })
-      exists = true; return route.fulfill({ status: 201, json: created })
-    }
-    return route.fulfill({ json: pageOf(exists ? [created] : [kb]) })
+    if (route.request().method() !== 'POST') return route.fulfill({ json: pageOf([kb]) })
+    expect(route.request().postDataJSON()).toEqual({ name: created.name, public_id: expect.stringMatching(/^Newpolicies[\da-f]{6}$/) })
+    return route.fulfill({ status: 201, json: created })
   })
-  await page.getByLabel('Knowledge base name').fill(created.name)
-  await page.getByLabel('Public ID', { exact: true }).fill(created.public_id)
-  await page.getByRole('button', { name: 'Create knowledge base', exact: true }).click()
-  await expect(page.getByRole('heading', { name: created.name })).toBeVisible()
+  await page.route(`**/knowledge-bases/${created.id}`, route => route.fulfill({ json: created }))
   let uploaded = false
   let reads = 0
   await page.route(`**/knowledge-bases/${created.id}/documents*`, async route => {
@@ -68,14 +59,24 @@ test('create a KB, upload real multipart UTF-8, poll queued work to READY and st
     const item = { ...record, kb_id: created.id, ...(reads === 1 ? { status: 'QUEUED', active_version_id: null, version_status: 'QUEUED', job_status: 'QUEUED' } : {}) }
     return route.fulfill({ json: pageOf([item]) })
   })
-  await open(page, created.name)
+  await page.getByRole('button', { name: 'New knowledge base' }).click()
+  await page.getByLabel('Knowledge base name').fill(created.name)
+  await page.getByRole('button', { name: 'Create knowledge base', exact: true }).click()
+  await expect(page).toHaveURL(`/app/nour/knowledge/${created.id}`)  // it opens, ready for its first file
+  await expect(page.getByRole('heading', { name: created.name })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'No documents yet' })).toBeVisible()
   await page.getByLabel('Choose a document').setInputFiles({ name: 'policy.txt', mimeType: '', buffer: Buffer.from('سياسة التوصيل') })
   await page.getByRole('button', { name: 'Upload document', exact: true }).click()
-  await expect(page.locator('.badge')).toHaveText('QUEUED')
-  await expect(page.locator('.badge')).toHaveText('READY', { timeout: 8000 })
-  await expect(page.locator('.poll-status')).toContainText('Status is up to date')
+  await expect(page.locator('.badge')).toHaveText('Getting ready')
+  await expect(page.locator('.poll-status')).toBeVisible()
+  await expect(page.locator('.badge')).toHaveText('Ready', { timeout: 8000 })
+  await expect(page.locator('.poll-status')).toHaveCount(0)
   expect(reads).toBe(2)
+  // A file dropped anywhere on the page is chosen.
+  const dropped = await page.evaluateHandle(() => { const data = new DataTransfer(); data.items.add(new File(['prices'], 'prices.txt')); return data })
+  await page.dispatchEvent('h1', 'drop', { dataTransfer: dropped })
+  await expect(page.getByRole('form', { name: 'Upload document' })).toContainText('prices.txt')
+  await expect(page.getByRole('button', { name: 'Upload document', exact: true })).toBeEnabled()
 })
 
 test('failed latest version preserves active version, retry and confirmed background deletion', async ({ page }) => {
@@ -103,13 +104,17 @@ test('failed latest version preserves active version, retry and confirmed backgr
   await page.getByRole('button', { name: 'Retry processing' }).click()
   await expect(page.getByRole('button', { name: 'Retry processing' })).toHaveCount(0)
   expect(retries).toBe(1)
-  await page.getByRole('button', { name: 'Delete document', exact: true }).click()
-  expect(deletes).toBe(0)
-  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  const question = page.getByRole('group', { name: 'Delete this document?' })
+  for (const no of [() => page.keyboard.press('Escape'), () => page.getByRole('button', { name: 'Cancel', exact: true }).click()]) {
+    await page.getByRole('button', { name: 'Delete document', exact: true }).click()
+    await expect(question).toBeFocused()  // so it is read out, and in view
+    await no()
+    await expect(question).toHaveCount(0)
+  }
   expect(deletes).toBe(0)
   await page.getByRole('button', { name: 'Delete document', exact: true }).click()
   await page.getByRole('button', { name: 'Confirm delete', exact: true }).click()
-  await expect(page.locator('.badge')).toHaveText('DELETING')
+  await expect(page.locator('.badge')).toHaveText('Deleting')
   expect(deletes).toBe(1)
   await expect(page.getByRole('button', { name: 'Delete document', exact: true })).toHaveCount(0)
 })
@@ -121,7 +126,7 @@ for (const role of ['VIEWER', 'EDITOR', 'ADMIN']) {
       { ...record, job_status: 'FAILED', version_status: 'FAILED' },
       { ...record, document_id: id(11), name: 'cleanup.txt', status: 'DELETING', job_status: 'FAILED' },
     ]) }))
-    await expect(page.getByRole('button', { name: 'Create knowledge base', exact: true })).toHaveCount(role === 'VIEWER' ? 0 : 1)
+    await expect(page.getByRole('button', { name: 'New knowledge base' })).toHaveCount(role === 'VIEWER' ? 0 : 1)
     await open(page)
     await expect(page.getByRole('button', { name: 'Upload document', exact: true })).toHaveCount(role === 'VIEWER' ? 0 : 1)
     await expect(page.getByRole('button', { name: 'Retry processing' })).toHaveCount(role === 'VIEWER' ? 0 : role === 'ADMIN' ? 2 : 1)
@@ -188,7 +193,7 @@ test('an answer that a colleague changed meanwhile is not overwritten', async ({
   const before = reads
   await page.clock.runFor(3000)  // the page follows new.txt, and gets the colleague's version with it
   await expect.poll(() => reads).toBe(before + 1)
-  await expect(page.getByText('Version 3')).toBeVisible()
+  await expect(page.getByText('Version 3')).toBeAttached()  // among the closed details
   await page.getByRole('button', { name: 'Save the answer' }).click()
   await expect(page.getByRole('alert')).toContainText('Somebody else has just answered this or changed the answer.')
   await expect(text).toHaveValue('Yes, to Europe.')
@@ -238,7 +243,7 @@ test('switching KB destroys the old upload selection and pending response', asyn
   })
   await page.getByRole('button', { name: 'Refresh', exact: true }).click()
   await requested
-  await page.getByRole('button', { name: 'All knowledge bases' }).click()
+  await page.getByRole('link', { name: 'All knowledge bases' }).click()
   await page.route(`**/knowledge-bases/${secondKb.id}/documents*`, route => route.fulfill({ json: pageOf([]) }))
   await open(page, secondKb.name)
   release()
@@ -291,10 +296,10 @@ test('invalid files, upload content errors, and KB conflicts are visible and saf
     if (route.request().method() === 'POST') return route.fulfill({ status: 409, json: {} })
     return route.fulfill({ json: pageOf([kb]) })
   })
+  await page.getByRole('button', { name: 'New knowledge base' }).click()
   await page.getByLabel('Knowledge base name').fill('Support')
-  await page.getByLabel('Public ID', { exact: true }).fill('Support')
   await page.getByRole('button', { name: 'Create knowledge base', exact: true }).click()
-  await expect(page.getByRole('alert')).toContainText('identifier already exists')
+  await expect(page.getByRole('alert')).toContainText('Refresh, then try again.')
   await open(page)
   await page.getByLabel('Choose a document').setInputFiles({ name: 'bad.exe', mimeType: 'application/octet-stream', buffer: Buffer.from('x') })
   await expect(page.getByRole('alert')).toContainText('non-empty PDF or TXT')
@@ -327,6 +332,7 @@ test('empty KB state supports creation, and expired polling clears private data'
   await page.route(`**/organizations/${org.id}/knowledge-bases*`, route => route.fulfill({ json: pageOf([]) }))
   await page.getByRole('button', { name: 'Refresh', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'No knowledge bases yet' })).toBeVisible()
+  await page.getByLabel('Knowledge base name').fill('First')  // the form is already there
   await expect(page.getByRole('button', { name: 'Create knowledge base', exact: true })).toBeEnabled()
   await page.route(`**/organizations/${org.id}/knowledge-bases*`, route => route.fulfill({ json: pageOf([kb]) }))
   await page.getByRole('button', { name: 'Refresh', exact: true }).click()

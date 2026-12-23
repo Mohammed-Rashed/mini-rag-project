@@ -52,6 +52,11 @@ export class KnowledgeApi {
   async knowledgeBases(number: number, signal: AbortSignal) {
     return page(await this.session.request(`${this.prefix}/knowledge-bases?page=${pageNumber(number)}&page_size=20`, 'GET', undefined, signal), kb, item => item.id, number)
   }
+  async knowledgeBase(id: string, signal: AbortSignal) {
+    const item = kb(await this.session.request(`${this.prefix}/knowledge-bases/${part(id)}`, 'GET', undefined, signal))
+    if (item.id !== id) throw new ApiError(502)
+    return item
+  }
   async create(name: string, publicId: string, signal: AbortSignal) {
     return kb(await this.session.request(`${this.prefix}/knowledge-bases`, 'POST', { name, public_id: publicId }, signal))
   }
@@ -86,6 +91,9 @@ export class KnowledgeApi {
     return record?.written_answer ? writtenAnswer(record.written_answer) : null
   }
 }
+
+/** The server wants a Latin name that is unique in the company. Nobody needs to see it, so it is made up from the shown name. */
+export const newPublicId = (name: string) => name.replace(/[^A-Za-z0-9]/g, '').slice(0, 50) + crypto.randomUUID().slice(0, 6)
 
 export const pending = (document: DocumentRecord) => ['QUEUED', 'PROCESSING', 'RETRY_WAIT'].includes(document.job_status || '') ||
   document.status === 'DELETING' && document.job_status !== 'FAILED'

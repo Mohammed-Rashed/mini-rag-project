@@ -43,19 +43,27 @@ router = APIRouter(prefix="/api/v1", tags=["authentication"], route_class=Privat
 bearer = HTTPBearer(auto_error=False)
 
 
+def normalized_email(value: str):
+    email = value.strip().lower()
+    if not email.isascii() or any(ord(char) < 33 or ord(char) == 127 for char in email) or not EMAIL.fullmatch(email):
+        raise HTTPException(status_code=422, detail="Invalid email or password")
+    return email
+
+
+def checked_password(value: SecretStr, *, chosen=False):
+    password = value.get_secret_value()
+    if not password or len(password.encode("utf-8")) > 1024 or (chosen and len(password) < auth.MIN_PASSWORD):
+        raise HTTPException(status_code=422, detail="Invalid email or password")
+    return password
+
+
 class Credentials(BaseModel):
     model_config = ConfigDict(extra="forbid")
     email: str = Field(max_length=254)
     password: SecretStr
 
     def normalized(self, *, registered=False):
-        email, password = self.email.strip().lower(), self.password.get_secret_value()
-        if (not email.isascii() or any(ord(char) < 33 or ord(char) == 127 for char in email)
-                or not EMAIL.fullmatch(email)
-                or len(password.encode("utf-8")) > 1024 or not password
-                or (registered and len(password) < 12)):
-            raise HTTPException(status_code=422, detail="Invalid email or password")
-        return email, password
+        return normalized_email(self.email), checked_password(self.password, chosen=registered)
 
 
 class RefreshRequest(BaseModel):
@@ -78,16 +86,6 @@ class OrganizationCreate(BaseModel):
 class MemberChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     role: auth.Role
-
-
-class NewMember(MemberChange):
-    email: str = Field(max_length=254)
-
-    def normalized(self):
-        email = self.email.strip().lower()
-        if not email.isascii() or any(ord(char) < 33 or ord(char) == 127 for char in email) or not EMAIL.fullmatch(email):
-            raise HTTPException(status_code=422, detail="Invalid email")
-        return email
 
 
 def identity(user):
@@ -246,24 +244,6 @@ async def members(tenant=Depends(tenant_context), session: AsyncSession = Depend
     tenant.require(auth.Role.OWNER, auth.Role.ADMIN)
     return [{"id": user, "email": email, "role": role}
             for user, email, role in await MembershipRepository(session).members(tenant)]
-
-
-@router.post("/organizations/{org_id}/members", status_code=201, dependencies=[Depends(require_writable)])
-async def add_member(body: NewMember, response: Response, tenant=Depends(tenant_context),
-                     session: AsyncSession = Depends(get_session)):
-    """EXT-03.B: the owner adds someone who already has an account (for example a support agent) by email."""
-    no_cache(response)
-    tenant.require(auth.Role.OWNER)
-    if body.role == auth.Role.OWNER:
-        raise HTTPException(status_code=403, detail="Owner role cannot be assigned")
-    email = body.normalized()
-    user = await MembershipRepository(session).add_member(tenant, email, body.role)
-    if user is None:
-        raise HTTPException(status_code=404, detail="No active account uses this email; ask them to register first")
-    if user is False:
-        raise HTTPException(status_code=409, detail="Already a member; change the role instead")
-    await session.commit()
-    return {"id": user, "email": email, "role": body.role.value}
 
 
 @router.put("/organizations/{org_id}/members/{user_id}", status_code=204,

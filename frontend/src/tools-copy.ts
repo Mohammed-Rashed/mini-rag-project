@@ -132,7 +132,7 @@ const ar: Copy = {
   credentialOrigin: 'المضيف المسموح', credentialOriginHint: 'يُرسل السر فقط إلى مضيف HTTPS هذا بالتحديد (مثل api.example.com).',
   credentialToken: 'السر (bearer token)', credentialTokenHint: 'يُرسل كـ "Authorization: Bearer …". لا يمكن عرضه بعد الحفظ.',
   saveCredential: 'حفظ بيانات الاعتماد', credentialSaved: 'تم الحفظ. السر مخزن مشفرًا ولن يُعرض مرة أخرى.',
-  rotate: 'استبدال السر', rotated: 'تم استبدال السر. لن يُعاد استخدام نتائج التجارب السابقة.', revoke: 'إلغاء', revoked: 'تم إلغاء بيانات الاعتماد.',
+  rotate: 'استبدال السر', rotated: 'تم استبدال السر. لن يُعاد استخدام نتائج التجارب السابقة.', revoke: 'إلغاء بيانات الاعتماد', revoked: 'تم إلغاء بيانات الاعتماد.',
   confirmRevoke: 'إلغاء بيانات الاعتماد هذه؟', confirmRevokeHint: 'الأدوات التي تستخدمها تتوقف حتى تشير إلى بيانات اعتماد أخرى. يُمسح السر ولا يمكن استرجاعه.',
   confirm: 'تأكيد', active: 'نشطة', revokedBadge: 'ملغاة', version: 'الإصدار', updated: 'آخر تحديث', badOrigin: 'أدخل مضيفًا مثل api.example.com.',
   badToken: 'استخدم من 1 إلى 2048 حرفًا ظاهرًا بدون مسافات.', badName: 'استخدم حروفًا إنجليزية وأرقامًا و - و _ فقط.',

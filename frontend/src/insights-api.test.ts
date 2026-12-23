@@ -75,10 +75,10 @@ it('reads usage summary, members and rejects malformed shapes', async () => {
 })
 
 it('formats estimates, shares and time windows', () => {
-  expect(money(1_500_000, 'en-US')).toBe('$1.50')
-  expect(money(25, 'en-US')).toBe('<$0.0001')
-  expect(money(0, 'en-US')).toBe('$0.00')
-  expect(money(2500, 'en-US')).toBe('$0.0025')
+  expect(money(1_500_000)).toBe('$1.50')
+  expect(money(25)).toBe('<$0.0001')
+  expect(money(0)).toBe('$0.00')
+  expect(money(2500)).toBe('$0.0025')
   expect(share(85, 100)).toBe(85)
   expect(share(5, 0)).toBeNull()
   const now = new Date('2026-12-20T12:00:00Z')

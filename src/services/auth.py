@@ -16,6 +16,7 @@ from models.relational import AuthSession, User
 
 ACCESS_TTL = timedelta(minutes=15)
 REFRESH_TTL = timedelta(days=7)
+MIN_PASSWORD = 12  # characters, when a password is chosen
 
 
 class Role(str, Enum):
@@ -86,6 +87,13 @@ def new_tokens(now, refresh_deadline=None):
     )
 
 
+def start_session(session, user_id):
+    """The tokens of a new sign-in. The caller has checked who it is, and commits."""
+    response, fields = new_tokens(datetime.now(timezone.utc))
+    session.add(AuthSession(user_id=user_id, **fields))
+    return response
+
+
 async def register(session, email, password):
     password_hash = await run_in_threadpool(hash_password, password)
     async with session.begin():
@@ -111,9 +119,7 @@ async def login(session, email, password):
         ))
         if user is None:
             raise unauthorized()
-        response, fields = new_tokens(datetime.now(timezone.utc))
-        session.add(AuthSession(user_id=user.id, **fields))
-    return response
+        return start_session(session, user.id)
 
 
 async def refresh(session, token):

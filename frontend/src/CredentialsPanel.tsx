@@ -1,19 +1,22 @@
 import { useCallback, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
+import { when } from './format'
+import type { Locale } from './format'
 import type { DashboardSession, Organization } from './session'
-import { useCollection, useMutation } from './KnowledgeWorkspace'
+import { useCollection, useMutation } from './data'
 import { CREDENTIAL_NAME, CREDENTIAL_TOKEN, CredentialsApi, originOf } from './credentials-api'
 import type { OrgCredential } from './credentials-api'
 import { toolErrorText } from './ToolsPanel'
 import { toolsCopy } from './tools-copy'
 import type { ToolsLabels } from './tools-copy'
+import { Confirm, Empty, Icon, Loading } from './ui'
 
 type Failure = (error: unknown) => void
 const noPolling = () => false
 
 /** EXT-01.3.D: write-only API credentials (OWNER/ADMIN; Integration is already admin-only). */
 export function CredentialsPanel({ session, organization, locale, onFailure, onChange }: {
-  session: DashboardSession; organization: Organization; locale: 'en' | 'ar'; onFailure: Failure; onChange?: () => void
+  session: DashboardSession; organization: Organization; locale: Locale; onFailure: Failure; onChange?: () => void
 }) {
   const t = toolsCopy[locale]
   const api = useMemo(() => new CredentialsApi(session, organization.id), [session, organization.id])
@@ -26,20 +29,18 @@ export function CredentialsPanel({ session, organization, locale, onFailure, onC
   const [creating, setCreating] = useState(false)
   const [rotating, setRotating] = useState<string | null>(null)
   const [confirming, setConfirming] = useState<string | null>(null)
-  const date = useMemo(() => new Intl.DateTimeFormat(locale === 'ar' ? 'ar-EG' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short' }), [locale])
   const done = () => { setCreating(false); setRotating(null); setConfirming(null); list.refresh(); onChange?.() }
   const busy = mutation.busy || list.loading
 
-  return <section className="card credentials-panel" aria-label={t.credentialsTitle}>
+  return <section aria-label={t.credentialsTitle}>
     <div className="section-heading">
-      <h3>{t.credentialsTitle}</h3>
+      <div><h2>{t.credentialsTitle}</h2><p className="muted">{t.credentialsIntro}</p></div>
       <div className="row-actions">
-        <button disabled={busy} onClick={() => { mutation.reset(); list.refresh() }}>{t.refresh}</button>
-        <button className="accent" disabled={busy} onClick={() => { mutation.reset(); setCreating(!creating) }}>{creating ? t.cancel : t.newCredential}</button>
+        <button disabled={busy} onClick={() => { mutation.reset(); list.refresh() }}><Icon name="refresh" size={16} />{t.refresh}</button>
+        <button className={creating ? '' : 'primary'} disabled={busy} onClick={() => { mutation.reset(); setCreating(!creating) }}>{creating ? t.cancel : t.newCredential}</button>
       </div>
     </div>
-    <p className="muted">{t.credentialsIntro}</p>
-    {list.loading && <p role="status">{t.loading}</p>}
+    {list.loading && <Loading text={t.loading} />}
     {list.error != null && <p role="alert" className="alert">{toolErrorText(list.error, t)}</p>}
     {mutation.error != null && <p role="alert" className="alert">{toolErrorText(mutation.error, t, true)}</p>}
     {mutation.notice && <p role="status" className="notice">{mutation.notice}</p>}
@@ -48,12 +49,12 @@ export function CredentialsPanel({ session, organization, locale, onFailure, onC
     {list.data && (list.data.items.length ? <ul className="key-list">{list.data.items.map((c: OrgCredential) =>
       <li key={c.id} className={`card key-card${c.status === 'revoked' ? ' is-revoked' : ''}`}>
         <div className="key-main">
-          <div><h4 dir="ltr">{c.name}</h4><code dir="ltr" className="key-prefix">{c.origin}</code></div>
+          <div><h3 dir="ltr">{c.name}</h3><code dir="ltr" className="key-prefix">{c.origin}</code></div>
           <span className={`badge ${c.status === 'active' ? 'badge-on' : 'badge-off'}`}>{c.status === 'active' ? t.active : t.revokedBadge}</span>
         </div>
         <dl className="key-meta">
           <div><dt>{t.version}</dt><dd>{c.version}</dd></div>
-          <div><dt>{t.updated}</dt><dd>{date.format(new Date(c.updated_at))}</dd></div>
+          <div><dt>{t.updated}</dt><dd>{when(c.updated_at, locale)}</dd></div>
         </dl>
         {c.status === 'active' && rotating !== c.id && confirming !== c.id && <div className="row-actions">
           <button disabled={busy} onClick={() => { mutation.reset(); setRotating(c.id) }}>{t.rotate}</button>
@@ -61,13 +62,9 @@ export function CredentialsPanel({ session, organization, locale, onFailure, onC
         </div>}
         {rotating === c.id && <SecretForm label={`${t.rotate} ${c.name}`} t={t} busy={mutation.busy} submit={t.rotate}
           onCancel={() => setRotating(null)} onSubmit={token => void mutation.run(signal => api.rotate(c.id, c.version, token, signal), done, t.rotated)} />}
-        {confirming === c.id && <div className="delete-confirm card" role="group" aria-label={t.confirmRevoke}>
-          <strong>{t.confirmRevoke}</strong><p className="muted">{t.confirmRevokeHint}</p>
-          <div className="row-actions"><button className="danger" disabled={mutation.busy}
-            onClick={() => void mutation.run(signal => api.revoke(c.id, c.version, signal), done, t.revoked)}>{t.confirm}</button>
-            <button disabled={mutation.busy} onClick={() => setConfirming(null)}>{t.cancel}</button></div>
-        </div>}
-      </li>)}</ul> : <section className="card empty"><h4>{t.credentialsEmpty}</h4><p className="muted">{t.credentialsEmptyHint}</p></section>)}
+        {confirming === c.id && <Confirm title={t.confirmRevoke} hint={t.confirmRevokeHint} yes={t.confirm} no={t.cancel} busy={mutation.busy}
+          onYes={() => void mutation.run(signal => api.revoke(c.id, c.version, signal), done, t.revoked)} onNo={() => setConfirming(null)} />}
+      </li>)}</ul> : <Empty icon="lock" title={t.credentialsEmpty}><p>{t.credentialsEmptyHint}</p></Empty>)}
   </section>
 }
 

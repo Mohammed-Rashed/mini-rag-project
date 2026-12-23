@@ -121,12 +121,13 @@ export class InsightsApi {
   }
 }
 
-/** Micro-USD to a short display string; costs are always estimates. */
 export const historyMessage = (value: unknown) => message(value)
 export const conversationSummary = (value: unknown) => summary(value)
 
-export function money(micro: number, locale: string) {
-  const format = (value: number, digits: number) => new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD',
+/** An estimate in millionths of a dollar as a short text, the same in both languages: the Arabic form ("6.12 US$") comes out
+ *  scrambled beside other text. */
+export function money(micro: number) {
+  const format = (value: number, digits: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD',
     minimumFractionDigits: 2, maximumFractionDigits: digits }).format(value)
   // Never show real spend as zero: tiny amounts become "<$0.0001".
   if (micro > 0 && micro < 100) return '<' + format(0.0001, 4)

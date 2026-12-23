@@ -28,12 +28,12 @@ npm ci
 npm run dev
 ```
 
-Open **http://127.0.0.1:5173** and sign in using an existing account. Select an
-organization returned by `/api/v1/me`. If none appear, ask an owner/administrator
-to provision membership through the existing management API, then use **Refresh
-access**. Account registration, organization creation and member administration
-are outside this MR; do not add a public sign-up endpoint or put admin credentials
-in build configuration to work around missing membership.
+Open **http://127.0.0.1:5173** and sign in using an existing account. The only
+organization of the account opens at once; with more than one, choose one from the
+list (`/api/v1/me`). If none appear, ask the owner for an invitation link, which
+their **Team** page makes. The first owner's account and an organization are still made
+through the API; do not add a public sign-up page or put admin credentials in build
+configuration to work around missing membership.
 
 If your API uses another address, create `frontend/.env.local`:
 
@@ -47,6 +47,31 @@ Browser requests always use `/api/v1/...` on the frontend's own origin. The Vite
 proxy forwards `/api` to FastAPI, so no broad CORS change is needed. The dev server
 binds loopback only. Existing API/database/worker commands and Compose remain
 unchanged. See the [Vite guide](https://vite.dev/guide/) for build-tool setup.
+
+## Links — UX-01
+
+Every page has its own address. Reload, back/forward, "open in a new tab" and a copied
+link return to the same place:
+
+| Address | Opens |
+|---|---|
+| `/` | sign-in, then the only organization or the list to choose from |
+| `/app/<slug>` | the organization's home page |
+| `/app/<slug>/<page>` | `inbox`, `conversations`, `questions`, `knowledge`, `assistants`, `playground`, `integrations`, `usage` or `team` |
+| `/app/<slug>/<page>/<id>` | one conversation, knowledge base or assistant |
+| `/app/<slug>/integrations/<section>` | `widget`, `whatsapp`, `api`, `tools` or `verification` |
+| `/invite#<ar\|en>.<token>` | an invitation: the person joins the team and is signed in ([EXT-03.G](../docs/EXT-03G-invite-link.md)) |
+
+`src/routes.ts` knows the addresses, and `src/router.tsx` is a small router on the
+browser's History API (no dependency). Addresses never hold filters, typed text or
+tokens. The one exception is an invitation's one-time token: it comes after the `#`,
+which browsers send to no server. Without a session, sign-in keeps the address and
+then opens its page. An unknown address, an organization that the account is not in,
+a deleted item and a page that the role may not open each say so; the server still
+checks every request.
+To add a page, add its name in `routes.ts` and its icon, roles and component in
+`App.tsx`. The web server must send unknown paths to `index.html` (see below).
+See [UX-01 report](../docs/UX-01-links-and-dashboard-refresh.md).
 
 ## Session behavior
 
@@ -64,23 +89,31 @@ unchanged. See the [Vite guide](https://vite.dev/guide/) for build-tool setup.
   rejecting a mismatched `Origin`/`Host` or cross-site `Sec-Fetch-Site` with 403.
   The reverse proxy must preserve the `Host` header. API clients that send
   `{"refresh_token": ...}` in the body keep the previous behavior.
-- Rotation is single-use: two tabs reloading at the same instant can race, and the
-  loser shows sign-in. Browsers accept `Secure` cookies on `http://127.0.0.1` and
+- Rotation is single-use, and it ends the access token before it. The tabs of one
+  browser therefore share one token: a new tab asks an open one for it
+  (`BroadcastChannel`, in memory only), and one tab at a time renews it
+  (`navigator.locks`). Signing in or out in one tab reloads the others.
+- Browsers accept `Secure` cookies on `http://127.0.0.1` and
   `localhost`; for another plain-HTTP dev host set `AUTH_COOKIE_SECURE=false`.
-- An expired access token triggers one serialized refresh and one read retry.
-  Concurrent expired reads share rotation. Failed refresh does not loop. Auth
+- An expired access token triggers one serialized refresh, and the refused request is
+  sent again. This includes writes, because the server checks the session before it
+  does anything. Concurrent refused requests share the rotation. Failed refresh does
+  not loop. Auth
   requests have a 15-second deadline, omit cookies, refuse redirects and disable
   browser caching. Only `/auth/*` requests send cookies; all other API calls omit
-  them and use the bearer access token. Writes are not automatically retried.
+  them and use the bearer access token. A write with an uncertain outcome (lost
+  connection, timeout) is never repeated automatically.
 - Logout immediately clears the UI and local credentials, then requests server
   revocation. Late login/refresh results cannot restore a logged-out session;
   late returned credentials receive a best-effort logout. If server logout fails,
   the UI explicitly warns that server revocation was not confirmed. Logout revokes
   the server session and clears the cookie; closing the tab without signing out
   leaves the session valid until its 7-day expiry.
-- The organization picker uses only server-returned memberships. Refresh clears
-  the visible workspace while loading and drops a selection whose membership was
-  removed. A switch replaces the workspace subtree. Names render as React text,
+- The organization in the address must be one of the server-returned memberships.
+  Refresh clears the visible workspace while loading and closes an organization whose
+  membership was removed. A switch opens the same page in the other organization if
+  the role allows it, never the same item, and replaces the workspace subtree. Names
+  render as React text,
   never raw HTML. MR-26 calls the existing scoped management APIs. Changing org,
   role or KB cancels the previous screen's requests/polls and clears its data.
 - Membership/role display is a snapshot, refreshed explicitly. The UI is not an
@@ -89,16 +122,16 @@ unchanged. See the [Vite guide](https://vite.dev/guide/) for build-tool setup.
 
 ## Knowledge bases and documents — MR-26
 
-Select an organization, then **Knowledge bases** in the sidebar. Owners/admins/
-editors can create a KB (name and alphanumeric public ID), select **Open documents**
-and upload one PDF or UTF-8 TXT using file input or drag/drop. Viewers can browse.
+Open **Knowledge bases** in the menu. Owners/admins/editors can create a KB (its
+public ID is made from the name), open it and upload one PDF or UTF-8 TXT using file
+input or drag/drop anywhere on the page. Viewers can browse.
 The client checks non-empty input and extension; the server enforces its configured
 size, MIME, PDF/text and content limits. Browser MIME is normalized from the file
 extension; server content validation remains authoritative. Scanned PDFs need OCR.
 
-Lists paginate in pages of 20. Document cards separate document state, latest
-version state, job state, attempts and error code. Expand **Details** for IDs,
-active version and checksum. An old active version may remain searchable while a
+Lists paginate in pages of 20. A document card says in one word where the document
+stands, and explains a failure. Expand **Details** for the version and job states,
+attempts, error code, IDs and checksum. An old active version may remain searchable while a
 newer version has failed. Pending work on the current page refreshes every three
 seconds after the previous read completes; polling stops on terminal states,
 errors or navigation. Use **Refresh** for work started elsewhere or a failed read.
@@ -108,8 +141,8 @@ failed deletion cleanup requires owner/admin. Owners/admins can **Delete documen
 and review an inline confirmation. Accepted deletion excludes it from search
 immediately while cleanup runs asynchronously. Cancel sends no delete request.
 
-Writes are never automatically retried. If an outcome is uncertain, refresh the
-list before repeating it. Cancelled requests cannot roll back server-accepted
+If the outcome of a write is uncertain, refresh the list before repeating it.
+Cancelled requests cannot roll back server-accepted
 work. Upload requests allow 120 seconds; ordinary requests retain 15 seconds.
 KB rename/archive, replacement uploads, custom chunk settings, healthy-version
 reprocessing and assistant/playground screens are outside this UI slice.
@@ -119,15 +152,17 @@ See [MR-26 implementation and checks](../docs/MR-26-knowledge-base-documents-ui.
 
 ## Assistants and Playground — MR-27
 
-Select an organization, then **Assistants**. Owners/admins/editors can create an
-assistant (name, alphanumeric public ID, authorized KB, answer language, tone,
-fallback answer, retrieved chunks and optional minimum score) and edit saved
-settings. Every save sends `expected_revision`; a revision conflict keeps your
-edits and asks you to reload. Saving a published assistant returns it to draft.
-Only owners/admins see **Publish / Unpublish**; the playground never publishes.
+Open **Assistants** in the menu. Owners/admins/editors can create an assistant (name,
+authorized KB, answer language, tone, fallback answer, retrieved chunks and optional
+minimum score; its public ID is made from the name) and edit saved settings. Every
+save sends `expected_revision`; a revision conflict keeps your edits and asks you to
+reload. A changed assistant becomes a draft unless the save publishes it, so on a
+published one owners/admins choose **Save and publish** or **Save as a draft**. An
+editor's save makes it a draft, and the form says so before saving. Only
+owners/admins see **Publish / Unpublish**; the playground never publishes.
 Viewers can read configuration but cannot open the Playground.
 
-**Playground** (sidebar, or the tab inside an assistant) tests the *saved*
+**Playground** (menu, or the tab inside an assistant) tests the *saved*
 configuration — draft or published — with the signed-in user's own conversation,
 through `POST /api/v1/organizations/{org}/playground/chat`. It uses the same
 ChatService, retrieval, prompt, history and usage admission as the public chat API,
@@ -148,7 +183,7 @@ See [MR-27 implementation and checks](../docs/MR-27-assistants-playground.md).
 
 ## Integration — MR-28
 
-Owners/admins open **Integration** to create server API keys limited to chosen
+Owners/admins open **Integrations → Server API** to create API keys limited to chosen
 assistants, copy the secret once, revoke keys, and copy ready cURL / Laravel /
 Node.js code filled with the API URL and assistant ID. Snippets never contain the
 secret. The Laravel files match `docs/examples/laravel` (checked by `npm test`).
@@ -156,7 +191,7 @@ See [MR-28 report](../docs/MR-28-api-integration.md).
 
 ## Website widget — MR-30
 
-Owners/admins configure a chat bubble per published assistant in **Integration →
+Owners/admins configure a chat bubble per published assistant in **Integrations →
 Website widget** and copy one `<script>` tag. `public/widget/v1/widget.js` (the
 loader) draws a launcher in a shadow root and lazily opens `embed.html`, a
 cross-origin iframe from this host. The iframe learns the host page's origin only
@@ -174,8 +209,8 @@ channels: dashboard, API and widget. They can filter by assistant, channel and
 period, and read a transcript with source names and pages; excerpts stay in the
 Playground. They also get **Usage**: limit-period meters with labelled near and
 over alerts, requests per day with a table, and a split by source. Reported tokens,
-counted tokens and estimated cost are kept apart. Both items are disabled for
-EDITOR and VIEWER. See [MR-31 report](../docs/MR-31-conversations-usage.md).
+counted tokens and estimated cost are kept apart. The menu shows both only to owners
+and admins. See [MR-31 report](../docs/MR-31-conversations-usage.md).
 
 ## Answer reuse opt-in — MR-32
 
@@ -240,7 +275,7 @@ npm run build
 Playwright owns a temporary loopback Vite server on port 5177 and uses mocked API
 responses in a real Chromium browser. It checks sign-in/errors, org switching and
 revocation refresh, empty state, expiry rotation, reload restore/logout, RTL/mobile layout,
-escaped names, and disabled future features. MR-26 adds KB/document creation,
+and escaped names. MR-26 adds KB/document creation,
 multipart upload, polling, retry/delete, role controls, pagination, scope-switch
 races and expired-session checks. MR-27 adds assistant create/edit/publish,
 revision conflicts, role controls, playground citations/excerpts, answer-not-found,
@@ -250,7 +285,9 @@ cross-origin widget test (fixture shop on `localhost:5177`, embed on
 denied origin, busy retry with the same message ID, duplicate installs, phone full
 screen, and the dashboard widget settings. MR-31 adds history filters and transcript
 paging, text-only previews, usage meters and alerts, the daily and source tables,
-editor lockout, and the Arabic phone layout. The test server uses its own Vite cache and an
+editor lockout, and the Arabic phone layout. UX-01 adds page links (reload, back/forward,
+new tab, unknown, deleted and closed pages, another organization), two tabs sharing one
+session, the phone menu and the home page. The test server uses its own Vite cache and an
 explicit multi-server flag to coexist with a port-5173 dev server. Unit tests check
 session races, scoped contracts and failure handling. These do not claim a browser-to-live-API end-to-end deployment
 test. Existing real PostgreSQL auth/tenant tests are run separately; see the

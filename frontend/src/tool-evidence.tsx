@@ -1,4 +1,5 @@
 import { ApiError } from './session'
+import { when } from './format'
 import { uuid } from './knowledge-api'
 
 type ServiceInfoEvidence = { tool:'service_info'; tool_id:string; revision:number; executed_at:string;
@@ -36,7 +37,7 @@ export function readToolEvidence(value:unknown):ToolEvidence[]{
 
 export function ToolEvidenceView({values,arabic=false}:{values:ToolEvidence[];arabic?:boolean}){
   if(!values.length)return null
-  const fetched=(e:ToolEvidence)=><small className="muted">{arabic?'وقت الاستعلام':'Fetched at'}: <time dateTime={e.executed_at}>{new Date(e.executed_at).toLocaleString(arabic?'ar':'en')}</time></small>
+  const fetched=(e:ToolEvidence)=><small className="muted">{arabic?'وقت الاستعلام':'Fetched at'}: <time dateTime={e.executed_at}>{when(e.executed_at,arabic?'ar':'en')}</time></small>
   return <>{values.map(e=>{
     if(e.tool==='service_info'){
       const label=arabic?'نتيجة API الخدمة':'Service API result'

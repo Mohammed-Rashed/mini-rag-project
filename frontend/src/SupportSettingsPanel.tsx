@@ -7,6 +7,7 @@ import type { DashboardSession } from './session'
 import { DAYS, SupportApi } from './support-api'
 import type { Day, Period, SupportSettings } from './support-api'
 import type { InboxLabels } from './inbox-copy'
+import { Icon, Loading } from './ui'
 
 type Row = { open: boolean; from: string; to: string; extra: Period[] }
 type Form = { enabled: boolean; timezone: string; days: Record<Day, Row>; ar: string; en: string; overdue: string }
@@ -46,7 +47,7 @@ export function SupportSettingsPanel({ session, orgId, t, onFailure, close }: {
   }, [api, t])
 
   if (!form || !settings) return <section className="card support-settings" aria-label={t.hours}>
-    {notice ? <p className="alert" role="alert">{notice.text}</p> : <p role="status">{t.loading}</p>}</section>
+    {notice ? <p className="alert" role="alert">{notice.text}</p> : <Loading text={t.loading} />}</section>
 
   const setDay = (day: Day, change: Partial<Row>) => setForm(f => f && { ...f, days: { ...f.days, [day]: { ...f.days[day], ...change } } })
   async function save(event: FormEvent) {
@@ -77,7 +78,7 @@ export function SupportSettingsPanel({ session, orgId, t, onFailure, close }: {
 
   return <form className="card support-settings" aria-label={t.hours} onSubmit={save}>
     <div className="section-heading"><div><h3>{t.hours}</h3><p className="muted small">{t.hoursIntro}</p></div>
-      <button type="button" className="link-button" onClick={close}>{t.back}</button></div>
+      <button type="button" className="icon-button" aria-label={t.closePanel} onClick={close}><Icon name="close" /></button></div>
     <p className={`status-pill ${settings.open_now ? 'ok' : 'off'}`} role="status">{settings.open_now ? t.openNow : t.closedNow}</p>
     <label className="check"><input type="checkbox" checked={form.enabled}
       onChange={e => setForm({ ...form, enabled: e.target.checked })} /><span>{t.hoursEnabled}</span></label>

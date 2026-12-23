@@ -173,23 +173,19 @@ class StaffInboxTests(Base):
         _, headers = self.member("editor", "EDITOR")
         self.assertEqual(self.client.put(path, headers=headers, json=on).status_code, 403)
 
-    def test_owner_adds_members_by_email(self):
-        members = f"/api/v1/organizations/{self.org}/members"
-        newcomer, token, _, _ = self.account("newcomer")
-        added = self.client.post(members, headers=self.headers, json={"email": " NewComer@Example.test ", "role": "AGENT"})
-        self.assertEqual((added.status_code, added.json()), (201, {"id": newcomer, "email": "newcomer@example.test", "role": "AGENT"}))
-        self.assertEqual(self.client.get(self.inbox + "/summary", headers={"Authorization": "Bearer " + token}).status_code, 200)
-        self.assertEqual(self.client.post(members, headers=self.headers, json={"email": "newcomer@example.test", "role": "ADMIN"}).status_code, 409)
-        self.assertEqual(self.client.post(members, headers=self.headers, json={"email": "nobody@example.test", "role": "AGENT"}).status_code, 404)
-        self.assertEqual(self.client.post(members, headers=self.headers, json={"email": "not-an-email", "role": "AGENT"}).status_code, 422)
-        self.assertEqual(self.client.post(members, headers=self.headers, json={"email": "x@example.test", "role": "OWNER"}).status_code, 403)
-        admin, admin_headers = self.member("admin", "ADMIN")
-        late, _, _, _ = self.account("late")
-        for headers in (admin_headers, self.agent_headers):
-            self.assertEqual(self.client.post(members, headers=headers, json={"email": "late@example.test", "role": "AGENT"}).status_code, 403)
-        roles = {m["email"]: m["role"] for m in self.client.get(members, headers=admin_headers).json()}
-        self.assertEqual(roles["newcomer@example.test"], "AGENT")
-        self.assertNotIn("late@example.test", roles)
+    def test_an_invited_agent_works_the_inbox_and_nothing_else(self):
+        from routes import invitations
+        self.client.app.include_router(invitations.router)
+        organization = f"/api/v1/organizations/{self.org}"
+        invited = self.client.post(organization + "/invitations", headers=self.headers, json={"email": "newcomer@example.test", "role": "AGENT"})
+        self.assertEqual(invited.status_code, 201, invited.text)
+        joined = self.client.post("/api/v1/auth/invitations/accept",
+                                  json={"token": invited.json()["token"], "password": "fixture-password-123"})
+        self.assertEqual(joined.status_code, 200, joined.text)
+        headers = {"Authorization": "Bearer " + joined.json()["access_token"]}
+        self.assertEqual(self.client.get(self.inbox + "/summary", headers=headers).status_code, 200)
+        for path in ("/members", "/invitations", "/knowledge-bases"):
+            self.assertEqual(self.client.get(organization + path, headers=headers).status_code, 403, path)
 
     def test_api_and_playground_conversations_take_no_staff_replies(self):
         self.enable_test_admission()

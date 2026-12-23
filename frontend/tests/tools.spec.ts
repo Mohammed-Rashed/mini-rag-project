@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
+import { signIn } from './sign-in'
 // EXT-01.3.B: dashboard tool catalog, test runs and assistant grants against a mocked API.
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const org = { id: id(1), name: 'Nour', slug: 'nour', role: 'OWNER' }
@@ -14,7 +15,7 @@ const definition = (url: string) => ({ url, credential_ref: null, timeout_second
     max_length: null, max_items: null, item_type: null, items: null }] }, customer: null })
 
 type Call = { method: string; path: string; body: any; key?: string }
-async function setup(page: Page, role = 'OWNER', options: { preview?: (call: Call, n: number) => any } = {}) {
+async function setup(page: Page, role = 'OWNER', options: { preview?: (call: Call, n: number) => any; at?: string } = {}) {
   const tools: any[] = []
   const credentials: any[] = []
   const grants = new Set<string>()
@@ -82,19 +83,10 @@ async function setup(page: Page, role = 'OWNER', options: { preview?: (call: Cal
     }
     return route.fulfill({ status: 404, json: {} })
   })
-  await page.goto('/')
-  await page.getByLabel('Email address').fill('owner@example.test')
-  await page.getByLabel('Password', { exact: true }).fill('synthetic-password')
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await page.getByLabel('Organization', { exact: true }).selectOption(org.id)
+  await signIn(page, options.at ?? '/app/nour/integrations/tools')
   return { tools, calls, credentials }
 }
 const panel = (page: Page) => page.getByRole('region', { name: 'Tools', exact: true })
-async function openTools(page: Page) {
-  await page.getByRole('button', { name: 'Integration', exact: true }).click()
-  await page.getByRole('button', { name: 'Tools', exact: true }).click()
-  await expect(panel(page).getByRole('heading', { name: 'No tools yet' })).toBeVisible()
-}
 async function createTool(page: Page, name = 'branch_hours', url = 'https://api.example.com/hours') {
   await panel(page).getByRole('button', { name: 'New tool', exact: true }).click()
   const form = page.getByRole('form', { name: 'New tool' })
@@ -116,7 +108,7 @@ async function createTool(page: Page, name = 'branch_hours', url = 'https://api.
 
 test('owner creates a tool with field feedback, then sees it listed with its destination state', async ({ page }) => {
   const { calls } = await setup(page)
-  await openTools(page)
+  await expect(panel(page).getByRole('heading', { name: 'No tools yet' })).toBeVisible()
   await panel(page).getByRole('button', { name: 'New tool', exact: true }).click()
   const form = page.getByRole('form', { name: 'New tool' })
   await form.getByLabel('Tool name').fill('Branch Hours')
@@ -142,7 +134,6 @@ test('owner creates a tool with field feedback, then sees it listed with its des
 
 test('edits use the stored revision and a conflict asks for reload without retrying', async ({ page }) => {
   const { tools, calls } = await setup(page)
-  await openTools(page)
   await createTool(page)
   const card = panel(page).getByRole('listitem').filter({ hasText: 'branch_hours' })
   await card.getByRole('button', { name: 'Edit', exact: true }).click()
@@ -159,7 +150,6 @@ test('test run sends declared arguments only, renders the result as text and rep
   page.on('dialog', dialog => { alerted = true; void dialog.dismiss() })
   const { calls } = await setup(page, 'OWNER', { preview: (_call, n) => n === 1 ? 'abort' : n === 3
     ? { status: 502, json: { error: { code: 'tool_schema_mismatch' } } } : undefined })
-  await openTools(page)
   await createTool(page)
   const card = panel(page).getByRole('listitem').filter({ hasText: 'branch_hours' })
   await card.getByRole('button', { name: 'Test', exact: true }).click()
@@ -185,10 +175,9 @@ test('test run sends declared arguments only, renders the result as text and rep
 
 test('owner grants and revokes a tool for one assistant', async ({ page }) => {
   const { calls } = await setup(page)
-  await openTools(page)
   await createTool(page)
-  await page.getByRole('button', { name: 'Assistants', exact: true }).click()
-  await page.getByRole('button', { name: 'Configure', exact: true }).click()
+  await page.getByRole('link', { name: 'Assistants', exact: true }).click()
+  await page.getByRole('link', { name: 'Support' }).click()
   const grants = page.getByRole('region', { name: 'Tools this assistant may use' })
   const box = grants.getByRole('checkbox', { name: /branch_hours/ })
   await expect(box).not.toBeChecked()
@@ -201,16 +190,13 @@ test('owner grants and revokes a tool for one assistant', async ({ page }) => {
 })
 
 test('editors see neither the tool catalog nor grants', async ({ page }) => {
-  await setup(page, 'EDITOR')
-  await page.getByRole('button', { name: 'Assistants', exact: true }).click()
-  await page.getByRole('button', { name: 'Configure', exact: true }).click()
+  await setup(page, 'EDITOR', { at: `/app/nour/assistants/${assistant.id}` })
   await expect(page.getByLabel('Assistant name')).toHaveValue('Support')
   await expect(page.getByRole('region', { name: 'Tools this assistant may use' })).toHaveCount(0)
 })
 
 test('owner adds a write-only credential, replaces and revokes it', async ({ page }) => {
   const { calls } = await setup(page)
-  await openTools(page)
   const region = page.getByRole('region', { name: 'API credentials', exact: true })
   await expect(region.getByRole('heading', { name: 'No credentials yet' })).toBeVisible()
   await region.getByRole('button', { name: 'New credential' }).click()

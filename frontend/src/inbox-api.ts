@@ -80,14 +80,22 @@ export class InboxApi {
     return items
   }
 
-  async detail(id: string, signal?: AbortSignal): Promise<InboxDetail> {
+  /** The whole conversation, oldest first. The server sends 100 messages at a time. With the messages it already `known`,
+   * a refresh reads only the last 100 of them again (a visitor may have rated one) and what came after. */
+  async detail(id: string, signal?: AbortSignal, known: HistoryMessage[] = []): Promise<InboxDetail> {
     if (!uuid(id)) throw new ApiError(400)
-    const r = await this.session.request(`${this.#prefix}/conversations/${id}`, 'GET', undefined, signal) as { messages?: unknown }
-    const base = item(r)
-    if (base.id !== id || !Array.isArray(r.messages) || r.messages.length > 100) throw new ApiError(502)
-    const messages = r.messages.map(historyMessage)
-    if (messages.some((m, i) => i > 0 && m.sequence <= messages[i - 1].sequence)) throw new ApiError(502)
-    return { ...base, messages }
+    const messages = known.slice(0, -100)
+    for (;;) {
+      const after = messages.at(-1)?.sequence ?? 0
+      const r = await this.session.request(`${this.#prefix}/conversations/${id}?after=${after}`, 'GET', undefined, signal) as
+        { messages?: unknown; has_more?: unknown }
+      const base = item(r)
+      if (base.id !== id || !Array.isArray(r.messages) || r.messages.length > 100 || typeof r.has_more !== 'boolean' ||
+          (r.has_more && !r.messages.length)) throw new ApiError(502)
+      messages.push(...r.messages.map(historyMessage))
+      if (messages.some((m, i) => i > 0 && m.sequence <= messages[i - 1].sequence)) throw new ApiError(502)
+      if (!r.has_more) return { ...base, messages }
+    }
   }
 
   async #act(id: string, action: string, body: Record<string, unknown>): Promise<Handoff> {

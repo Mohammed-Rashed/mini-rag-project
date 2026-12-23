@@ -584,6 +584,25 @@ class Membership(Base):
     role: Mapped[str]
 
 
+class MemberInvitation(Entity):
+    """EXT-03.G: a one-time link to join a team. Like memberships, it is read before a tenant is known."""
+    __tablename__ = "member_invitations"
+    __table_args__ = (
+        sa.CheckConstraint("role IN ('ADMIN', 'EDITOR', 'VIEWER', 'AGENT')", name="ck_member_invitations_role"),
+        sa.CheckConstraint("email = lower(email) AND email = btrim(email)", name="ck_member_invitations_normalized_email"),
+        sa.CheckConstraint("(accepted_at IS NULL) = (accepted_by IS NULL)", name="ck_member_invitations_accepted"),
+        sa.Index("uq_member_invitations_open", "org_id", "email", unique=True, postgresql_where=sa.text("accepted_at IS NULL")),
+    )
+    org_id: Mapped[UUID] = mapped_column(sa.ForeignKey("organizations.id"))
+    email: Mapped[str] = mapped_column(sa.String(254))
+    role: Mapped[str] = mapped_column(sa.String(16))
+    token_digest: Mapped[str] = mapped_column(sa.String(64), unique=True)
+    created_by: Mapped[UUID] = mapped_column(sa.ForeignKey("users.id"))
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    accepted_at: Mapped[Optional[datetime]] = mapped_column(sa.DateTime(timezone=True))
+    accepted_by: Mapped[Optional[UUID]] = mapped_column(sa.ForeignKey("users.id"))
+
+
 class AuthSession(Entity):
     __tablename__ = "auth_sessions"
     __table_args__ = (sa.Index("ix_auth_sessions_user_id", "user_id"),)

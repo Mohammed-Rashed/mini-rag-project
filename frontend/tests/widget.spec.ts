@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { Page, Route } from '@playwright/test'
+import { signIn } from './sign-in'
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 // The fixture shop is served by the dev server as http://localhost:5177: a different origin
@@ -152,7 +153,7 @@ const org = { id: id(1), name: 'Nour', slug: 'nour', role: 'OWNER' }
 const assistant = { id: id(4), org_id: org.id, kb_id: id(3), name: 'Support', public_id: 'Support', status: 'PUBLISHED', revision: 2,
   settings: { language: 'ar', tone: 'professional', fallback: 'No answer.', top_k: 3, score_threshold: null } }
 
-test('owner creates, enables and revokes a widget from Integration', async ({ page }) => {
+test('owner creates, enables and revokes a widget from Integrations', async ({ page }) => {
   let saved: any = null
   const writes: any[] = []
   await page.route('**/api/v1/**', async route => {
@@ -176,15 +177,10 @@ test('owner creates, enables and revokes a widget from Integration', async ({ pa
     if (path.endsWith('/widget/sessions/revoke')) { writes.push('revoke'); return route.fulfill({ json: { revoked: 3 } }) }
     return route.fulfill({ status: 404, json: {} })
   })
-  await page.goto('/')
-  await page.getByLabel('Email address').fill('owner@example.test')
-  await page.getByLabel('Password', { exact: true }).fill('synthetic-password')
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await page.getByLabel('Organization', { exact: true }).selectOption(org.id)
-  await page.getByRole('button', { name: 'Integration', exact: true }).click()
-  await page.getByRole('button', { name: 'Website widget', exact: true }).click()
+  await signIn(page, '/app/nour/integrations/widget')
   const panel = page.getByRole('region', { name: 'Website widget' })
   await expect(panel.getByText('No widget yet for this assistant.')).toBeVisible()
+  await panel.getByText('More settings', { exact: false }).click()
   const botCheck = panel.getByLabel('Check that each new visitor is a person', { exact: false })
   await expect(botCheck).toBeDisabled()  // EXT-09.B: unavailable until the operator configures Turnstile
   await expect(panel.getByText('the server operator must add the Turnstile', { exact: false })).toBeVisible()
@@ -203,7 +199,7 @@ test('owner creates, enables and revokes a widget from Integration', async ({ pa
   await expect(panel.locator('pre').first()).toHaveText(
     `<script src="${EMBED}/widget/v1/widget.js" data-widget-id="${WIDGET}" data-color="#0e7490" data-position="right" data-lang="ar" defer></script>`)
   await panel.getByRole('button', { name: 'End all visitor chats' }).click()
-  await page.getByRole('group', { name: 'End all visitor chats' }).getByRole('button', { name: 'End all visitor chats' }).click()
+  await page.getByRole('group', { name: 'End every open visitor chat now?' }).getByRole('button', { name: 'End all visitor chats' }).click()
   await expect(panel.getByText('Ended visitor chats: 3')).toBeVisible()
   expect(writes).toContain('revoke')
   await panel.getByLabel('Widget enabled').uncheck()

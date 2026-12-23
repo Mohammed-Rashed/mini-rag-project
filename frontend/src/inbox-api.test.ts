@@ -52,3 +52,35 @@ it('sends revisioned actions and trims replies', async () => {
   transport.mockResolvedValueOnce(json({ id: id(6), handoff: claimed }))
   await expect(api.move(id(7), 4, 'bot')).rejects.toMatchObject({ status: 502 })  // a reply for another conversation
 })
+
+it('reads a long conversation to its end, and on a refresh only its last messages', async () => {
+  const { api, transport } = await fixture()
+  const message = (sequence: number, text = 'x') => ({ id: id(1000 + sequence), sequence, role: 'user', text, status: 'COMPLETED',
+    created_at: '2026-12-21T10:00:00Z', sources: [] })
+  const part = (from: number, to: number, has_more: boolean) => json({ ...item, has_more,
+    messages: Array.from({ length: to - from + 1 }, (_, i) => message(from + i)) })
+  const asked = () => transport.mock.calls.map(([url]) => /\?after=(\d+)/.exec(String(url))?.[1]).filter(Boolean)
+  transport.mockResolvedValueOnce(part(1, 100, true)).mockResolvedValueOnce(part(101, 200, true)).mockResolvedValueOnce(part(201, 230, false))
+  const first = await api.detail(id(7))
+  expect(first.messages.map(m => m.sequence)).toEqual(Array.from({ length: 230 }, (_, i) => i + 1))
+  expect(asked()).toEqual(['0', '100', '200'])
+  transport.mockResolvedValueOnce(json({ ...item, has_more: false, messages: [...Array.from({ length: 100 }, (_, i) => message(131 + i, 'again')), message(231)] }))
+    .mockResolvedValueOnce(json({ ...item, has_more: false, messages: [message(1)] }))
+  await expect(api.detail(id(7), undefined, first.messages)).rejects.toMatchObject({ status: 502 })  // more than 100 at once
+  expect(asked().at(-1)).toBe('130')
+  transport.mockReset().mockResolvedValueOnce(part(131, 230, true)).mockResolvedValueOnce(part(231, 231, false))
+  const second = await api.detail(id(7), undefined, first.messages)
+  expect(second.messages.map(m => m.sequence)).toEqual(Array.from({ length: 231 }, (_, i) => i + 1))
+  expect(asked()).toEqual(['130', '230'])
+})
+
+it('never shows a conversation with missing, repeated or endless parts', async () => {
+  const { api, transport } = await fixture()
+  const message = (sequence: number) => ({ id: id(1000 + sequence), sequence, role: 'user', text: 'x', status: 'COMPLETED',
+    created_at: '2026-12-21T10:00:00Z', sources: [] })
+  for (const parts of [[{ messages: [message(2), message(1)], has_more: false }], [{ messages: [message(1)], has_more: true }, { messages: [message(1)], has_more: false }],
+                       [{ messages: [], has_more: true }], [{ messages: [message(1)] }], [{ messages: [message(1)], has_more: false, id: id(6) }]]) {
+    for (const part of parts) transport.mockResolvedValueOnce(json({ ...item, ...part }))
+    await expect(api.detail(id(7)), JSON.stringify(parts)).rejects.toMatchObject({ status: 502 })
+  }
+})

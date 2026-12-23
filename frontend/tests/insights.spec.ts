@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
+import { signIn } from './sign-in'
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const ME = id(9), TEAM = id(10)
@@ -27,7 +28,7 @@ const summary = (requests: number) => ({ generated_at: '2026-12-20T10:00:00Z', d
   sources: [{ source: 'widget-chat', operations: 20, failed_operations: 1, accounted_tokens: 2200, estimated_cost_micro: 18000 },
             { source: 'api-chat', operations: 10, failed_operations: 0, accounted_tokens: 1100, estimated_cost_micro: 9000 }] })
 
-async function mock(page: Page, role = 'OWNER') {
+async function mock(page: Page, at: 'conversations' | 'usage', role = 'OWNER') {
   const calls: string[] = []
   await page.route('**/api/v1/**', async route => {
     const url = new URL(route.request().url()); const path = url.pathname
@@ -53,17 +54,12 @@ async function mock(page: Page, role = 'OWNER') {
     if (path.endsWith('/usage/summary')) return route.fulfill({ json: summary(85) })
     return route.fulfill({ status: 404, json: {} })
   })
-  await page.goto('/')
-  await page.getByLabel('Email address').fill('owner@example.test')
-  await page.getByLabel('Password', { exact: true }).fill('synthetic-password')
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await page.getByLabel('Organization', { exact: true }).selectOption(id(1))
+  await signIn(page, `/app/nour/${at}`)
   return calls
 }
 
 test('owner filters history across channels and reads a transcript safely', async ({ page }) => {
-  const calls = await mock(page)
-  await page.getByRole('button', { name: 'Conversations', exact: true }).click()
+  const calls = await mock(page, 'conversations'), asked = () => calls.filter(c => c.includes('/history/conversations?')).at(-1)
   const list = page.locator('.history-list')
   await expect(list.getByText('4 conversations')).toBeVisible()
   await expect(list.getByText('Website visitor')).toBeVisible()
@@ -73,14 +69,15 @@ test('owner filters history across channels and reads a transcript safely', asyn
   await expect(list.getByText('<img src=x onerror=alert(1)>')).toBeVisible()
   await expect(page.locator('.history-list img')).toHaveCount(0)
   await expect(list.getByText('1 failed replies')).toBeVisible()
-  expect(calls.find(c => c.includes('/history/conversations?'))).toMatch(/since=\d{4}-/)  // default: last 30 days
+  expect(asked()).toMatch(/since=\d{4}-/)  // default: last 30 days
   await page.getByLabel('Channel').selectOption('widget')
   await expect(list.getByText('1 conversations')).toBeVisible()
-  expect(calls.at(-1)).toContain('channel=widget')
+  expect(asked()).toContain('channel=widget')
   await page.getByLabel('Period').selectOption('all')
-  expect(calls.at(-1)).not.toContain('since=')
-  await list.getByRole('button', { name: /متى يصل الطلب/ }).click()
-  const detail = page.locator('.conversation-detail')
+  await expect.poll(asked).not.toContain('since=')
+  await list.getByRole('link', { name: /متى يصل الطلب/ }).click()
+  await expect(page).toHaveURL(`/app/nour/conversations/${rows[0].id}`)
+  const detail = page.locator('.conversation')
   await expect(detail.getByText('خلال يومين.')).toBeVisible()
   await expect(detail.getByText('shipping.pdf · 3')).toBeVisible()
   await expect(detail.locator('.feedback-down')).toContainText('Wrong information')
@@ -90,11 +87,13 @@ test('owner filters history across channels and reads a transcript safely', asyn
   await expect(detail.getByText('Reply failed')).toBeVisible()
   await expect(detail.getByRole('button', { name: 'Load more messages' })).toHaveCount(0)
   expect(calls.some(c => c.includes('after=2'))).toBe(true)
+  await page.getByLabel('Channel').selectOption('api')  // another list: the open conversation may not be in it
+  await expect(page).toHaveURL('/app/nour/conversations')
+  await expect(detail).toHaveCount(0)
 })
 
 test('usage shows limits with labelled alerts, daily chart, table and sources', async ({ page }) => {
-  await mock(page)
-  await page.getByRole('button', { name: 'Usage', exact: true }).click()
+  await mock(page, 'usage')
   const alerts = page.getByRole('alert')
   await expect(alerts.getByText('is above 80% of its limit for this period.')).toBeVisible()   // requests 85%
   await expect(alerts.getByText('has reached its limit', { exact: false })).toBeVisible()     // cost 100%
@@ -113,22 +112,21 @@ test('usage shows limits with labelled alerts, daily chart, table and sources', 
 })
 
 test('editors cannot open history or usage', async ({ page }) => {
-  const calls = await mock(page, 'EDITOR')
-  await expect(page.getByRole('button', { name: 'Conversations', exact: true })).toBeDisabled()
-  await expect(page.getByRole('button', { name: 'Usage', exact: true })).toBeDisabled()
+  const calls = await mock(page, 'conversations', 'EDITOR')
+  await expect(page.getByText('Access unavailable. Contact your administrator.')).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Menu' }).getByRole('link')).toHaveText(['Home', 'Knowledge bases', 'Assistants', 'Playground'])
   expect(calls.some(c => c.includes('/history/') || c.includes('/usage'))).toBe(false)
 })
 
 test('Arabic phone layout shows list then transcript', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
-  await mock(page)
+  await mock(page, 'conversations')
   await page.getByRole('button', { name: 'العربية' }).click()
-  await page.getByRole('button', { name: 'المحادثات', exact: true }).click()
   await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
   await page.locator('.conversation-row').first().click()
   await expect(page.locator('.history-list')).toBeHidden()
-  await expect(page.locator('.conversation-detail')).toBeVisible()
-  await page.locator('.conversation-detail .back').click()
+  await expect(page.locator('.conversation')).toBeVisible()
+  await page.locator('.back-link').click()
   await expect(page.locator('.history-list')).toBeVisible()
   await page.screenshot({ path: 'test-results/mr31-history-mobile.png', fullPage: true })
 })

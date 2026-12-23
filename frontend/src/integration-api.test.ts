@@ -41,13 +41,13 @@ it('rejects a secret that does not match its prefix and invalid create input wit
   await expect(api.create({name:'x',assistant_ids:[id(3),id(3)]},signal)).rejects.toMatchObject({status:422})
   expect(transport.mock.calls.length).toBe(calls)
 })
-it('revokes by validated id and never retries the write',async()=>{
+it('revokes by validated id and never repeats the write without a renewed sign-in',async()=>{
   const {api,transport,signal}=await fixture()
   transport.mockResolvedValueOnce(new Response(null,{status:204}))
   await api.revoke(key.id,signal)
   expect(transport.mock.lastCall?.[1]?.method).toBe('DELETE')
-  transport.mockResolvedValueOnce(json({},401))
+  transport.mockResolvedValueOnce(json({},401)).mockResolvedValueOnce(json({},401))  // the write, then the renewal
   await expect(api.revoke(key.id,signal)).rejects.toMatchObject({status:401})
-  expect(transport.mock.calls.filter(c=>String(c[0]).endsWith('/auth/refresh'))).toHaveLength(0)
+  expect(transport.mock.calls.filter(c=>c[1]?.method==='DELETE')).toHaveLength(2)  // once for each revoke
   await expect(api.revoke('../x',signal)).rejects.toMatchObject({status:400})
 })
